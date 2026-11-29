@@ -27,8 +27,13 @@ fn markdown_inline_code_has_its_own_foreground_in_both_appearances() {
         let layout = a.layout.panes[0].markdown.as_ref().unwrap();
         let at = layout.preview.doc.text.find("code").unwrap();
         let hit = a.layout.panes[0].hits.iter().find(|h| h.byte == at).unwrap();
-        assert_eq!(buffer[(hit.x, hit.y)].fg, color(palette.syntax.string));
-        assert_eq!(buffer[(hit.x, hit.y)].bg, color(palette.gutter_bg));
+        // The shared reading colours: a neutral chip, not a syntax colour.
+        let reading = lenz_content::theme::ReadingColors::new(palette);
+        assert_eq!(buffer[(hit.x, hit.y)].fg, color(reading.chip_fg));
+        assert_eq!(buffer[(hit.x, hit.y)].bg, color(reading.chip_bg));
+        assert_ne!(buffer[(hit.x, hit.y)].bg, color(palette.bg), "inline code stands off the page");
+        let plain = a.layout.panes[0].hits.iter().find(|h| h.byte == 0).unwrap();
+        assert_eq!(buffer[(plain.x, plain.y)].fg, color(reading.text));
         assert_eq!(std::fs::read(dir.path().join("code.md")).unwrap(), b"Plain `code` text.\n");
     }
 }
@@ -507,6 +512,17 @@ fn source_folds_and_sticky_rows_keep_source_hits() {
 }
 
 #[test]
+fn binary_files_show_the_shared_note_instead_of_their_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), true);
+    open(&mut app, dir.path(), "prog", b"\x7fELF\0\x02\x01garbage\n");
+    let screen = text(&draw(&mut app, 60, 12));
+    assert!(screen.contains("Binary file, 15 B: contents not shown") && !screen.contains("garbage"), "{screen}");
+    // A tiny terminal clips the note, never the bytes.
+    assert!(!text(&draw(&mut app, 12, 4)).contains("garbage"));
+}
+
+#[test]
 fn raster_image_and_markdown_preview_use_shared_decoded_content() {
     let dir = tempfile::tempdir().unwrap();
     let image_path = dir.path().join("tiny.png");
@@ -656,8 +672,9 @@ fn tall_local_markdown_images_keep_layout_metadata_bounded_on_resize() {
     let source_snapshot = code_core::text::TextSnapshot::from_document(code_core::text::BufferId(1), &source_doc);
     for width in [160, 18, 1000, 1, 160] {
         let layout = MarkdownLayout::new(preview.clone(), width, &source_snapshot);
+        // twenty rows of image at most, its caption and the blank row after it
         assert!(
-            layout.rows.len() <= 21,
+            layout.rows.len() <= 22,
             "image layout rows: {}",
             layout.rows.len()
         );
@@ -1315,12 +1332,84 @@ fn markdown_lists_show_each_marker_once_and_keep_tight_items_together() {
     let toggle = app.layout.controls.iter().find(|(id, _)| *id == CommandId::MarkdownSource).map(|(_, r)| *r).expect("the Source toggle");
     let rows: Vec<String> = (0..20).map(|y| (0..right).map(|x| if toggle.contains(ratatui::layout::Position { x, y }) { " " } else { buffer[(x, y)].symbol() }).collect::<String>().trim_end().to_owned()).collect();
     let shown = |s: &str| rows.iter().position(|r| r.ends_with(s)).unwrap_or_else(|| panic!("{s:?} not in {rows:#?}"));
-    for (row, marker) in [("a", "•"), ("one", "1."), ("task", "☐"), ("done", "☑")] {
+    for (row, marker) in [("a", "•"), ("one", "1."), ("task", "□"), ("done", "▣")] {
         let r = &rows[shown(row)];
         assert_eq!(r.matches(marker).count(), 1, "{r:?}");
         assert!(!r.contains("[ ]") && !r.contains("[x]"), "{r:?}");
     }
     assert_eq!(shown("b"), shown("a") + 1, "tight items are not separated by a blank row");
+}
+
+#[test]
+fn markdown_callouts_are_titled_once_and_front_matter_is_a_line_under_the_title() {
+    use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), true);
+    let source = "---\nstatus: draft\ntags: [alpha, beta]\n---\n# Title\n\n> [!warning] Outer\n> outer body\n>\n> > [!tip] Inner\n> > inner body\n>\n> back to outer\n\n> [!note]\n> untitled\n\n## Tasks\n\n- [x] done\n- [ ] open\n\n```sh\nrun it\n```\n";
+    open(&mut app, dir.path(), "c.md", source.as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))));
+    let buffer = draw(&mut app, 60, 40);
+    let rows: Vec<String> = (0..40).map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+    let screen = rows.concat();
+    // The title leads; the front matter is one line under it: chips for the status and tags, the reading time.
+    let title = rows.iter().position(|r| r.contains("Title")).expect("the title");
+    assert!(rows[title + 1].contains("draft") && rows[title + 1].contains("alpha") && rows[title + 1].contains("beta") && rows[title + 1].contains("1 min read"), "{:?}", rows[title + 1]);
+    assert!(!screen.contains("Properties") && !screen.contains("status"), "{screen}");
+    assert!(rows[title + 2].contains("─────"), "a rule under it: {:?}", rows[title + 2]);
+    // A heading shows how far its section's tasks have come.
+    assert!(rows.iter().any(|r| r.contains("Tasks") && r.contains("1 of 2")), "{screen}");
+    // A code block's header names its language; its Copy runs the shared command on that block.
+    let (copy, ..) = *app.layout.panes[0].copies.first().expect("a Copy control");
+    assert!(rows[copy.y as usize].contains("sh") && rows[copy.y as usize].contains("Copy"));
+    app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: copy.x + 1, row: copy.y, modifiers: KeyModifiers::NONE }));
+    assert_eq!(app.copy.take().as_deref(), Some("run it"));
+    assert!(app.session.disabled(CommandId::CopyCodeBlock).is_none());
+    // A tiny terminal clips the title line, code header and captions; it never panics.
+    for (w, h) in [(8, 3), (1, 1), (24, 6)] {
+        draw(&mut app, w, h);
+    }
+    assert_eq!(screen.matches("Outer").count(), 1, "the outer callout is titled once: {screen}");
+    assert!(!screen.contains("Warning"), "a resumed callout gets no kind label: {screen}");
+    assert!(screen.contains("Inner") && screen.contains("back to outer"));
+    assert!(screen.contains("Note"), "an untitled callout shows its kind: {screen}");
+    assert_eq!(std::fs::read(dir.path().join("c.md")).unwrap(), source.as_bytes());
+    // Front matter too long for a line is the property table instead; with no title it leads the page.
+    let long = "---\na: 1\nb: 2\nc: 3\nd: 4\ne: 5\nf: 6\ng: 7\n---\nBody.\n";
+    open(&mut app, dir.path(), "long.md", long.as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))) && a.session.state().current_source().is_some_and(|d| d.source().ends_with("long.md")));
+    let screen = text(&draw(&mut app, 60, 20));
+    assert!(screen.contains("Properties") && screen.contains("Body."), "{screen}");
+}
+
+#[test]
+fn markdown_table_cells_wrap_instead_of_being_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), true);
+    let long = "every word of this long cell stays visible when the column is narrow";
+    open(&mut app, dir.path(), "t.md", format!("| Key | Meaning |\n| --- | --- |\n| `listen` | {long} |\n").as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))));
+    let screen = text(&draw(&mut app, 44, 20));
+    for word in long.split(' ').chain(["Key", "Meaning", "listen"]) {
+        assert!(screen.contains(word), "{word:?} cut from {screen}");
+    }
+    assert!(screen.contains('┼') && screen.contains('│'), "a header rule and column separators");
+    // In a terminal wider than the prose measure a table of few columns keeps to it; one of many columns may not.
+    let wide = "| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n";
+    open(&mut app, dir.path(), "w.md", format!("| Key | Meaning |\n| --- | --- |\n| k | {} |\n\n{wide}| {} | b | c | d | e | f |\n", long.repeat(3), long.repeat(3)).as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))) && a.session.state().current_source().is_some_and(|d| d.source().ends_with("w.md")));
+    let buffer = draw(&mut app, 170, 30);
+    // A table is as wide as the rule under its header.
+    let extent = |y: u16| (0..170).filter(|x| matches!(buffer[(*x, y)].symbol(), "─" | "┼")).count();
+    let rules: Vec<u16> = (0..30).filter(|y| (0..170).any(|x| buffer[(x, *y)].symbol() == "┼")).collect();
+    let [narrow, many] = rules[..] else { panic!("two tables: {rules:?}") };
+    assert!(extent(narrow) <= 100, "two columns keep to the prose measure: {}", extent(narrow));
+    assert!(extent(many) > 100, "six columns may use more of the terminal: {}", extent(many));
+    // A tiny terminal clips, never panics.
+    draw(&mut app, 8, 3);
 }
 
 /// Track cells whose centre lies on the thumb: what the strip paints and what a press hits.

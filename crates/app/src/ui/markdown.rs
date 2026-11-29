@@ -6,7 +6,7 @@ use crate::markdown::{
     TableAlignment,
 };
 use gpui::RenderImage;
-use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, indent, quotes, sans_family, shape, shape_with};
+use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, checkbox, indent, longest_word, outline, quotes, rounded, shape, shape_label, shape_with};
 use unicode_segmentation::UnicodeSegmentation;
 
 // Wrapping queries the same native line many times. GPUI's helpers scan from the
@@ -186,6 +186,8 @@ impl Wanted {
 /// 50–150 ms, too long to repeat every frame of a window-resize drag.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 type Syntax = [HashMap<usize, Vec<(Range<usize>, Capture)>>; 2];
+/// A table's columns: the widest cell of each on one line, and its longest word.
+type TableColumns = (Vec<f32>, Vec<f32>);
 struct CodeSyntax {
     pair: std::sync::Weak<crate::markdown::ParsedPair>,
     _token: Arc<()>,
@@ -271,30 +273,31 @@ pub(super) struct Fill {
     /// An outline in `color` instead of a fill: `Some(true)` dashed.
     pub border: Option<bool>,
 }
-fn rounded(window: &mut Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
-    window.paint_quad(quad(
-        Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.)), px(h.max(0.))) },
-        px(radius),
-        Hsla::from(rgb(color)),
-        px(0.),
-        gpui::transparent_black(),
-        Default::default(),
-    ));
-}
-#[allow(clippy::too_many_arguments)]
-fn outline(window: &mut Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32, dashed: bool) {
-    window.paint_quad(quad(
-        Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.)), px(h.max(0.))) },
-        px(radius),
-        gpui::transparent_black(),
-        px(1.5),
-        Hsla::from(rgb(color)),
-        if dashed { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid },
-    ));
-}
-fn shape_label(window: &Window, font: &Font, size: f32, label: &str, color: u32) -> ShapedLine {
-    let run = TextRun { len: label.len(), font: font.clone(), color: rgb(color).into(), background_color: None, underline: None, strikethrough: None };
-    window.text_system().shape_line(label.to_string().into(), px(size), &[run], None)
+/// Byte ranges of `line` (drawn as `shaped`) in rows `available` wide, each broken after its last space that fits; a
+/// word wider than a row breaks where it must.
+fn wrap_ranges(line: &str, shaped: &ShapedLine, available: f32) -> Vec<Range<usize>> {
+    let lookup = WrapLookup::new(shaped);
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < line.len() {
+        let x = f32::from(lookup.x_for_index(start));
+        let mut stop = lookup.closest_index_for_x(px(x + available)).max(start);
+        while stop > start && f32::from(lookup.x_for_index(stop)) - x > available {
+            stop = line[..stop].grapheme_indices(true).next_back().map_or(start, |(i, _)| i);
+        }
+        if stop <= start {
+            stop = start + line[start..].graphemes(true).next().unwrap().len();
+        }
+        if stop < line.len()
+            && let Some(space) = line[start..stop].rfind(' ')
+            && space > 0
+        {
+            stop = start + space + 1;
+        }
+        ranges.push(start..stop);
+        start = stop;
+    }
+    ranges
 }
 /// Decoded local images by side and block.
 /// A decoded image and its size in pixels.
@@ -464,7 +467,8 @@ impl Layout {
             widest: [0.; 2],
             text_rows: Default::default(),
         };
-        let mut tables: [Vec<Option<Vec<f32>>>; 2] = Default::default();
+        // Each table's columns: the widest cell on one line and the longest word, shared by its rows.
+        let mut tables: [Vec<Option<TableColumns>>; 2] = Default::default();
         let mut decorations: [Vec<Vec<usize>>; 2] = Default::default();
         for i in 0..2 {
             let doc = &result.projection.pair.sides[i];
@@ -477,31 +481,21 @@ impl Layout {
                     continue;
                 }
                 let start = b;
-                let mut widths = Vec::<f32>::new();
+                let (mut natural, mut minimum) = (Vec::<f32>::new(), Vec::<f32>::new());
                 while let Some(block) = doc.blocks.get(b)
                     && let BlockKind::TableRow { cells, .. } = &block.kind
                 {
-                    widths.resize(widths.len().max(cells.len()), 0.);
+                    natural.resize(natural.len().max(cells.len()), 0.);
+                    minimum.resize(natural.len(), 0.);
                     for (j, cell) in cells.iter().enumerate() {
-                        widths[j] = widths[j].max(f32::from(
-                            shape(
-                                doc,
-                                block,
-                                cell.clone(),
-                                result.style.size * 0.93,
-                                &result.style,
-                                &result.palette,
-                                text_system,
-                                &[],
-                                None,
-                            )
-                            .width,
-                        ));
+                        let shaped = shape(doc, block, cell.clone(), result.style.size * 0.93, &result.style, &result.palette, text_system, &[], None);
+                        natural[j] = natural[j].max(f32::from(shaped.width));
+                        minimum[j] = minimum[j].max(longest_word(doc.text.get(cell.clone()).unwrap_or_default(), &shaped));
                     }
                     b += 1;
                 }
                 for table in &mut tables[i][start..b] {
-                    *table = Some(widths.clone());
+                    *table = Some((natural.clone(), minimum.clone()));
                 }
             }
         }
@@ -725,42 +719,70 @@ impl Layout {
                     } = &block.kind
                         && spans.is_none()
                     {
-                        let widths = tables[s][b].as_ref().unwrap();
+                        let (natural, minimum) = tables[s][b].as_ref().unwrap();
                         let cell_pad = fs * 0.8;
-                        let mut x = indent;
-                        let mut grid = vec![x];
-                        let pieces = cells
+                        // As wide as the text, its cells wrapped; only a table of many columns may reach past the
+                        // column into the pane (less its margin and scrollbar), by the rule every Markdown view shares.
+                        let allowed = crate::markdown::table_room(natural.len(), right - indent, widths[i] - indent - 36., fs * 10. + 2. * cell_pad);
+                        let room = (allowed - 2. * cell_pad * natural.len() as f32).max(natural.len() as f32);
+                        let columns = crate::markdown::table_widths(natural, minimum, room);
+                        let mut grid = vec![indent];
+                        for w in &columns {
+                            grid.push(grid[grid.len() - 1] + w + 2. * cell_pad);
+                        }
+                        let lines: Vec<Vec<(Range<usize>, ShapedLine)>> = cells
                             .iter()
-                            .enumerate()
-                            .map(|(j, r)| {
+                            .zip(&columns)
+                            .map(|(r, w)| {
                                 let shaped = shape(doc, block, r.clone(), fs, &style, &result.palette, text_system, captures, None);
-                                let extra = widths[j] - f32::from(shaped.width);
-                                let before = match alignment.get(j) {
-                                    Some(TableAlignment::Right) => extra,
-                                    Some(TableAlignment::Center) => extra / 2.,
-                                    _ => 0.,
-                                };
-                                let piece = Piece { side: sd, change: None, range: r.clone(), x: x + cell_pad + before, shaped };
-                                x += widths[j] + 2. * cell_pad;
-                                grid.push(x);
-                                piece
+                                if f32::from(shaped.width) <= *w {
+                                    return vec![(r.clone(), shaped)];
+                                }
+                                wrap_ranges(doc.text.get(r.clone()).unwrap_or_default(), &shaped, *w)
+                                    .into_iter()
+                                    .map(|q| {
+                                        let q = r.start + q.start..r.start + q.end;
+                                        let shaped = shape(doc, block, q.clone(), fs, &style, &result.palette, text_system, captures, None);
+                                        (q, shaped)
+                                    })
+                                    .collect()
                             })
                             .collect();
-                        result.widest[i] = result.widest[i].max(x + 16.);
-                        result.rows[i].push(Row {
-                            side: sd,
-                            change: None,
-                            kind: RowKind::Text,
-                            y: result.heights[i],
-                            height,
-                            block: Some(b),
-                            pieces,
-                            marker: None,
-                            decorations: decorations[s][b].clone(),
-                            first: true,
-                            grid,
-                        });
-                        result.heights[i] += height;
+                        // One row per line of the tallest cell: a single line keeps the table's row height, more
+                        // lines are set closer with that padding above the first and below the last.
+                        let count = lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                        for k in 0..count {
+                            let pieces = lines
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(j, cell)| {
+                                    let (range, shaped) = cell.get(k)?;
+                                    let extra = columns[j] - f32::from(shaped.width);
+                                    let before = match alignment.get(j) {
+                                        Some(TableAlignment::Right) => extra,
+                                        Some(TableAlignment::Center) => extra / 2.,
+                                        _ => 0.,
+                                    };
+                                    Some(Piece { side: sd, change: None, range: range.clone(), x: grid[j] + cell_pad + before.max(0.), shaped: shaped.clone() })
+                                })
+                                .collect();
+                            let h = if count == 1 { height } else { fs * 1.5 + if k == 0 || k + 1 == count { fs * 0.3 } else { 0. } };
+                            result.rows[i].push(Row {
+                                side: sd,
+                                change: None,
+                                kind: RowKind::Text,
+                                y: result.heights[i],
+                                height: h,
+                                block: Some(b),
+                                pieces,
+                                marker: None,
+                                decorations: decorations[s][b].clone(),
+                                first: k == 0,
+                                grid: grid.clone(),
+                            });
+                            result.heights[i] += h;
+                        }
+                        result.widest[i] = result.widest[i].max(grid[grid.len() - 1] + 16.);
                         break 'body;
                     }
                     // Slicing: line offsets come from splitting on `\n` and `find(':')`, so char boundaries.
@@ -860,33 +882,7 @@ impl Layout {
                             // one row: keep the shaped line rather than shaping it again
                             ranges.push((at..end, Some(shaped)));
                         } else {
-                            let lookup = WrapLookup::new(&shaped);
-                            let mut start = 0;
-                            while start < line.len() {
-                                let x = f32::from(lookup.x_for_index(start));
-                                let mut stop =
-                                    lookup.closest_index_for_x(px(x + available)).max(start);
-                                while stop > start
-                                    && f32::from(lookup.x_for_index(stop)) - x > available
-                                {
-                                    stop = line[..stop]
-                                        .grapheme_indices(true)
-                                        .next_back()
-                                        .map_or(start, |(i, _)| i);
-                                }
-                                if stop <= start {
-                                    stop =
-                                        start + line[start..].graphemes(true).next().unwrap().len();
-                                }
-                                if stop < line.len()
-                                    && let Some(space) = line[start..stop].rfind(' ')
-                                    && space > 0
-                                {
-                                    stop = start + space + 1;
-                                }
-                                ranges.push((at + start..at + stop, None));
-                                start = stop;
-                            }
+                            ranges.extend(wrap_ranges(line, &shaped, available).into_iter().map(|r| (at + r.start..at + r.end, None)));
                         }
                         at = end + 1;
                     }
@@ -1094,7 +1090,7 @@ impl Frame {
                 let last = n + rows[n..].iter().take_while(|r| same(r)).count() - 1;
                 let (pad, radius, color) = match (key.0, block.callout) {
                     (true, Some(c)) => (s.size * 0.5, 4., s.callout(p, c.kind).0),
-                    _ => (12., 6., s.code_bg),
+                    _ => (12., 8., s.block_bg),
                 };
                 out.push(Fill {
                     border: None,
@@ -1141,7 +1137,9 @@ impl Frame {
                 line(&mut out, x, row.y, 1., h, s.rule);
             }
             if let (Some(&a), Some(&z)) = (row.grid.first(), row.grid.last()) {
-                line(&mut out, a, row.y, z - a, 1., s.rule);
+                if row.first {
+                    line(&mut out, a, row.y, z - a, 1., s.rule);
+                }
                 for &x in &row.grid {
                     line(&mut out, x, row.y, 1., row.height, s.rule);
                 }
@@ -1281,7 +1279,7 @@ impl Frame {
                             let d = &l.projection.decorations[d];
                             let line = doc.source_pos(d.source.start).map_or(1, |p| p.line + 1);
                             let label = format!("Markup change · source line {line}  → Source");
-                            let shaped = shape_label(window, font, font_size(), &label, p.accent);
+                            let shaped = shape_label(window.text_system(), font, font_size(), &label, p.accent);
                             let bh = row.height - 8.;
                             rounded(window, x + left - hx, y + 4., f32::from(shaped.width) + 20., bh, bh / 2., shade(p, d.kind, d.ignored, tint));
                             let _ = shaped.paint(point(px(x + left - hx + 10.), px(y)), px(row.height), TextAlign::Left, None, window, cx);
@@ -1346,17 +1344,17 @@ impl Frame {
                         let Some(b) = block else { continue };
                         match row.kind {
                             RowKind::CalloutTitle(c) => {
-                                let (_, color, icon) = s.callout(p, c.kind);
+                                let (_, color, _) = s.callout(p, c.kind);
                                 let ix = row.pieces.first().map_or(x + indent(s, left, b) - hx, |pc| x + pc.x - s.size * 1.5 - hx);
-                                let icon = shape_label(window, &bold, s.size, icon, color);
-                                let _ = icon.paint(point(px(ix), px(y)), px(row.height), TextAlign::Left, None, window, cx);
+                                let side = (s.size * 0.9).round();
+                                lenz_gpui::markdown::callout_icon(window, c.kind, ix, y + (row.height - side) / 2., side, color);
                                 if row.pieces.is_empty() {
-                                    let label = shape_label(window, &bold, s.size, c.kind.label(), color);
+                                    let label = shape_label(window.text_system(), &bold, s.size, c.kind.label(), color);
                                     let _ = label.paint(point(px(ix + s.size * 1.5), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                                 }
                             }
                             RowKind::PropertiesLabel => {
-                                let label = shape_label(window, &s.body, s.size * 0.8, "Properties", s.muted);
+                                let label = shape_label(window.text_system(), &s.body, s.size * 0.8, "Properties", s.muted);
                                 let _ = label.paint(point(px(x + left - hx), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                             }
                             RowKind::Image(b) => {
@@ -1372,31 +1370,24 @@ impl Frame {
                         if let BlockKind::Footnote { label } = &b.kind
                             && row.first
                         {
-                            let label = shape_label(window, &s.body, s.size * 0.88, &format!("{label}."), s.muted);
+                            let label = shape_label(window.text_system(), &s.body, s.size * 0.88, &format!("{label}."), s.muted);
                             let _ = label.paint(point(px(x + indent(s, left, b) - s.size * 1.6 - hx), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                         }
                         if let BlockKind::Code { language: Some(language) } = &b.kind
                             && row.first
                         {
-                            let label = shape_label(window, &s.body, s.size * 0.75, language, s.muted);
+                            let label = shape_label(window.text_system(), &s.body, s.size * 0.75, language, s.muted);
                             let (_, column) = l.column[i];
                             let _ = label.paint(point(px(x + left + column - 10. - f32::from(label.width) - hx), px(y - 11.)), px(s.size), TextAlign::Left, None, window, cx);
                         }
                         if let BlockKind::ListItem { marker, checked: Some(done) } = &b.kind
-                            && row.first
                             && let at = b.text.start + marker.len() + 1
-                            && let Some(pc) = row.pieces.first().filter(|pc| pc.range.contains(&at))
+                            && let Some(pc) = row.pieces.iter().find(|pc| pc.range.contains(&at))
                         {
                             let side = (s.size * 0.95).round();
                             let bx = x + pc.x + f32::from(pc.shaped.x_for_index(at - pc.range.start)) - hx;
                             let by = y + (row.height - side) / 2.;
-                            if *done {
-                                rounded(window, bx, by, side, side, 4., s.check);
-                                let tick = shape_label(window, &bold, side * 0.8, "✓", p.bg);
-                                let _ = tick.paint(point(px(bx + (side - f32::from(tick.width)) / 2.), px(by)), px(side), TextAlign::Left, None, window, cx);
-                            } else {
-                                outline(window, bx, by, side, side, 4., s.muted, false);
-                            }
+                            checkbox(window, s, p.bg, bx, by, side, *done);
                         }
                     }
                     if let Some((anchor, _, spans)) = &self.find
@@ -1525,8 +1516,7 @@ impl Viewer {
         let style = match reading {
             Some((_, _, style)) => style.clone(),
             None => {
-                let installed = window.text_system().all_font_names();
-                let body = font(sans_family(crate::settings::get().gui.reading_font.as_deref(), &installed).to_string());
+                let body = lenz_gpui::markdown::reading_font(crate::settings::get().gui.reading_font.as_deref(), window.text_system());
                 let style = Arc::new(ReadingStyle::new(&self.palette, self.font.clone(), body, base));
                 self.markdown.reading = Some((self.palette.clone(), base, style.clone()));
                 style

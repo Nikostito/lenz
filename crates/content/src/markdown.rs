@@ -238,6 +238,36 @@ pub fn properties(text: &str) -> Option<Vec<(String, Vec<String>)>> {
     Some(rows)
 }
 
+/// A table's column widths in `available` (pixels or cells): each column's `natural` width (its widest cell on one
+/// line) when they all fit; else each keeps its `minimum` (its longest word, so no word breaks while the longest
+/// words fit together; at most an equal share once they do not) and the rest is shared by how much more each wants,
+/// so cells wrap instead of being cut. Both frontends, both apps.
+pub fn table_widths(natural: &[f32], minimum: &[f32], available: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= available {
+        return natural.to_vec();
+    }
+    let share = available / natural.len().max(1) as f32;
+    let mut least: Vec<f32> = natural.iter().zip(minimum).map(|(n, m)| m.min(*n)).collect();
+    if least.iter().sum::<f32>() > available {
+        least.iter_mut().for_each(|l| *l = l.min(share));
+    }
+    let spare = (available - least.iter().sum::<f32>()).max(0.);
+    let wants: f32 = natural.iter().zip(&least).map(|(n, l)| n - l).sum();
+    natural.iter().zip(&least).map(|(n, l)| l + if wants > 0. { spare * (n - l) / wants } else { 0. }).collect()
+}
+
+/// A table of this many columns or more may be wider than the text around it.
+pub const WIDE_TABLE_COLUMNS: usize = 5;
+
+/// How wide a table of `columns` columns may be (pixels or cells, the space between columns included): the text's
+/// `measure`, so a table lines up with the prose it sits in and its cells wrap. Only a table of
+/// [`WIDE_TABLE_COLUMNS`] or more, whose columns would otherwise be too narrow to read, may take `per_column` for
+/// each, and never more than `available`. Both frontends, both apps.
+pub fn table_room(columns: usize, measure: f32, available: f32, per_column: f32) -> f32 {
+    let measure = measure.min(available);
+    if columns >= WIDE_TABLE_COLUMNS { (per_column * columns as f32).clamp(measure, available.max(measure)) } else { measure }
+}
+
 /// The largest image file the preview decodes, and how many images one side shows at most.
 pub const IMAGE_BYTES: usize = 64 << 20;
 pub const MAX_IMAGES: usize = 64;
@@ -307,6 +337,34 @@ pub fn code_syntax(doc: &MarkdownDocument, current: impl Fn() -> bool + Send + C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_keeps_to_the_text_measure_unless_it_has_many_columns() {
+        // Up to four columns: the measure, however much wider the view is.
+        for columns in 1..WIDE_TABLE_COLUMNS {
+            assert_eq!(table_room(columns, 680., 1400., 180.), 680.);
+        }
+        // Five or more: room for each column, between the measure and the view.
+        assert_eq!(table_room(5, 680., 1400., 180.), 900.);
+        assert_eq!(table_room(12, 680., 1400., 180.), 1400., "never wider than the view");
+        assert_eq!(table_room(5, 680., 1400., 100.), 680., "never narrower than the measure");
+        assert_eq!(table_room(9, 680., 500., 180.), 500., "a view narrower than the measure");
+    }
+
+    #[test]
+    fn table_columns_fit_naturally_else_wrap_the_widest() {
+        assert_eq!(table_widths(&[10., 20.], &[5., 5.], 100.), [10., 20.], "room for every cell on one line");
+        // The long column gives way; the short one keeps its whole width.
+        let w = table_widths(&[10., 200.], &[8., 30.], 100.);
+        assert!((w.iter().sum::<f32>() - 100.).abs() < 0.01 && w[0] >= 8. && w[1] >= 30., "{w:?}");
+        // A word wider than an equal share breaks rather than pushing other columns out.
+        let w = table_widths(&[300., 300., 300.], &[290., 4., 4.], 90.);
+        assert!((w.iter().sum::<f32>() - 90.).abs() < 0.01 && w[0] < 60. && w[1] > 20., "{w:?}");
+        assert!(table_widths(&[], &[], 10.).is_empty());
+        // A long word wider than an equal share stays whole while every column's longest word fits.
+        let w = table_widths(&[60., 185., 400.], &[60., 185., 60.], 420.);
+        assert!((w.iter().sum::<f32>() - 420.).abs() < 0.01 && w[1] >= 185. && w[0] >= 60., "{w:?}");
+    }
 
     #[test]
     fn one_document_parses_within_its_budget_and_maps_back_to_source() {

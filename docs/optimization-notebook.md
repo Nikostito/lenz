@@ -2801,3 +2801,65 @@ Building main's `lenz-code` here failed after the branch's sqlparser 0.64 entere
 directory in the registry, not from the locked version. The baseline was built with a separate Cargo home holding
 only main's locked crates. Not covered: Wayland, hardware GPUs, a window manager on the test display, native macOS, the TUIs
 (no GPUI). Raw samples, executables and the profiles are in ignored `perf-results/gpui-1.29/`.
+
+## Lenz Code Markdown preview layout — 2026-11-29
+
+The GUI preview moved to the shared reading column (about 600 px at the default font size), wraps code lines and
+table cells, and lays out Properties, callout titles and code boxes. A narrower column wraps a long document into
+about twice the rows, and the old per-row wrapping (`flow`) reshaped the rest of a source line for every row, so its
+cost grew with the square of a paragraph's rows. The page now wraps prose, code and cells with the single-pass wrapper
+the documentation popups already used: each source line is shaped once, then only its row-sized pieces.
+
+| Preview layout of the repository README (62,955 bytes), median of 12 launches | Rows | Median (range) |
+|---|---:|---:|
+| Before (full-width column), three runs | 455 | 77.3 ms (74.6–81.8); 76.7 ms (75.0–87.8); 76.8 ms (74.5–79.8) |
+| **Kept: reading column, single-pass wrapping, wrapped cells (b136dcd)** | **979** | **72.7 ms (69.2–78.0)** |
+| Single-pass wrapping before the last-row fix (each wrapped line's last word on a row of its own) | 1,101 | 73.1 ms (69.6–76.0) |
+| Rejected: reading column with the per-row wrapping | 986 | 111.9 ms (108.0–116.8) |
+
+Method: a `perf-probe` marker, `lenz-code: preview layout N ms, R rows`, timed around `preview::Layout::new` on the
+background executor; release builds with the feature; an owned Xvfb display with software rendering; a fresh
+configuration per launch; Ctrl+Shift+V once the reader was readable; two discarded launches before each 12. Raw
+samples are in ignored `perf-results/md-preview/`. Not covered: the terminal previews' layout time (their rows are
+cheaper: no shaping), memory, Lenz Diff's GUI rendered view (its tables now measure each cell's longest word and
+shape wrapped cell lines; not timed), hardware GPUs and native macOS.
+
+## Reading views: embedded fonts and the page layout — 2026-11-29
+
+The Markdown reading views moved to embedded fonts (IBM Plex Sans, Literata), shared reading colours and, in Lenz
+Code, a page with a title line, code headers, ruled tables and an outline rail.
+
+| Lenz Code, median (range) | Before (a7b2624) | After (ad2618c) |
+|---|---:|---:|
+| Launch to readable, warm, 20 launches | 127.9 ms (p95 131.9) | 127.8 ms (p95 130.1) |
+| Ten tabs settled RSS | 179.9 MiB | 180.1 MiB |
+| First preview layout of the repository README (62,955 bytes), two alternating runs of 12 launches each | 71.3 and 71.9 ms (69.4–80.3), 979 rows | 82.9 and 83.8 ms (80.7–131.4), 802 rows |
+| Key press to that layout's end, the same runs | 85.0 and 86.9 ms | 109.4 and 117.7 ms |
+| A later layout in the same process (preview shown again), 4 launches each | 41.9–51.2 ms | 40.6–45.0 ms |
+| RSS with that preview open, the same runs | 223.6 and 223.6 MiB | 220.0 and 220.1 MiB |
+
+**Kept: fonts registered lazily, the chosen family only.** `add_fonts` runs when a reading view first needs its font,
+never at startup, and only for the family in use; launch time and ten-tab memory did not move. Memory with a preview
+open fell about 3 MiB against the system Noto Sans the old default resolved to here (with `reading_font = "Noto Sans"`
+on the new build it was 235.5 MiB).
+
+**Accepted by the maintainer (2026-11-29): the first preview a process opens.** Its layout takes about 12 ms
+longer and the key press to its end 22–31 ms longer. A second layout in the same process is as fast as before, so the
+cost is one-off per process and not the new layout's steady work. Its cause is not established: first use of the
+embedded faces (registration on the UI thread, then loading them when first shaped) fits the one-off shape, but the
+system font on the new build was slower still on its first layout (below). A per-block profile of the first layout put
+46 of 83 ms in paragraphs and 28 of 45 ms in a later one; tables fell from 12 to 3.5 ms once shaped.
+
+**Rejected as an explanation: the embedded font being slower to shape than the old one.** The new build with
+`reading_font = "Noto Sans"` took 89.8 ms for its first layout, slower than with the embedded font.
+
+**Tried, no measurable gain: registering one family instead of both.** First layout 82.4–83.8 ms against 83.0–84.0 ms
+with both registered, within the runs' ranges; the table's "after" column is the one-family build. It is kept because the unused family's 1.3 MB is then never parsed.
+
+Method as for the preview layout entry above (a `perf-probe` marker around the background `Layout::new`, an owned Xvfb
+display, software rendering, a fresh configuration per launch, two discarded launches); the key-press time is
+measured by the driver from the injected Ctrl+Shift+V to the marker, RSS two seconds later. The launch rows are
+`scripts/code-launch-bench.py` on ten generated 2,000-line Rust files. Raw samples are in ignored
+`perf-results/md-fonts/`. Not covered: hover and completion popups (they need a language server), Lenz Diff's
+rendered view and PR conversations, the terminal previews, hardware GPUs, Wayland, native macOS (where the embedded
+fonts' weights are matched by another text system and are unverified).

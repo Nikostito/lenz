@@ -70,7 +70,114 @@ fn annotation_edge_drag_resizes_the_gutter_without_selecting_or_editing_text(cx:
 }
 
 #[gpui::test]
-fn markdown_preview_uses_the_editor_pane_instead_of_a_fixed_reading_column(cx: &mut TestAppContext) {
+fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_order(cx: &mut TestAppContext) {
+    let source = b"---\nstatus: draft\ntags: [a, b]\n---\n# Title\n\n> [!warning] Outer\n> outer body\n>\n> > [!tip] Inner\n> > inner\n>\n> back to outer\n\n## Tasks\n\n- [x] done\n- [ ] open\n\n| K | V |\n| --- | --- |\n| a | b |\n\n```sh\nrun\n```\n\n> quoted\n";
+    let f = fixture(cx, Some(("rows.md", source)));
+    settle(cx, &f, active_is("rows.md"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(1500.0)));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::MarkdownSource, w, cx));
+    drop(v);
+    settle(cx, &f, |r| matches!(r.session().state().rendering(), Some(Rendering::Preview(_))));
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
+        let doc = &layout.preview.doc;
+        assert!(layout.rows.windows(2).all(|w| w[0].line <= w[1].line && w[0].y <= w[1].y), "rows keep source order");
+        // The title leads the page; its front matter is one line under it (the status outlined, each tag a chip).
+        assert!(matches!(doc.blocks[layout.rows[0].block].kind, lenz_content::markdown::BlockKind::Heading(1)));
+        let byline = &layout.rows[1];
+        assert!(matches!(doc.blocks[byline.block].kind, lenz_content::markdown::BlockKind::Properties));
+        assert_eq!(byline.pills.iter().map(|p| p.3).collect::<Vec<_>>(), [true, false, false]);
+        assert_eq!(byline.labels.len(), 1, "the reading time");
+        assert_eq!(layout.rows.iter().filter(|row| row.icon.is_some()).count(), 2, "each callout is titled once, the resumed outer one not again");
+        assert_eq!(layout.rows.iter().filter_map(|row| row.check).map(|(_, done)| done).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(layout.rows.iter().filter_map(|row| row.meter).map(|(_, done)| done).collect::<Vec<_>>(), [0.5], "the Tasks section is half done");
+        assert!(layout.rows.iter().any(|row| matches!(row.kind, preview::RowKind::Table { header: true })));
+        assert!(layout.rows.iter().any(|row| matches!(row.kind, preview::RowKind::Code)));
+        // Boxes with an edge: the two callout pieces, the inner callout and the code block. Rules: under the front
+        // matter's line is a row; the table has its top, header and bottom rules, the code header its own.
+        assert!(layout.fills.len() >= 4 && layout.fills.iter().all(|f| f.border.is_some()), "{}", layout.fills.len());
+        assert_eq!(layout.rules.len(), 4);
+        // The code block's Copy, inside its box; the outline rail lists both headings, the first being read.
+        let [copy] = &layout.copies[..] else { panic!("one Copy") };
+        let code = layout.fills.iter().find(|f| f.y <= copy.y && copy.y < f.y + f.h && f.x <= copy.x).expect("its box");
+        assert!(copy.x + copy.w <= code.x + code.w);
+        assert_eq!(layout.copy_at(copy.x + 2.0, copy.y + 2.0), Some(copy.block));
+        assert!(layout.rail && layout.outline.len() == 2 && layout.section_at(0.0, 600.0) == Some(0));
+        let second = layout.outline_at(layout.width - 100.0, 30.0 + 26.0 + 4.0, 0.0, 600.0).expect("the rail's second entry");
+        assert_eq!((second.level, layout.section_at(second.y, 600.0)), (2, Some(1)));
+        // At the page's end a short last section cannot reach the top: the last heading in view is the one read.
+        assert_eq!(layout.section_at(layout.height - 600.0, 600.0), Some(1));
+        assert!(layout.outline_at(layout.left + 10.0, 60.0, 0.0, 600.0).is_none(), "the column is not the rail");
+        assert_eq!(layout.y_of_line(0), 0.0, "the page opens at its top");
+    });
+    // Its Copy runs the shared command on that block; a click on the rail's second heading scrolls to its section.
+    let (copy, to) = f.view.read_with(&v, |r, _| {
+        let (layout, b) = (r.markdown[0].as_ref().unwrap().layout.clone().unwrap(), r.text_bounds.unwrap());
+        let c = &layout.copies[0];
+        ((f32::from(b.origin.x) + c.x + 3.0, f32::from(b.origin.y) + c.y + 3.0), (f32::from(b.origin.x) + layout.width - 100.0, f32::from(b.origin.y) + 62.0))
+    });
+    v.simulate_click(point(px(copy.0), px(copy.1)), Modifiers::default());
+    assert_eq!(v.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("run"));
+    assert!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::CopyCodeBlock).is_none()));
+    // In a window shorter than the page, the click brings that section to the top (as far as the page scrolls), marks
+    // it in the rail, and the core's reading line follows.
+    v.simulate_resize(size(px(1400.0), px(360.0)));
+    show(&mut v);
+    v.simulate_click(point(px(to.0), px(to.1)), Modifiers::default());
+    show(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let m = r.markdown[0].as_ref().unwrap();
+        let (layout, view) = (m.layout.as_ref().unwrap(), f32::from(r.text_bounds.unwrap().size.height));
+        let section = layout.outline[1].y;
+        assert!(m.top > 0.0 && (m.top - (section - preview::PAD / 2.0).min(layout.height - view)).abs() < line_h(), "top {} for a section at {section}", m.top);
+        assert_eq!(layout.section_at(m.top, view), Some(1));
+        assert!(r.session().state().active().unwrap().top_line() > 5, "the reading line follows the scroll");
+    });
+    // A pane too narrow for the rail beside the column has none, and the column keeps its margins.
+    v.simulate_resize(size(px(700.0), px(600.0)));
+    show(&mut v);
+    drop(v);
+    settle(cx, &f, |r| r.markdown[0].as_ref().and_then(|m| m.layout.as_ref()).is_some_and(|l| l.width < 800.0));
+    let v = visual(cx, &f);
+    f.view.read_with(&v, |r, _| {
+        let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
+        assert!(!layout.rail && layout.outline.is_empty() && layout.left + layout.column <= layout.width);
+    });
+    assert_eq!(std::fs::read(f.dir.path().join("rows.md")).unwrap(), source);
+}
+
+#[gpui::test]
+fn markdown_tables_keep_to_the_text_unless_they_have_many_columns(cx: &mut TestAppContext) {
+    let long = "The address and port the server binds to; use the loopback address to accept local connections only, or the wildcard for every interface.";
+    let source = format!("Text.\n\n| Key | Default | Meaning |\n| --- | --- | --- |\n| a | b | {long} |\n\nText.\n\n| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| {long} | {long} | c | d | e | f |\n");
+    let f = fixture(cx, Some(("tables.md", source.as_bytes())));
+    settle(cx, &f, active_is("tables.md"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1500.0), px(900.0)));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::MarkdownSource, w, cx));
+    drop(v);
+    settle(cx, &f, |r| matches!(r.session().state().rendering(), Some(Rendering::Preview(_))));
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
+        // The heavy rules open and close each table: three columns keep to the column however wide the view is and
+        // wrap the long cell; six may be wider, and stay inside the view.
+        let heavy: Vec<_> = layout.rules.iter().filter(|r| r.3 > 1.0).collect();
+        let [narrow, _, wide, _] = heavy[..] else { panic!("two tables: {}", heavy.len()) };
+        assert!((narrow.0 - layout.left).abs() < 0.5 && narrow.2 <= layout.column + 0.5, "{narrow:?} in a column of {}", layout.column);
+        assert!(wide.2 > layout.column + 100.0 && wide.0 >= 0.0 && wide.0 + wide.2 <= layout.width, "{wide:?}");
+        let rows = |n: usize| layout.rows.iter().filter(|row| matches!(row.kind, preview::RowKind::Table { header: false }) && row.pieces.len() <= n).count();
+        assert!(rows(3) > 2, "the long cell wraps onto more rows");
+    });
+    assert_eq!(std::fs::read(f.dir.path().join("tables.md")).unwrap(), source.as_bytes());
+}
+
+#[gpui::test]
+fn markdown_preview_keeps_prose_to_a_centred_reading_measure(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("wide.md", b"# A wide preview\n\nA paragraph to render.\n")));
     settle(cx, &f, active_is("wide.md"));
     let mut v = visual(cx, &f);
@@ -82,8 +189,8 @@ fn markdown_preview_uses_the_editor_pane_instead_of_a_fixed_reading_column(cx: &
     show(&mut v);
     f.view.read_with(&v, |r, _| {
         let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
-        assert!(layout.column > 1100.0, "the editor preview should use its available width");
-        assert!((layout.column + 2.0 * preview::PAD - layout.width).abs() < 1.0);
+        assert!((layout.column - layout.style.column).abs() < 1.0, "a wide pane keeps prose to the reading measure");
+        assert!((2.0 * layout.left + layout.column - layout.width).abs() < 1.0, "centred in the pane");
     });
     v.simulate_resize(size(px(320.0), px(240.0)));
     show(&mut v);
