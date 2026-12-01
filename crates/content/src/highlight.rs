@@ -62,6 +62,9 @@ pub fn yaml_erb_tags(text: &str) -> Vec<Range<usize>> {
     if !text.contains("<%") { return Vec::new(); }
     yaml_erb::tags(text).into_iter().map(|t| t.range).collect()
 }
+mod ruby_tests;
+
+pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
 
 const HIGHLIGHT_CHUNK: usize = 256;
 
@@ -417,7 +420,7 @@ pub fn parse_while(lang: Language, text: Arc<str>, current: impl Fn() -> bool + 
 
 /// As [`parse_while`], also returning the document's fold regions, found in the same tree.
 pub fn parse_folded_while(lang: Language, text: Arc<str>, current: impl Fn() -> bool + Send + 'static) -> Option<(Parsed, Folds)> {
-    parse_with(lang, text, Want { folds: true, declarations: false }, current).map(|s| (s.parsed, s.folds.unwrap_or_default()))
+    parse_with(lang, text, Want { folds: true, declarations: false, tests: false }, current).map(|s| (s.parsed, s.folds.unwrap_or_default()))
 }
 
 /// What a parse finds besides the highlight spans, from the same tree.
@@ -426,6 +429,8 @@ pub struct Want {
     pub folds: bool,
     /// Declarations, for languages that have them ([`has_declarations`]).
     pub declarations: bool,
+    /// Runnable tests, for languages that have them ([`has_tests`]).
+    pub tests: bool,
 }
 
 /// One syntax problem in document byte coordinates. No parser tree is retained.
@@ -442,6 +447,9 @@ pub struct Syntax {
     pub parsed: Parsed,
     pub folds: Option<Folds>,
     pub declarations: Option<Declarations>,
+    /// Asked for with [`Want::tests`] in a language that has them; empty and limited when the parse stopped at its
+    /// time limit.
+    pub tests: Option<TestItems>,
     /// `None` when syntax checking is unsupported; an empty list means checked and clean.
     pub errors: Option<Vec<SyntaxError>>,
 }
@@ -510,6 +518,7 @@ fn parse_within(lang: Language, text: &str, current: &dyn Fn() -> bool, want: Wa
             parsed: Parsed::limited_plain(text),
             folds: want.folds.then(Folds::default),
             declarations: tags(lang).filter(|_| want.declarations).map(|_| Declarations { items: Vec::new(), syntax_errors: true }),
+            tests: (want.tests && has_tests(lang)).then(|| TestItems { items: Vec::new(), limited: true, syntax_errors: false }),
             errors: Some(vec![SyntaxError { range: 0..0, limited: true,
                 message: LIMIT_NOTE.into() }]),
         }),
@@ -533,7 +542,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
     // Environment files have no grammar, no tree and no declarations: their lexer gives the spans and folds.
     let Some(config) = config(lang) else {
         let lexed = env::lex(text, current)?;
-        return Some(Syntax { parsed: lexed.parsed, folds: want.folds.then_some(lexed.folds), declarations: None, errors: None });
+        return Some(Syntax { parsed: lexed.parsed, folds: want.folds.then_some(lexed.folds), declarations: None, tests: None, errors: None });
     };
     let language = &config.language; // compiled outside the arena: queries outlive every parse
     let tags = if want.declarations { tags(lang) } else { None }; // the same, for the tags query
@@ -563,6 +572,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
     }
     parsed.offsets.push(parsed.spans.len());
     let folds = if want.folds { Some(syntax.folds(current)?) } else { None };
+    let tests = if want.tests && has_tests(lang) { Some(ruby_tests::find(text, &syntax.tree, current)?) } else { None };
     let declarations = match tags {
         Some(tags) => Some(declarations_in(tags, lang, text, &syntax.tree, current)?),
         None => None,
@@ -571,7 +581,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
     let errors = Some(if lang == Language::Markdown { Vec::new() } else { syntax.errors(current)? });
     drop(syntax);
     parsed.spans.shrink_to_fit();
-    Some(Syntax { parsed, folds, declarations, errors })
+    Some(Syntax { parsed, folds, declarations, tests, errors })
 }
 
 impl Parsed {
@@ -1118,6 +1128,11 @@ struct Tags {
 }
 
 /// Whether [`declarations_while`] supports `lang`.
+/// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's RSpec and Minitest.
+pub fn has_tests(lang: Language) -> bool {
+    lang == Language::Ruby
+}
+
 pub fn has_declarations(lang: Language) -> bool {
     tags_queries(lang).is_some()
 }
@@ -1502,7 +1517,7 @@ mod tests {
         }
         let text = "<ns:Root xmlns:ns=\"urn:test\">\n  <ns:Child attr='é'/>\n</ns:Root>";
         let lang = detect(Path::new("a.xml"), "").unwrap();
-        let syntax = parse_with(lang, text.into(), Want { folds: true, declarations: false }, || true).unwrap();
+        let syntax = parse_with(lang, text.into(), Want { folds: true, declarations: false, tests: false }, || true).unwrap();
         assert_eq!(syntax.parsed.capture_at(0, 1), Some(Capture::Tag));
         assert_eq!(syntax.parsed.capture_at(1, 12), Some(Capture::Attribute));
         assert_eq!(syntax.folds.unwrap().regions, vec![Fold { first: 0, last: 2, kind: FoldKind::Block, closes: true }]);
@@ -1688,7 +1703,7 @@ mod tests {
     #[test]
     fn environment_files_parse_fold_and_expand_without_a_grammar() {
         let src = "# a\n# b\nKEY=\"x\ny\"\n";
-        let syntax = parse_with(Env, src.into(), Want { folds: true, declarations: true }, || true).unwrap();
+        let syntax = parse_with(Env, src.into(), Want { folds: true, declarations: true, tests: false }, || true).unwrap();
         assert!(syntax.declarations.is_none());
         assert_eq!(syntax.folds.unwrap().regions.iter().map(|f| (f.first, f.last)).collect::<Vec<_>>(), [(0, 1), (2, 3)]);
         assert_eq!(tokens(&syntax.parsed, src, 2), vec![("KEY".to_string(), Property), ("=".to_string(), Capture::Operator), ("\"x".to_string(), Capture::String)]);
@@ -1818,7 +1833,7 @@ mod tests {
     }
 
     fn sticky_names(lang: Language, src: &str, top: u32, partial: bool) -> Vec<(String, u32, u32)> {
-        let s = parse_with(lang, src.into(), Want { folds: false, declarations: true }, || true).unwrap();
+        let s = parse_with(lang, src.into(), Want { folds: false, declarations: true, tests: false }, || true).unwrap();
         let d = s.declarations.unwrap();
         d.sticky(top, partial, 5).iter().map(|k| (d.items[k.index as usize].name.to_string(), k.line, k.row)).collect()
     }
@@ -1879,7 +1894,7 @@ mod tests {
     #[test]
     fn enclosing_walks_outermost_first() {
         let src = "mod m {\n    fn f() {\n        a;\n    }\n}\n";
-        let s = parse_with(Rust, src.into(), Want { folds: false, declarations: true }, || true).unwrap();
+        let s = parse_with(Rust, src.into(), Want { folds: false, declarations: true, tests: false }, || true).unwrap();
         let d = s.declarations.unwrap();
         let at = src.find("a;").unwrap() as u32;
         let names: Vec<&str> = d.enclosing(at).iter().map(|x| &*x.name).collect();
@@ -1891,7 +1906,7 @@ mod tests {
     #[test]
     fn declarations_are_off_unless_asked_and_crlf_lines_count() {
         let src = "mod m {\r\n    fn f() {\r\n        a;\r\n    }\r\n}\r\n";
-        let off = parse_with(Rust, src.into(), Want { folds: true, declarations: false }, || true).unwrap();
+        let off = parse_with(Rust, src.into(), Want { folds: true, declarations: false, tests: false }, || true).unwrap();
         assert!(off.declarations.is_none() && off.folds.is_some());
         assert_eq!(sticky_names(Rust, src, 2, false), vec![("m".into(), 0, 0), ("f".into(), 1, 1)]);
     }
@@ -2172,7 +2187,7 @@ mod tests {
         crate::perf::record("syntax/retained", "MiB", &[p.bytes() as f64 / (1 << 20) as f64]);
         // The same parse with folds and declarations (sticky headers), and sticky lookups over the result.
         let t = Instant::now();
-        let full = parse_with(Rust, src.as_str().into(), Want { folds: true, declarations: true }, || true).unwrap();
+        let full = parse_with(Rust, src.as_str().into(), Want { folds: true, declarations: true, tests: false }, || true).unwrap();
         let with_declarations = t.elapsed();
         let d = full.declarations.unwrap_or_default();
         let t = Instant::now();
@@ -2407,7 +2422,7 @@ mod tests {
         let text = format!("fn f() {{ let x = {}1{}; }}\n", "(".repeat(400_000), ")".repeat(400_000));
         let limit = Duration::from_millis(20);
         let started = Instant::now();
-        let syntax = parse_within(Language::Rust, &text, &|| true, Want { folds: true, declarations: true }, limit).unwrap();
+        let syntax = parse_within(Language::Rust, &text, &|| true, Want { folds: true, declarations: true, tests: false }, limit).unwrap();
         assert!(started.elapsed() < Duration::from_secs(2), "stopped near the limit: {:?}", started.elapsed());
         assert!(syntax.parsed.spans.is_empty() && syntax.parsed.limited());
         assert_eq!(syntax.parsed.spans(0..9).len(), crate::lines::line_starts(&text).len(), "every line, plain");

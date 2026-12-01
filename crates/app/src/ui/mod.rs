@@ -1728,7 +1728,7 @@ impl Viewer {
             let source = source.clone();
             cx.spawn(async move |this, cx| {
                 let current = source.clone();
-                let want = highlight::Want { folds: false, declarations };
+                let want = highlight::Want { folds: false, declarations, tests: false };
                 let syntax = cx.background_executor().spawn(async move {
                     highlight::parse_with(lang, text, want, move || current.strong_count() > 0)
                 }).await;

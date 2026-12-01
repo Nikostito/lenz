@@ -11210,7 +11210,7 @@ impl Session {
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
-                let want = highlight::Want { folds: true, declarations };
+                let want = highlight::Want { folds: true, declarations, tests: false };
                 let (parsed, folds, declarations, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None), |s| {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));
                     (Some(s.parsed), s.folds, s.declarations, problems)

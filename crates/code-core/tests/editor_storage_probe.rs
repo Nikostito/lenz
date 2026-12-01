@@ -369,7 +369,7 @@ fn handoff(text: &Text, rust: bool) -> serde_json::Value {
     let ((doc, parsed), analysis_ns) = timed(|| {
         let doc = Document::decode(if rust { "fixture.rs" } else { "fixture.txt" }.into(), 1, flat.as_bytes());
         let parsed = if rust {
-            highlight::parse_with(Language::Rust, doc.text().clone(), Want { folds: true, declarations: true }, || true).is_some()
+            highlight::parse_with(Language::Rust, doc.text().clone(), Want { folds: true, declarations: true, tests: false }, || true).is_some()
         } else { false };
         (doc, parsed)
     });
