@@ -153,3 +153,84 @@ fn without_a_folder_there_is_nothing_to_create_in() {
     assert_eq!(s.create_refusal("", "x.rs").as_deref(), Some("No folder is open"));
     assert_eq!(s.state().tree_reveal(), None);
 }
+
+/// The files of a Rails application tested with RSpec.
+const RAILS_RSPEC: &[(&str, &str)] = &[
+    ("Gemfile", "source \"https://rubygems.org\"\n"),
+    ("config/application.rb", "module App; end\n"),
+    ("spec/rails_helper.rb", "require \"spec_helper\"\n"),
+    ("spec/spec_helper.rb", "\n"),
+    ("app/models/admin/user_profile.rb", "class Admin::UserProfile; end\n"),
+    ("app/models/post.rb", "class Post; end\n"),
+    ("spec/models/post_spec.rb", "RSpec.describe Post do\nend\n"),
+    ("test/models/post_test.rb", "class PostTest; end\n"),
+];
+
+#[test]
+fn create_test_writes_the_generators_test_and_opens_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    let mut s = project_with(&root, RAILS_RSPEC, "app/models/admin/user_profile.rb");
+    assert_eq!(s.disabled(CommandId::CreateTest), None);
+    s.dispatch(Command::GoToTest);
+    assert!(s.state().notices().iter().any(|m| m.starts_with("Go to Test: No test found for this file") && m.ends_with("; Create Test makes one")), "{:?}", s.state().notices());
+
+    s.dispatch(Command::CreateTest);
+    let made = root.join("spec/models/admin/user_profile_spec.rb");
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), "require \"rails_helper\"\n\nRSpec.describe Admin::UserProfile do\nend\n");
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == made));
+    assert!(!s.state().active().unwrap().untitled());
+    assert_eq!(s.state().tree_reveal().map(|(path, _)| path), Some("spec/models/admin/user_profile_spec.rb".into()));
+    assert!(s.state().notices().iter().any(|m| m == "Created test spec/models/admin/user_profile_spec.rb"));
+
+    // From the new test, Create Test is not offered and Go to Test returns to the subject.
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("This file is a test"));
+    s.dispatch(Command::GoToTest);
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("app/models/admin/user_profile.rb")));
+    // Running it again creates nothing: the test now exists.
+    s.dispatch(Command::CreateTest);
+    assert!(s.state().notices().iter().any(|m| m.contains("already has a test, spec/models/admin/user_profile_spec.rb")), "{:?}", s.state().notices());
+}
+
+#[test]
+fn go_to_test_opens_the_first_of_equally_good_tests_and_names_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    let mut s = project_with(&root, RAILS_RSPEC, "app/models/post.rb");
+    s.dispatch(Command::GoToTest);
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("spec/models/post_spec.rb")));
+    assert!(s.state().notices().iter().any(|m| m == "Go to Test: also test/models/post_test.rb"), "{:?}", s.state().notices());
+}
+
+#[test]
+fn create_test_uses_the_nearest_gemfiles_project_and_never_replaces_a_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mono");
+    let files = [
+        ("README.md", "# mono\n"),
+        ("gems/acme/Gemfile", "gemspec\n"),
+        ("gems/acme/test/test_helper.rb", "require \"minitest/autorun\"\n"),
+        ("gems/acme/lib/acme/parser.rb", "module Acme; class Parser; end; end\n"),
+        ("gems/acme/lib/acme/lexer.rb", "module Acme; class Lexer; end; end\n"),
+        ("notes.txt", "x\n"),
+    ];
+    let mut s = project_with(&root, &files, "gems/acme/lib/acme/parser.rb");
+    s.dispatch(Command::CreateTest);
+    let made = root.join("gems/acme/test/acme/parser_test.rb");
+    assert!(made.exists(), "{:?}", s.state().notices());
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), "require \"test_helper\"\n\nclass Acme::ParserTest < Minitest::Test\nend\n");
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == made));
+
+    // A file appeared where the test would go: whether the watcher has listed it yet (an existing test) or not (an
+    // existing file on disk), it is left alone.
+    std::fs::write(root.join("gems/acme/test/acme/lexer_test.rb"), "mine\n").unwrap();
+    open_and_settle(&mut s, &root.join("gems/acme/lib/acme/lexer.rb"));
+    s.dispatch(Command::CreateTest);
+    assert_eq!(std::fs::read_to_string(root.join("gems/acme/test/acme/lexer_test.rb")).unwrap(), "mine\n");
+    assert!(s.state().notices().iter().any(|m| m.starts_with("Create Test: ") && m.contains("lexer_test.rb") && m.ends_with("Nothing was created.")), "{:?}", s.state().notices());
+
+    open_and_settle(&mut s, &root.join("README.md"));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("Not a Ruby file"));
+    s.dispatch(Command::CreateTest);
+    assert!(s.state().notices().iter().any(|m| m == "Create Test: Not a Ruby file"));
+}

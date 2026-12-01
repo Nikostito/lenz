@@ -565,6 +565,8 @@ pub enum Command {
     CopyReference,
     /// Open the active file's test, or the file the active test tests (see [`crate::relevant`]).
     GoToTest,
+    /// Write the active Ruby file's missing test, as Rails' and RSpec's generators would, and open it.
+    CreateTest,
     /// A message from the adapter (a launch it could not start), shown with the core's own.
     Notice(String),
     /// Mark the occurrences of the name at the caret (asked in the background; never cancels another request).
@@ -914,6 +916,8 @@ pub enum CommandId {
     CopyReference,
     /// Switch between the active file and its test (RubyMine's Navigate › Test).
     GoToTest,
+    /// Write the active Ruby file's missing test and open it.
+    CreateTest,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1061,7 +1065,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 276] = [
+    pub const ALL: [CommandId; 277] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1161,6 +1165,7 @@ impl CommandId {
         Self::CopyPathLine,
         Self::CopyReference,
         Self::GoToTest,
+        Self::CreateTest,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1537,6 +1542,7 @@ impl CommandId {
             Self::CopyPathLine => "Copy Path:Line",
             Self::CopyReference => "Copy Reference",
             Self::GoToTest => "Go to Test or Subject",
+            Self::CreateTest => "Create Test",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -3959,6 +3965,17 @@ impl Session {
                 Some(t) if self.state.project.as_ref().and_then(|p| p.relative(&t.source)).is_none() => Some("Open the file's project folder first"),
                 Some(_) => None,
             },
+            // Path checks only: whether a test already exists is found when the command runs.
+            CommandId::CreateTest => match self.state.active() {
+                None => Some("No file is open"),
+                Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
+                Some(t) => match self.state.project.as_ref().and_then(|p| p.relative(&t.source)) {
+                    None => Some("Open the file's project folder first"),
+                    Some(rel) if !rel.ends_with(".rb") => Some("Not a Ruby file"),
+                    Some(rel) if crate::test_scaffold::is_test_path(&rel) => Some("This file is a test"),
+                    Some(_) => None,
+                },
+            },
             CommandId::CopyPathLine | CommandId::CopyReference => match self.state.active() {
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
@@ -6139,17 +6156,27 @@ impl Session {
                     let project = self.state.project.as_ref()?;
                     let rel = project.relative(&t.source)?;
                     let paths = project.paths();
-                    Some((project.root().to_owned(), rel.clone(), crate::relevant::counterpart(&rel, paths.iter().map(|p| &**p))))
+                    Some((project.root().to_owned(), rel.clone(), crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p))))
                 }) else { return Effect::default() };
                 match found {
-                    Ok(other) => self.command(Command::Open(root.join(other))),
+                    Ok(found) => {
+                        // Equally good candidates: the first by path opens, and the others are named.
+                        let others = found.candidates.iter().take(found.best).skip(1).map(String::as_str).collect::<Vec<_>>().join(", ");
+                        let Some(other) = found.candidates.first() else { return Effect::default() };
+                        let effect = self.command(Command::Open(root.join(other)));
+                        // After opening: showing another file clears the messages.
+                        if !others.is_empty() { self.state.messages.push(format!("Go to Test: also {others}")); }
+                        effect
+                    }
                     Err(why) => {
                         let name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
-                        self.state.messages.push(format!("Go to Test: {why}: {name}"));
+                        let create = if self.disabled(CommandId::CreateTest).is_none() { "; Create Test makes one" } else { "" };
+                        self.state.messages.push(format!("Go to Test: {why}: {name}{create}"));
                         Effect { repaint: true, ..Effect::default() }
                     }
                 }
             }
+            Command::CreateTest => self.create_test(),
             Command::CopyText(text) => Effect { repaint: false, copy: (!text.is_empty()).then_some(text), ..Effect::default() },
             Command::Notice(text) => {
                 self.state.messages.push(text);

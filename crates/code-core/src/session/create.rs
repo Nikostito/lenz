@@ -93,6 +93,72 @@ impl Session {
         }
     }
 
+    /// Create Test: write the active Ruby file's missing test where Rails' and RSpec's generators would put it, with
+    /// their boilerplate (see [`crate::test_scaffold`]), then show and open it. Never replaces an existing file.
+    pub(super) fn create_test(&mut self) -> Effect {
+        let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
+        if let Some(why) = self.disabled(CommandId::CreateTest) {
+            self.state.messages.push(format!("Create Test: {why}"));
+            return repaint;
+        }
+        let Some((root, rel, paths)) = self.state.active().and_then(|t| {
+            let project = self.state.project.as_ref()?;
+            Some((project.root().to_owned(), project.relative(&t.source)?, project.paths()))
+        }) else { return Effect::default() };
+        if let Ok(found) = crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p)) && !found.test
+            && let Some(existing) = found.candidates.first()
+        {
+            self.state.messages.push(format!("Create Test: this file already has a test, {existing} (Go to Test or Subject opens it). Nothing was created."));
+            return repaint;
+        }
+        // The Ruby project: the nearest folder above the file holding a Gemfile, else the open folder.
+        let gemfiles: std::collections::HashSet<&str> = paths.iter().filter_map(|p| {
+            if &**p == "Gemfile" { Some("") } else { p.strip_suffix("/Gemfile") }
+        }).collect();
+        let mut prefix = "";
+        let mut dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        loop {
+            if gemfiles.contains(dir) { prefix = dir; break; }
+            match dir.rsplit_once('/') { Some((up, _)) => dir = up, None if !dir.is_empty() => dir = "", None => break }
+        }
+        let inner = |p: &'_ str| -> Option<String> {
+            if prefix.is_empty() { Some(p.to_owned()) } else { p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')).map(str::to_owned) }
+        };
+        let layout = crate::test_scaffold::Layout::of(paths.iter().filter_map(|p| inner(p)).collect::<Vec<_>>().iter().map(String::as_str));
+        let Some(new) = inner(&rel).and_then(|r| crate::test_scaffold::new_test(&r, layout)) else {
+            self.state.messages.push("Create Test: no test can be proposed for this file".into());
+            return repaint;
+        };
+        let target: Arc<str> = if prefix.is_empty() { new.path.into() } else { format!("{prefix}/{}", new.path).into() };
+        let path = root.join(&*target);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            self.state.messages.push(format!("Create Test: {target} already exists. Nothing was created."));
+            return repaint;
+        }
+        if let Some(folder) = path.parent() && let Err(e) = std::fs::create_dir_all(folder) {
+            self.state.messages.push(format!("Create Test: {e}. Nothing was created."));
+            return repaint;
+        }
+        match lenz_content::write::create_exact(&path, "UTF-8", false, &new.text) {
+            WriteOutcome::Saved { .. } => {}
+            WriteOutcome::Rejected(why) => {
+                self.state.messages.push(format!("Create Test: {why}. Nothing was created."));
+                return repaint;
+            }
+            WriteOutcome::Uncertain(why) => {
+                self.state.messages.push(format!("Create Test: the outcome is uncertain: {why}. Inspect {} before using it.", path.display()));
+                return repaint;
+            }
+        }
+        if let Some(p) = &mut self.state.project { p.add_file(target.clone()); }
+        self.state.tree_revision += 1;
+        self.show_created(target.clone());
+        let effect = self.navigate(path, true, None, true);
+        // After opening: showing another file clears the messages.
+        self.state.messages.push(format!("Created test {target}"));
+        effect
+    }
+
     /// Ask both adapters to show and select `rel`, which is what the user just created.
     pub(super) fn show_created(&mut self, rel: Arc<str>) {
         self.state.explorer.selected = Some(rel.to_string());

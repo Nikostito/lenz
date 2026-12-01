@@ -1512,3 +1512,20 @@ to line bounds in both adapters; document bounds and Shift selection share core 
   for a known receiver (methods mixed in through `included do`) are not added; the project's Ruby files are read on
   each definition that needs it (a large project pays that each time). RubyMine also lists the same gem under each
   installed Ruby; Lenz lists the bundle's only.
+
+## Go to Test for Rails controllers, and Create Test (2026-12-01)
+
+- **Changed:** Go to Test or Subject links a Rails controller with its request or integration test named for the
+  resource (`users_controller.rb` ↔ `spec/requests/users_spec.rb`), only in the same namespace below
+  `controllers/` and `requests/`/`integration/`; such a folder-scoped match ranks above a plain name match that shares
+  as many folders. Minitest's gem-style `test_<name>.rb` counts for Ruby. Equally good candidates are now kept and
+  named in the status (`Go to Test: also test/models/post_test.rb`) instead of silently dropped.
+- **Added:** Create Test (core command, both adapters through the catalog). It writes the RSpec or Minitest test the
+  generators would, in the nearest `Gemfile` folder's layout, with the exact create-only writer, creating missing
+  folders, and opens it. Availability checks paths only (no inventory scan per menu paint); the existing-test check
+  runs when it is chosen.
+- **Not yet:** a chooser among equally good candidates and an editable path before Create Test writes; both need
+  adapter dialogs (ticket 10 of the Ruby test runner). Acronym inflections (`API`) and Rails engines' namespaced
+  layouts are not read.
+- **Unverified:** adapter-level replays for Create Test (it is reachable through the shared command menu in both),
+  native macOS, Wayland and physical terminals.

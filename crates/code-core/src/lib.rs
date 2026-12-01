@@ -53,6 +53,7 @@ pub mod breadcrumbs;
 mod reference;
 mod relevant;
 mod ruby_declarations;
+mod test_scaffold;
 pub mod tabs;
 pub mod template;
 pub mod watch;

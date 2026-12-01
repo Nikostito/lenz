@@ -466,6 +466,7 @@ the Last saved pane remains read-only.
 | Duplicate lines below / above | Alt-Shift-Down / Alt-Shift-Up |
 | Delete line | Ctrl-Y; Cmd-Backspace (sent as Ctrl-U by macOS terminals, which macOS builds take) |
 | Go to test or subject | Ctrl-Shift-T where the terminal reports it (kitty protocol); the F10 menu |
+| Create test (Ruby) | the F10 menu (Navigate) |
 | Copy reference (`Foo::Bar::Baz#foo_method`) | Ctrl-Alt-Shift-C where the terminal reports it (kitty protocol); the F10 menu or the right-click menu |
 | Next / previous tab | Ctrl-Tab / Ctrl-Shift-Tab |
 | Split right / down; focus pane | Ctrl-\ / Ctrl-Shift-\; Ctrl-1 / Ctrl-2 |
