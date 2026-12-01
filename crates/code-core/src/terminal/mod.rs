@@ -10,6 +10,7 @@ pub use worker::Process;
 
 use crate::keymap::KeyPress;
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -117,6 +118,52 @@ pub struct Frame {
     pub search: Option<(String, Option<bool>)>,
 }
 
+/// A program a terminal tab runs directly in its PTY instead of an interactive shell. No shell parses it, so
+/// arguments reach the program literally. `env` is added on top of the inherited environment and Lenz's terminal
+/// variables (`TERM`, `COLORTERM`, `TERM_PROGRAM`), so it can override them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Program {
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    pub cwd: PathBuf,
+    pub label: String,
+}
+
+/// How a terminal's process ended: its exit status, or the signal that terminated it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+impl Exit {
+    pub fn success(&self) -> bool {
+        self.code == Some(0) && self.signal.is_none()
+    }
+}
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.code, self.signal) {
+            (_, Some(signal)) => {
+                let name = match signal {
+                    1 => " (SIGHUP)",
+                    2 => " (SIGINT)",
+                    3 => " (SIGQUIT)",
+                    6 => " (SIGABRT)",
+                    9 => " (SIGKILL)",
+                    11 => " (SIGSEGV)",
+                    13 => " (SIGPIPE)",
+                    15 => " (SIGTERM)",
+                    _ => "",
+                };
+                write!(f, "Terminated by signal {signal}{name}")
+            }
+            (Some(code), None) => write!(f, "Exited with status {code}"),
+            (None, None) => f.write_str("Exited"),
+        }
+    }
+}
+
 pub struct Tab {
     pub(crate) id: Id,
     pub(crate) generation: u64,
@@ -127,10 +174,32 @@ pub struct Tab {
     pub(crate) status: String,
     pub(crate) error: Option<String>,
     pub(crate) frame: Option<Arc<Frame>>,
+    /// What the tab runs instead of the user's shell; Restart reruns it.
+    pub(crate) program: Option<Program>,
+    /// The key `Session::run_in_terminal` reuses this tab for.
+    pub(crate) reuse: Option<String>,
+    pub(crate) exit: Option<Exit>,
 }
 impl Tab {
     pub fn id(&self) -> Id {
         self.id
+    }
+    /// Each start or restart has a new generation, so a caller can tell its run from a later one.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    /// The program this tab runs instead of a shell.
+    pub fn program(&self) -> Option<&Program> {
+        self.program.as_ref()
+    }
+    /// The key this tab is reused for by `Session::run_in_terminal`.
+    pub fn reuse(&self) -> Option<&str> {
+        self.reuse.as_deref()
+    }
+    /// How this generation's process ended: None while it starts or runs, and after a failed start. A Stop
+    /// records the signal that ended it once cleanup finishes.
+    pub fn exit(&self) -> Option<Exit> {
+        self.exit
     }
     pub fn label(&self) -> &str {
         &self.label

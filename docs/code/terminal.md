@@ -108,6 +108,20 @@ ownership. Terminal sessions and transcripts are not restored after Lenz exits.
 The feature adds no transcript logs or recovery records; ordinary editor draft
 recovery continues to protect source edits.
 
+## Program tabs
+
+Some Lenz features run a program in a terminal tab of its own instead of a shell
+(the shared core's `Session::run_in_terminal`). Lenz starts that program directly:
+no shell parses its arguments, so spaces, quotes, `$` and `*` reach it literally.
+Its environment is Lenz's, plus the terminal variables (`TERM=xterm-256color`,
+`COLORTERM`, `TERM_PROGRAM=Lenz`) and whatever the feature adds. When the program
+exits, the tab keeps its output and scrollback and shows how it ended, for example
+“Exited with status 1” or “Terminated by signal 15 (SIGTERM)”. **Restart Terminal**
+runs the same program again, not a shell. Stop, Close and view-close confirmation
+and process cleanup work as for shell tabs. Running the same feature again reuses
+its finished tab, clearing the old output; while the earlier run is still going,
+Lenz refuses and asks you to stop it first.
+
 ## Capability limits
 
 - Terminal process ownership requires Linux with pidfd support, or macOS. Other

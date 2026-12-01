@@ -183,6 +183,75 @@ impl Session {
         Ok(Command::Terminal(T::Paths(vec![path])))
     }
 
+    /// Runs `program` in a terminal tab instead of a shell, then shows and focuses that tab as New Terminal does.
+    ///
+    /// A finished tab created for the same `reuse` key is reused: it takes the new program and label, starts a
+    /// new generation with an empty screen and scrollback, and becomes active. One still running (or still
+    /// stopping) is left untouched and refused. An empty key never reuses a tab. Read the returned tab's
+    /// `generation()` now and its `exit()` later to see when this run has finished.
+    pub fn run_in_terminal(
+        &mut self,
+        program: terminal::Program,
+        reuse: &str,
+    ) -> Result<(Id, Effect), String> {
+        if !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return Err("Integrated terminals are currently supported on Linux and macOS".into());
+        }
+        if program.program.is_empty() {
+            return Err("No program to run".into());
+        }
+        let label = program_label(&program);
+        let existing = self
+            .state
+            .terminal
+            .tabs
+            .iter()
+            .find(|t| !reuse.is_empty() && t.reuse.as_deref() == Some(reuse));
+        let id = match existing {
+            Some(tab) if tab.running || tab.starting => {
+                return Err(format!("{} is still running; stop it first", tab.label));
+            }
+            Some(tab) if self.terminal_awaiting(tab.id) => {
+                return Err(format!("{} is still stopping; run it again once it has stopped", tab.label));
+            }
+            Some(tab) => {
+                let id = tab.id;
+                self.cancel_close();
+                // Its worker has finished; dropping it releases the old screen and scrollback.
+                self.terminals.processes.remove(&id);
+                if let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == id) {
+                    tab.label = label;
+                    tab.cwd = program.cwd.clone();
+                    tab.program = Some(program);
+                }
+                id
+            }
+            None => {
+                self.cancel_close();
+                self.terminals.next += 1;
+                let id = Id(self.terminals.next);
+                self.state.terminal.tabs.push(terminal::Tab {
+                    id,
+                    generation: 0,
+                    label,
+                    cwd: program.cwd.clone(),
+                    running: false,
+                    starting: false,
+                    status: String::new(),
+                    error: None,
+                    frame: None,
+                    program: Some(program),
+                    reuse: (!reuse.is_empty()).then(|| reuse.to_owned()),
+                    exit: None,
+                });
+                id
+            }
+        };
+        let effect = self.terminal_command(T::Activate(id));
+        self.start_terminal(id);
+        Ok((id, effect))
+    }
+
     pub(super) fn terminal_command(&mut self, command: T) -> Effect {
         let previously_focused = self.state.terminal.focused();
         let previous_terminal = self.state.terminal.active;
@@ -305,6 +374,9 @@ impl Session {
                     status: String::new(),
                     error: None,
                     frame: None,
+                    program: None,
+                    reuse: None,
+                    exit: None,
                 });
                 self.state.terminal.active = Some(id);
                 self.state.terminal.shown = true;
@@ -490,7 +562,9 @@ impl Session {
         tab.status = "Starting…".into();
         tab.error = None;
         tab.frame = None;
+        tab.exit = None;
         let cwd = tab.cwd.clone();
+        let program = tab.program.clone();
         let tx = self.tx.clone();
         let colors = terminal::Colors::of(&self.state.palette);
         #[cfg(any(test, feature = "test-support"))]
@@ -508,6 +582,8 @@ impl Session {
             .spawn(move || {
                 let result = if cancelled.load(Ordering::Acquire) {
                     Err("Terminal startup cancelled".into())
+                } else if let Some(program) = &program {
+                    terminal::Process::run(id, generation, program, tx.clone(), colors)
                 } else {
                     terminal::Process::spawn(id, generation, cwd, shell, tx.clone(), colors)
                 };
@@ -590,7 +666,10 @@ impl Session {
             process.take();
             let finished = process.finished();
             if finished {
+                // Read after `finished`: the worker records the exit before it finishes.
+                let exit = process.take().exit;
                 self.terminals.stopping.remove(&(id, generation));
+                self.record_terminal_exit(id, generation, exit);
                 self.terminal_cleanup_status(id, generation);
             }
             return Effect {
@@ -617,6 +696,9 @@ impl Session {
         };
         tab.running = update.running;
         tab.status = update.status;
+        if update.exit.is_some() {
+            tab.exit = update.exit;
+        }
         if let Some(frame) = update.frame {
             tab.frame = Some(frame);
         }
@@ -735,7 +817,24 @@ impl Session {
     fn retain_terminal_shutdown(&mut self, id: Id, generation: u64, process: terminal::Process) {
         process.stop();
         process.take();
-        if !process.finished() { self.terminals.stopping.insert((id, generation), process); }
+        if process.finished() {
+            let exit = process.take().exit;
+            self.record_terminal_exit(id, generation, exit);
+        } else {
+            self.terminals.stopping.insert((id, generation), process);
+        }
+    }
+    fn record_terminal_exit(&mut self, id: Id, generation: u64, exit: Option<terminal::Exit>) {
+        if let Some(tab) = self
+            .state
+            .terminal
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id && t.generation == generation)
+            && exit.is_some()
+        {
+            tab.exit = exit;
+        }
     }
     pub(super) fn terminal_begin_close_stop(&mut self, ticket: u64) {
         if self
@@ -795,6 +894,23 @@ impl Session {
         self.state.terminal.prompt = None;
         self.terminals.decision = None;
     }
+}
+
+/// A program tab's label, held to the rules Rename applies: one line of at most 128 characters.
+fn program_label(program: &terminal::Program) -> String {
+    let line = |text: &str| -> String {
+        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        text.trim().chars().take(128).collect()
+    };
+    let label = line(&program.label);
+    if !label.is_empty() {
+        return label;
+    }
+    let name = Path::new(&program.program)
+        .file_name()
+        .map(|name| line(&name.to_string_lossy()))
+        .unwrap_or_default();
+    if name.is_empty() { "Run".into() } else { name }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -984,6 +1100,109 @@ mod tests {
             .and_then(|t| t.frame())
             .map(|f| f.cells.iter().map(|c| c.text.as_str()).collect())
             .unwrap_or_default()
+    }
+
+    fn sh(dir: &Path, script: &str, label: &str) -> terminal::Program {
+        terminal::Program {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![("LENZ_RUN".into(), "env-reached".into())],
+            cwd: dir.into(),
+            label: label.into(),
+        }
+    }
+    fn tab(s: &Session, id: Id) -> &terminal::Tab {
+        s.state.terminal.tabs.iter().find(|t| t.id == id).unwrap()
+    }
+
+    #[test]
+    fn terminal_program_tab_reports_exit_and_restart_reruns_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        s.dispatch(Command::Terminal(T::New));
+        let shell = s.state.terminal.active().unwrap().id;
+        let script = "echo ran >> runs; printf 'out-%s' \"$LENZ_RUN\"; exit 3";
+        let (id, effect) = s.run_in_terminal(sh(dir.path(), script, "  Test:\nfoo_test.rb "), "tests").unwrap();
+        assert!(effect.repaint);
+        assert_ne!(id, shell);
+        let generation = tab(&s, id).generation();
+        assert_eq!(s.state.terminal.active().unwrap().id, id);
+        assert!(s.state.terminal.shown() && s.state.terminal.focused());
+        assert_eq!(tab(&s, id).label(), "Test: foo_test.rb");
+        assert_eq!(tab(&s, id).reuse(), Some("tests"));
+        assert!(tab(&s, id).exit().is_none());
+        settle(&mut s, |s| tab(s, id).exit().is_some());
+        let finished = tab(&s, id);
+        assert_eq!(finished.exit(), Some(terminal::Exit { code: Some(3), signal: None }));
+        assert_eq!(finished.status(), "Exited with status 3");
+        assert_eq!(finished.generation(), generation);
+        assert!(!finished.running());
+        assert!(text(&s).contains("out-env-reached"), "{}", text(&s));
+        assert!(s.disabled(CommandId::FindTerminal).is_none(), "a finished program keeps its history");
+
+        s.dispatch(Command::Terminal(T::Restart));
+        assert!(tab(&s, id).exit().is_none());
+        assert_ne!(tab(&s, id).generation(), generation);
+        settle(&mut s, |s| tab(s, id).exit().is_some());
+        assert_eq!(std::fs::read_to_string(dir.path().join("runs")).unwrap(), "ran\nran\n");
+        assert_eq!(tab(&s, id).program().map(|p| p.label.as_str()), Some("  Test:\nfoo_test.rb "));
+        assert_eq!(tab(&s, id).exit().and_then(|e| e.code), Some(3));
+        assert!(tab(&s, shell).program().is_none());
+    }
+
+    #[test]
+    fn terminal_program_reuse_refuses_a_running_tab_and_replaces_a_finished_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let first = sh(dir.path(), "printf 'first-run'; printf '%s' $$ > leader; exec sleep 1000", "Tests");
+        let (id, _) = s.run_in_terminal(first, "tests").unwrap();
+        settle(&mut s, |s| {
+            text(s).contains("first-run")
+                && std::fs::read_to_string(dir.path().join("leader")).is_ok_and(|pid| !pid.is_empty())
+        });
+        let leader = std::fs::read_to_string(dir.path().join("leader")).unwrap();
+        let generation = tab(&s, id).generation();
+        let refused = s.run_in_terminal(sh(dir.path(), "exit 0", "Other"), "tests").unwrap_err();
+        assert!(refused.contains("still running; stop it first"), "{refused}");
+        assert_eq!(s.state.terminal.tabs.len(), 1);
+        assert_eq!(tab(&s, id).generation(), generation);
+        assert_eq!(tab(&s, id).label(), "Tests");
+        assert!(tab(&s, id).running());
+
+        // Another key gets its own tab; an empty key never reuses one.
+        let (other, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Other"), "other").unwrap();
+        let (unkeyed, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Unkeyed"), "").unwrap();
+        let (unkeyed_again, _) = s.run_in_terminal(sh(dir.path(), "exit 0", "Unkeyed"), "").unwrap();
+        assert_eq!(s.state.terminal.tabs.len(), 4);
+        assert!(other != id && unkeyed != unkeyed_again);
+        assert!(s.run_in_terminal(sh(dir.path(), "", ""), "x").is_ok());
+        let mut empty = sh(dir.path(), "", "");
+        empty.program = std::ffi::OsString::new();
+        assert!(s.run_in_terminal(empty, "y").is_err());
+        assert_eq!(tab(&s, s.state.terminal.active.unwrap()).label(), "sh");
+
+        // Stop asks first, as for a shell, and ends the program.
+        s.dispatch(Command::Terminal(T::Activate(id)));
+        s.dispatch(Command::Terminal(T::Stop));
+        let ticket = s.state.terminal.prompt().unwrap().ticket;
+        s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
+        settle(&mut s, |s| !s.terminal_awaiting(id) && tab(s, id).exit().is_some());
+        assert!(!PathBuf::from(format!("/proc/{}", leader.trim())).exists(), "the stopped program was not reaped");
+        assert_eq!(tab(&s, id).exit().and_then(|e| e.signal), Some(1));
+        assert_eq!(tab(&s, id).status(), "Stopped");
+
+        s.dispatch(Command::Terminal(T::Activate(other)));
+        let (reused, _) = s.run_in_terminal(sh(dir.path(), "printf 'second-run'", "Tests again"), "tests").unwrap();
+        assert_eq!(reused, id);
+        assert_eq!(s.state.terminal.tabs.len(), 5);
+        assert_eq!(s.state.terminal.active().unwrap().id, id);
+        assert!(s.state.terminal.focused());
+        assert_eq!(tab(&s, id).label(), "Tests again");
+        assert_ne!(tab(&s, id).generation(), generation);
+        assert!(tab(&s, id).frame().is_none() && tab(&s, id).exit().is_none());
+        settle(&mut s, |s| tab(s, id).exit().is_some());
+        assert!(text(&s).contains("second-run") && !text(&s).contains("first-run"), "{}", text(&s));
+        assert!(tab(&s, id).exit().unwrap().success());
     }
 
     #[test]
