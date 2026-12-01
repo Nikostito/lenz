@@ -191,3 +191,24 @@ fn settle_long(s: &mut Session, done: impl Fn(&Session) -> bool) {
         if let Ok(c) = rx.recv_blocking_timeout() { s.dispatch(c); }
     }
 }
+
+#[test]
+fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let other = "RSpec.describe \"Other\" do\n  it \"works\" do\n  end\nend\n";
+    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC), ("spec/other_spec.rb", other), ("lib/api.rb", "class Api; end\n"), ("README.md", "x\n")], "README.md");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    std::fs::write(root.join("lib/api.rb"), "class Api; def x; end; end\n").unwrap();
+    std::fs::write(root.join("README.md"), "changed\n").unwrap();
+    s.dispatch(Command::RunChangedTests { branch: false });
+    settle(&mut s, |s| s.state().test_results().running());
+    settle(&mut s, |s| !s.state().test_results().running());
+    let args = std::fs::read_to_string(root.join("args")).unwrap();
+    assert!(args.starts_with("spec/api_spec.rb\ncwd="), "only the changed source's test: {args}");
+}

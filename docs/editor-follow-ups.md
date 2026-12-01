@@ -1529,3 +1529,18 @@ to line bounds in both adapters; document bounds and Shift selection share core 
   layouts are not read.
 - **Unverified:** adapter-level replays for Create Test (it is reachable through the shared command menu in both),
   native macOS, Wayland and physical terminals.
+
+## Running Ruby tests (2026-12-01)
+
+- **Added:** run controls next to RSpec and Minitest tests, found in Lenz's own syntax tree (no language server),
+  and a **Run** menu: Run Test at Caret, Run Tests in File, Rerun Last / Failed, Stop, Show Test Difference, Show
+  Test Results, Next / Previous Test Failure, Run Tests for Local / Branch Changes, and the setting Open Lenz Diff on
+  Test Value Mismatch (off). Runs start their program directly in a reusable **Tests** terminal tab; a bundled
+  reporter loaded through `RUBYOPT` writes results to a private file without changing the run's output. See
+  [testing](code/testing.md).
+- **Design:** behaviour, availability, result marks and the Lenz Diff handoff are in the core
+  (`session/test_runs.rs`, `test_results.rs`, `test_run.rs`, `test_report.rs`); the adapters draw the gutter marks and
+  map clicks to `RunTests(Line)`. Test detection runs in the background parse only for Ruby files on test paths.
+- **Not yet:** a chooser among equally good Go to Test candidates and an editable Create Test path; seed-aware rerun,
+  coverage, run on save, debugging.
+- **Unverified:** Ruby other than 3.3, Minitest 6, native macOS, Spring, `parallel_tests`.

@@ -23,6 +23,8 @@ pub(super) struct TestRuns {
     difference: Option<(PathBuf, String)>,
     /// The failure Next / Previous Failure last showed (an index into the last run's failures).
     failure: Option<usize>,
+    /// The Run Tests for Changes request whose files are awaited.
+    changed_request: Option<u64>,
 }
 
 struct Run {
@@ -494,12 +496,31 @@ impl Session {
     }
 
     /// Run Tests for Local Changes / Branch Changes: the changed tests whole, and the tests of changed Ruby sources.
+    /// Git runs off the UI thread; [`Session::changed_files_found`] starts the run.
     pub(super) fn run_changed_tests(&mut self, branch: bool) -> Effect {
         let id = if branch { CommandId::RunBranchChangesTests } else { CommandId::RunLocalChangesTests };
         if let Some(why) = self.disabled(id) { return self.command(Command::Notice(format!("{}: {why}", id.label()))); }
         let Some(project) = self.state.project.as_ref() else { return Effect::default() };
         let root = project.root().to_path_buf();
-        let changed = match changed_files(&root, branch) {
+        self.test_runs.next += 1;
+        let request = self.test_runs.next;
+        self.test_runs.changed_request = Some(request);
+        let tx = self.tx.clone();
+        self.jobs.submit(Priority::Visible, move || {
+            let result = changed_files(&root, branch);
+            let _ = tx.send_blocking(Completion::ChangedFiles { request, root, branch, result });
+        });
+        self.state.messages.push(format!("{}: finding changed files…", id.label()));
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    pub(super) fn changed_files_found(&mut self, request: u64, root: &Path, branch: bool, result: Result<Vec<String>, String>) -> Effect {
+        // Only the latest request, for the project still open.
+        if self.test_runs.changed_request != Some(request) { return Effect::default(); }
+        self.test_runs.changed_request = None;
+        let id = if branch { CommandId::RunBranchChangesTests } else { CommandId::RunLocalChangesTests };
+        let Some(project) = self.state.project.as_ref().filter(|p| p.root() == root) else { return Effect::default() };
+        let changed = match result {
             Ok(changed) => changed,
             Err(why) => return self.command(Command::Notice(format!("{}: {why}", id.label()))),
         };

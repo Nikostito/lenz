@@ -1736,6 +1736,8 @@ pub enum Completion {
     RecentBranches(Vec<(PathBuf, Option<String>)>),
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
+    /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
+    ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<Vec<String>, String> },
     ExplorerCopied { request: u64, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
     ClipboardTextReady { ticket: ClipboardTicket, text: String },
@@ -1964,6 +1966,7 @@ impl Input {
                 Completion::CommitLoaded { .. } => "commit loaded",
                 Completion::Repo { .. } => "repository",
                 Completion::GitStatus { .. } => "file status",
+                Completion::ChangedFiles { .. } => "changed-tests",
                 Completion::CheckedOut { .. } => "checked out",
                 Completion::Head { .. } => "head",
                 Completion::Branches { .. } => "branches",
@@ -7599,6 +7602,7 @@ impl Session {
             Completion::ArchiveRechecked(reply) => self.archive_rechecked(*reply),
             Completion::ArchiveRecovered { ticket, result } => self.restore_archive_loaded(ticket, result),
             Completion::TerminalStarted { id, generation, result } => self.terminal_started(id, generation, result),
+            Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
                 effect.repaint |= self.test_run_wake(id).repaint;
