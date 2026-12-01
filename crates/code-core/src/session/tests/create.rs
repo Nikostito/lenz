@@ -200,6 +200,10 @@ fn go_to_test_opens_the_first_of_equally_good_tests_and_names_the_others() {
     s.dispatch(Command::GoToTest);
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("spec/models/post_spec.rb")));
     assert!(s.state().notices().iter().any(|m| m == "Go to Test: also test/models/post_test.rb"), "{:?}", s.state().notices());
+    // And the results panel lists both, to open the other.
+    let r = s.state().results().unwrap();
+    assert_eq!(r.results_kind(), ResultsKind::Counterparts);
+    assert_eq!(r.hits().iter().map(|h| &*h.text).collect::<Vec<_>>(), ["spec/models/post_spec.rb", "test/models/post_test.rb"]);
 }
 
 #[test]
@@ -233,4 +237,22 @@ fn create_test_uses_the_nearest_gemfiles_project_and_never_replaces_a_file() {
     assert_eq!(s.disabled(CommandId::CreateTest), Some("Not a Ruby file"));
     s.dispatch(Command::CreateTest);
     assert!(s.state().notices().iter().any(|m| m == "Create Test: Not a Ruby file"));
+}
+
+#[test]
+fn create_test_proposes_a_path_that_can_be_edited_but_stays_inside_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/spec_helper.rb", "\n"), ("lib/acme/parser.rb", "module Acme; class Parser; end; end\n")], "lib/acme/parser.rb");
+    let (path, text) = s.create_test_proposal().unwrap();
+    assert_eq!(path, "spec/acme/parser_spec.rb");
+    assert!(text.contains("RSpec.describe Acme::Parser do"));
+    for (bad, why) in [("../outside_spec.rb", "not a path inside the project"), ("/tmp/x_spec.rb", "not a path inside the project"), ("spec/acme/parser_spec.txt", "ends with .rb")] {
+        s.dispatch(Command::CreateTestAt { path: bad.into() });
+        assert!(s.state().messages.iter().any(|m| m.contains(why)), "{bad}: {:?}", s.state().messages);
+    }
+    assert!(!d.path().join("outside_spec.rb").exists());
+    s.dispatch(Command::CreateTestAt { path: "spec/unit/parser_spec.rb".into() });
+    assert_eq!(std::fs::read_to_string(root.join("spec/unit/parser_spec.rb")).unwrap(), text);
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("spec/unit/parser_spec.rb")));
 }

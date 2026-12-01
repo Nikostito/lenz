@@ -96,20 +96,27 @@ impl Session {
     /// Create Test: write the active Ruby file's missing test where Rails' and RSpec's generators would put it, with
     /// their boilerplate (see [`crate::test_scaffold`]), then show and open it. Never replaces an existing file.
     pub(super) fn create_test(&mut self) -> Effect {
-        let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
-        if let Some(why) = self.disabled(CommandId::CreateTest) {
-            self.state.messages.push(format!("Create Test: {why}"));
-            return repaint;
+        match self.create_test_proposal() {
+            Ok((target, _)) => self.create_test_at(&target),
+            Err(why) => {
+                self.state.messages.push(format!("Create Test: {why}"));
+                Effect { repaint: true, copy: None, ..Effect::default() }
+            }
         }
-        let Some((root, rel, paths)) = self.state.active().and_then(|t| {
+    }
+
+    /// The test Create Test proposes for the active file: its project-relative path and its text. `Err` says why
+    /// there is none (the file already has a test, or is not a Ruby source).
+    pub fn create_test_proposal(&self) -> Result<(String, String), String> {
+        if let Some(why) = self.disabled(CommandId::CreateTest) { return Err(why.to_owned()); }
+        let (rel, paths) = self.state.active().and_then(|t| {
             let project = self.state.project.as_ref()?;
-            Some((project.root().to_owned(), project.relative(&t.source)?, project.paths()))
-        }) else { return Effect::default() };
+            Some((project.relative(&t.source)?, project.paths()))
+        }).ok_or("Open the file's project folder first")?;
         if let Ok(found) = crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p)) && !found.test
             && let Some(existing) = found.candidates.first()
         {
-            self.state.messages.push(format!("Create Test: this file already has a test, {existing} (Go to Test or Subject opens it). Nothing was created."));
-            return repaint;
+            return Err(format!("this file already has a test, {existing} (Go to Test or Subject opens it). Nothing was created."));
         }
         // The Ruby project: the nearest folder above the file holding a Gemfile, else the open folder.
         let gemfiles: std::collections::HashSet<&str> = paths.iter().filter_map(|p| {
@@ -125,26 +132,36 @@ impl Session {
             if prefix.is_empty() { Some(p.to_owned()) } else { p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')).map(str::to_owned) }
         };
         let layout = crate::test_scaffold::Layout::of(paths.iter().filter_map(|p| inner(p)).collect::<Vec<_>>().iter().map(String::as_str));
-        let Some(new) = inner(&rel).and_then(|r| crate::test_scaffold::new_test(&r, layout)) else {
-            self.state.messages.push("Create Test: no test can be proposed for this file".into());
-            return repaint;
+        let new = inner(&rel).and_then(|r| crate::test_scaffold::new_test(&r, layout)).ok_or("no test can be proposed for this file")?;
+        let target = if prefix.is_empty() { new.path } else { format!("{prefix}/{}", new.path) };
+        Ok((target, new.text))
+    }
+
+    /// Create Test at `target` (project-relative, as proposed or edited): the proposed text, at that path. It must be
+    /// a new `.rb` file inside the project.
+    pub(super) fn create_test_at(&mut self, target: &str) -> Effect {
+        let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
+        let refuse = |s: &mut Self, why: String| { s.state.messages.push(format!("Create Test: {why}")); repaint_effect() };
+        let text = match self.create_test_proposal() {
+            Ok((_, text)) => text,
+            Err(why) => return refuse(self, why),
         };
-        let target: Arc<str> = if prefix.is_empty() { new.path.into() } else { format!("{prefix}/{}", new.path).into() };
+        let target = target.trim().trim_start_matches("./");
+        let inside = !target.is_empty() && !target.starts_with('/') && Path::new(target).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside { return refuse(self, format!("{target} is not a path inside the project. Nothing was created.")); }
+        if !target.ends_with(".rb") { return refuse(self, "a Ruby test's name ends with .rb. Nothing was created.".into()); }
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };
+        let target: Arc<str> = target.into();
         let path = root.join(&*target);
         if std::fs::symlink_metadata(&path).is_ok() {
-            self.state.messages.push(format!("Create Test: {target} already exists. Nothing was created."));
-            return repaint;
+            return refuse(self, format!("{target} already exists. Nothing was created."));
         }
         if let Some(folder) = path.parent() && let Err(e) = std::fs::create_dir_all(folder) {
-            self.state.messages.push(format!("Create Test: {e}. Nothing was created."));
-            return repaint;
+            return refuse(self, format!("{e}. Nothing was created."));
         }
-        match lenz_content::write::create_exact(&path, "UTF-8", false, &new.text) {
+        match lenz_content::write::create_exact(&path, "UTF-8", false, &text) {
             WriteOutcome::Saved { .. } => {}
-            WriteOutcome::Rejected(why) => {
-                self.state.messages.push(format!("Create Test: {why}. Nothing was created."));
-                return repaint;
-            }
+            WriteOutcome::Rejected(why) => return refuse(self, format!("{why}. Nothing was created.")),
             WriteOutcome::Uncertain(why) => {
                 self.state.messages.push(format!("Create Test: the outcome is uncertain: {why}. Inspect {} before using it.", path.display()));
                 return repaint;
@@ -165,4 +182,8 @@ impl Session {
         let ticket = self.state.tree_reveal.as_ref().map_or(1, |(_, t)| t + 1);
         self.state.tree_reveal = Some((rel, ticket));
     }
+}
+
+fn repaint_effect() -> Effect {
+    Effect { repaint: true, copy: None, ..Effect::default() }
 }

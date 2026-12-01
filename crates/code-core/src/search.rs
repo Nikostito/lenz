@@ -103,6 +103,8 @@ pub enum ResultsKind {
     Hierarchy,
     /// Ruby test results: each test's outcome, and a failure's backtrace frames.
     Tests,
+    /// Go to Test or Subject's equally good candidates, to choose among.
+    Counterparts,
 }
 
 /// How a call-hierarchy row folds.
@@ -409,7 +411,7 @@ pub fn still_matches(hit: &Hit, kind: ResultsKind, query: &Query, line: &str) ->
     // A declaration must still carry its name there exactly; a definition its line as located; a text match its
     // query, with the options it ran with, at the same place.
     match kind {
-        ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests => true,
+        ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Counterparts => true,
         _ if hit.decl.is_some() => line.get(hit.range.clone()) == Some(&*hit.text),
         ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols | ResultsKind::FileSymbols | ResultsKind::Hierarchy => line.chars().take(SNIPPET_CHARS).eq(hit.text.chars()),
         _ => matcher(query).ok().flatten().is_some_and(|m| {
@@ -565,6 +567,7 @@ impl Results {
         match self.kind {
             ResultsKind::ProjectSyntax => format!("Project syntax: {}", self.provider.as_deref().unwrap_or("waiting")),
             ResultsKind::Problems => format!("Problems ({}; unopened files are not scanned)", self.provider.as_deref().unwrap_or("known reports")),
+            ResultsKind::Counterparts => format!("Go to Test or Subject ({})", self.query),
             ResultsKind::Tests => format!("Test results ({})", self.provider.as_deref().unwrap_or("no run yet")),
             ResultsKind::Text => {
                 let o = self.options;

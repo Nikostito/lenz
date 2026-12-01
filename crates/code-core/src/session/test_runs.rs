@@ -482,6 +482,20 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
+    /// Go to Test's equally good candidates for `rel`, listed to choose among.
+    pub(super) fn show_counterparts(&mut self, rel: &str, candidates: &[String]) {
+        self.search_seq += 1;
+        let root = self.state.project.as_ref().map(|p| (p.root().to_path_buf(), p.generation()));
+        let name = rel.rsplit('/').next().unwrap_or(rel).to_owned();
+        let mut results = self.new_results(self.search_seq, ResultsKind::Counterparts, name, Scope::Project, root, 0, false);
+        for c in candidates {
+            results.hits.push(search::Hit { path: c.as_str().into(), line: 0, range: 0..0, text: c.as_str().into(), decl: None, origin: None });
+        }
+        results.done = true;
+        results.rebuild_rows();
+        self.replace_results(results);
+    }
+
     /// The next (or previous) failure of the last run: its file opens at the failing line.
     pub(super) fn step_failure(&mut self, forward: bool) -> Effect {
         let failures: Vec<(PathBuf, u32)> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.failure_line(f))).collect();

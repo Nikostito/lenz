@@ -570,6 +570,8 @@ pub enum Command {
     GoToTest,
     /// Write the active Ruby file's missing test, as Rails' and RSpec's generators would, and open it.
     CreateTest,
+    /// Create Test at an edited project-relative path, with the text Create Test proposes.
+    CreateTestAt { path: String },
     /// Run Ruby tests in the Tests terminal tab: the test at the caret, the test on a line (its run control), or the file.
     RunTests(RunScope),
     /// Run the last run's tests again, or only those that failed.
@@ -5664,6 +5666,7 @@ impl Session {
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
                 Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
+                Some((ResultsKind::Counterparts, _, _)) => Effect::default(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),
                 Some((ResultsKind::Text, query, scope)) => {
                     let pattern = self.state.results.as_ref().map(|r| r.pattern.clone()).unwrap_or_default();
@@ -6243,7 +6246,12 @@ impl Session {
                         let Some(other) = found.candidates.first() else { return Effect::default() };
                         let effect = self.command(Command::Open(root.join(other)));
                         // After opening: showing another file clears the messages.
-                        if !others.is_empty() { self.state.messages.push(format!("Go to Test: also {others}")); }
+                        if !others.is_empty() {
+                            self.state.messages.push(format!("Go to Test: also {others}"));
+                            // The tied candidates, to choose another in the results panel.
+                            let tied: Vec<String> = found.candidates.iter().take(found.best).cloned().collect();
+                            self.show_counterparts(&rel, &tied);
+                        }
                         effect
                     }
                     Err(why) => {
@@ -6255,6 +6263,7 @@ impl Session {
                 }
             }
             Command::CreateTest => self.create_test(),
+            Command::CreateTestAt { path } => self.create_test_at(&path),
             Command::RunTests(scope) => self.run_tests(scope),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
