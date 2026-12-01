@@ -82,3 +82,4 @@ mod layout_jobs;
 pub mod native;
 pub mod open_path;
 pub mod terminal;
+mod test_report;
