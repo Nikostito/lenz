@@ -1,0 +1,238 @@
+//! The command that runs Ruby tests: which program, with which arguments and environment, in which folder. Pure
+//! apart from checking which runner files a project has; the caller starts it in a terminal tab.
+//!
+//! RSpec and Rails' runner select tests by `path:line`; plain Minitest selects by method name, so its files are
+//! loaded by a small `-e` loader and filtered with `--name`. The reporter is required through `RUBYOPT`, which every
+//! runner's Ruby process reads, and writes to `LENZ_TEST_REPORT`.
+
+use crate::test_items::Framework;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// One thing to run: a whole file, or a test in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// Absolute path of the test file.
+    pub file: PathBuf,
+    /// The test's first line (1-based, as runners count), or `None` for the whole file.
+    pub line: Option<u32>,
+    pub framework: Framework,
+    /// What plain Minitest filters by: a unit test's method (`test_saves`), or a spec example's own description.
+    pub selector: Option<Selector>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selector {
+    /// `def test_saves` or Rails' `test "saves"` (as `test_saves`).
+    Method(String),
+    /// A Minitest spec `it "saves"`: its method is `test_0001_saves`.
+    Example(String),
+}
+
+/// A run, ready to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub cwd: PathBuf,
+    pub program: OsString,
+    pub args: Vec<OsString>,
+    pub env: Vec<(OsString, OsString)>,
+    /// What runs, for the terminal tab and status: `RSpec: spec/post_spec.rb:12`.
+    pub label: String,
+}
+
+/// What a Ruby project has for running tests, read from disk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Runners {
+    pub root: PathBuf,
+    pub gemfile: bool,
+    pub bin_rspec: bool,
+    pub bin_rails: bool,
+}
+
+impl Runners {
+    /// The project a test file belongs to: the nearest folder above it holding a `Gemfile` (not above `stop`, the
+    /// open folder), else the folder holding its `spec`/`test` folder, else its own folder.
+    pub fn of(file: &Path, stop: Option<&Path>) -> Runners {
+        let within = |dir: &Path| stop.is_none_or(|s| dir.starts_with(s));
+        let gemfile = file.ancestors().skip(1).take_while(|d| within(d)).find(|d| d.join("Gemfile").is_file() || d.join("gems.rb").is_file());
+        let root = gemfile.map(Path::to_path_buf).or_else(|| {
+            file.ancestors().skip(1).find(|d| d.file_name().is_some_and(|n| n == "spec" || n == "test")).and_then(Path::parent).map(Path::to_path_buf)
+        }).or_else(|| file.parent().map(Path::to_path_buf)).unwrap_or_default();
+        let executable = |p: PathBuf| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        Runners { gemfile: gemfile.is_some(), bin_rspec: executable(root.join("bin/rspec")), bin_rails: executable(root.join("bin/rails")), root }
+    }
+
+    fn relative(&self, file: &Path) -> String {
+        file.strip_prefix(&self.root).unwrap_or(file).to_string_lossy().into_owned()
+    }
+}
+
+/// The reporter to require and the file it writes; `None` runs without one (no results, no Show Difference).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub reporter: PathBuf,
+    pub file: PathBuf,
+}
+
+/// The run of `targets`, which must share one framework and project. `Err` says why there is nothing to run.
+pub fn plan(runners: &Runners, targets: &[Target], report: Option<&Report>) -> Result<Plan, String> {
+    let Some(first) = targets.first() else { return Err("No tests to run".into()) };
+    let framework = first.framework;
+    if targets.iter().any(|t| t.framework != framework) { return Err("RSpec and Minitest tests run separately".into()); }
+    let located = |t: &Target| match t.line {
+        Some(line) => format!("{}:{line}", runners.relative(&t.file)),
+        None => runners.relative(&t.file),
+    };
+    let mut args: Vec<OsString> = Vec::new();
+    let program: OsString;
+    let mut env: Vec<(OsString, OsString)> = Vec::new();
+    let bundled = |args: &mut Vec<OsString>, tool: &str| -> OsString {
+        if runners.gemfile { args.extend(["exec".into(), tool.into()]); "bundle".into() } else { tool.into() }
+    };
+    match framework {
+        Framework::RSpec => {
+            program = if runners.bin_rspec { runners.root.join("bin/rspec").into() } else { bundled(&mut args, "rspec") };
+            args.extend(targets.iter().map(|t| located(t).into()));
+        }
+        Framework::Minitest if runners.bin_rails => {
+            program = runners.root.join("bin/rails").into();
+            args.push("test".into());
+            args.extend(targets.iter().map(|t| located(t).into()));
+            // Spring's preloaded server would run the tests without this process's environment (and reporter).
+            env.push(("DISABLE_SPRING".into(), "1".into()));
+        }
+        Framework::Minitest => {
+            program = bundled(&mut args, "ruby");
+            let mut files: Vec<String> = Vec::new();
+            for t in targets { let f = runners.relative(&t.file); if !files.contains(&f) { files.push(f); } }
+            // Each file is required; then Minitest's autorun reads the options after `--`.
+            args.extend(["-Itest".into(), "-Ilib".into(), "-e".into(), LOADER.into()]);
+            args.extend(files.iter().map(OsString::from));
+            args.push("--".into());
+            let whole = targets.iter().any(|t| t.line.is_none() || t.selector.is_none());
+            if !whole {
+                let names: Vec<String> = targets.iter().filter_map(|t| t.selector.as_ref()).map(|s| match s {
+                    Selector::Method(m) => regex_escape(m),
+                    Selector::Example(d) => format!("test_\\d{{4}}_{}", regex_escape(d)),
+                }).collect();
+                args.extend(["--name".into(), format!("/^(?:{})$/", names.join("|")).into()]);
+            }
+        }
+    }
+    if let Some(report) = report {
+        let mut rubyopt = std::env::var_os("RUBYOPT").unwrap_or_default();
+        if !rubyopt.is_empty() { rubyopt.push(" "); }
+        rubyopt.push("-r");
+        rubyopt.push(&report.reporter);
+        env.push(("RUBYOPT".into(), rubyopt));
+        env.push(("LENZ_TEST_REPORT".into(), report.file.clone().into()));
+    }
+    let what = match targets {
+        [one] => located(one),
+        many => format!("{} tests", many.len()),
+    };
+    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label()) })
+}
+
+/// Requires the files named before `--` and leaves the rest for Minitest's options.
+const LOADER: &str = "files = ARGV.take_while { |a| a != '--' }; ARGV.shift(files.size + 1); files.each { |f| require File.expand_path(f) }";
+
+/// `text` as a literal in a Ruby regular expression.
+fn regex_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '.' | '*' | '?' | '+' | '^' | '$' | '|' | '(' | ')' | '[' | ']' | '{' | '}' | '\\' | '/' | '-' | '#' => { out.push('\\'); out.push(c); }
+            ' ' => out.push_str("\\ "),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runners(root: &str, gemfile: bool, bin_rspec: bool, bin_rails: bool) -> Runners {
+        Runners { root: root.into(), gemfile, bin_rspec, bin_rails }
+    }
+    fn target(file: &str, line: Option<u32>, framework: Framework, selector: Option<Selector>) -> Target {
+        Target { file: file.into(), line, framework, selector }
+    }
+    fn strs(v: &[OsString]) -> Vec<String> { v.iter().map(|s| s.to_string_lossy().into_owned()).collect() }
+
+    #[test]
+    fn rspec_runs_by_path_and_line_with_the_projects_runner() {
+        let t = [target("/p/spec/models/post_spec.rb", Some(12), Framework::RSpec, None)];
+        let p = plan(&runners("/p", true, true, false), &t, None).unwrap();
+        assert_eq!((p.program.to_string_lossy().as_ref(), strs(&p.args), p.label.as_str()), ("/p/bin/rspec", vec!["spec/models/post_spec.rb:12".into()], "RSpec: spec/models/post_spec.rb:12"));
+        let p = plan(&runners("/p", true, false, false), &t, None).unwrap();
+        assert_eq!((p.program.to_string_lossy().as_ref(), strs(&p.args)), ("bundle", vec!["exec".into(), "rspec".into(), "spec/models/post_spec.rb:12".into()]));
+        let both = [t[0].clone(), target("/p/spec/a b_spec.rb", None, Framework::RSpec, None)];
+        let p = plan(&runners("/p", false, false, false), &both, None).unwrap();
+        assert_eq!((p.program.to_string_lossy().as_ref(), strs(&p.args), p.label.as_str()), ("rspec", vec!["spec/models/post_spec.rb:12".into(), "spec/a b_spec.rb".into()], "RSpec: 2 tests"));
+    }
+
+    #[test]
+    fn rails_minitest_uses_bin_rails_without_spring() {
+        let t = [target("/app/test/models/post_test.rb", Some(7), Framework::Minitest, Some(Selector::Method("test_saves".into())))];
+        let p = plan(&runners("/app", true, false, true), &t, None).unwrap();
+        assert_eq!((p.program.to_string_lossy().as_ref(), strs(&p.args)), ("/app/bin/rails", vec!["test".into(), "test/models/post_test.rb:7".into()]));
+        assert!(p.env.contains(&("DISABLE_SPRING".into(), "1".into())));
+    }
+
+    #[test]
+    fn plain_minitest_loads_files_and_filters_by_name() {
+        let r = runners("/gem", true, false, false);
+        let one = [target("/gem/test/calc_test.rb", Some(3), Framework::Minitest, Some(Selector::Method("test_add?".into())))];
+        let p = plan(&r, &one, None).unwrap();
+        assert_eq!(p.program, OsString::from("bundle"));
+        let args = strs(&p.args);
+        assert_eq!(&args[..6], ["exec", "ruby", "-Itest", "-Ilib", "-e", LOADER]);
+        assert_eq!(&args[6..], ["test/calc_test.rb", "--", "--name", "/^(?:test_add\\?)$/"]);
+        let spec = [target("/gem/test/calc_test.rb", Some(9), Framework::Minitest, Some(Selector::Example("adds two (big) numbers".into())))];
+        assert_eq!(strs(&plan(&r, &spec, None).unwrap().args).last().map(String::as_str), Some("/^(?:test_\\d{4}_adds\\ two\\ \\(big\\)\\ numbers)$/"));
+        let whole = [target("/gem/test/calc_test.rb", None, Framework::Minitest, None)];
+        assert_eq!(strs(&plan(&r, &whole, None).unwrap().args).last().map(String::as_str), Some("--"), "a whole file has no filter");
+    }
+
+    #[test]
+    fn the_reporter_rides_on_rubyopt() {
+        let report = Report { reporter: "/cache/lenz-test-reporter.rb".into(), file: "/run/report.jsonl".into() };
+        let p = plan(&runners("/p", false, false, false), &[target("/p/spec/a_spec.rb", None, Framework::RSpec, None)], Some(&report)).unwrap();
+        let rubyopt = p.env.iter().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| v.to_string_lossy().into_owned()).unwrap();
+        assert!(rubyopt.ends_with("-r/cache/lenz-test-reporter.rb"), "{rubyopt}");
+        assert!(p.env.contains(&("LENZ_TEST_REPORT".into(), "/run/report.jsonl".into())));
+    }
+
+    #[test]
+    fn mixed_or_empty_targets_are_refused() {
+        let r = runners("/p", false, false, false);
+        assert_eq!(plan(&r, &[], None), Err("No tests to run".into()));
+        let mixed = [target("/p/spec/a_spec.rb", None, Framework::RSpec, None), target("/p/test/b_test.rb", None, Framework::Minitest, None)];
+        assert!(plan(&r, &mixed, None).is_err());
+    }
+
+    #[test]
+    fn the_project_is_the_nearest_gemfile_and_runners_must_be_executable() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("app");
+        std::fs::create_dir_all(root.join("spec/models")).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("Gemfile"), "").unwrap();
+        std::fs::write(root.join("bin/rspec"), "#!/bin/sh\n").unwrap();
+        std::fs::write(root.join("bin/rails"), "#!/bin/sh\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("bin/rails"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = Runners::of(&root.join("spec/models/post_spec.rb"), Some(d.path()));
+        assert_eq!(r, Runners { root: root.clone(), gemfile: true, bin_rspec: false, bin_rails: true });
+        let loose = d.path().join("scripts/test/x_test.rb");
+        assert_eq!(Runners::of(&loose, Some(d.path())).root, d.path().join("scripts"), "without a Gemfile: the folder holding test/");
+    }
+}
