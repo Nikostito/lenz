@@ -27,6 +27,8 @@ pub enum Selector {
     Method(String),
     /// A Minitest spec `it "saves"`: its method is `test_0001_saves`.
     Example(String),
+    /// Every test of a test class or `describe` block (`Calc::Adding` for nested `describe`s).
+    Class(String),
 }
 
 /// A run, ready to start.
@@ -112,11 +114,13 @@ pub fn plan(runners: &Runners, targets: &[Target], report: Option<&Report>) -> R
             args.extend(["-Itest".into(), "-Ilib".into(), "-e".into(), LOADER.into()]);
             args.extend(files.iter().map(OsString::from));
             args.push("--".into());
-            let whole = targets.iter().any(|t| t.line.is_none() || t.selector.is_none());
+            let whole = targets.iter().any(|t| t.selector.is_none());
             if !whole {
                 let names: Vec<String> = targets.iter().filter_map(|t| t.selector.as_ref()).map(|s| match s {
                     Selector::Method(m) => regex_escape(m),
                     Selector::Example(d) => format!("test_\\d{{4}}_{}", regex_escape(d)),
+                    // Minitest also matches `Class#method` against the filter.
+                    Selector::Class(c) => format!("{}#.+", regex_escape(c)),
                 }).collect();
                 args.extend(["--name".into(), format!("/^(?:{})$/", names.join("|")).into()]);
             }
@@ -198,6 +202,8 @@ mod tests {
         assert_eq!(&args[6..], ["test/calc_test.rb", "--", "--name", "/^(?:test_add\\?)$/"]);
         let spec = [target("/gem/test/calc_test.rb", Some(9), Framework::Minitest, Some(Selector::Example("adds two (big) numbers".into())))];
         assert_eq!(strs(&plan(&r, &spec, None).unwrap().args).last().map(String::as_str), Some("/^(?:test_\\d{4}_adds\\ two\\ \\(big\\)\\ numbers)$/"));
+        let class = [target("/gem/test/calc_test.rb", Some(1), Framework::Minitest, Some(Selector::Class("Calc::Big".into())))];
+        assert_eq!(strs(&plan(&r, &class, None).unwrap().args).last().map(String::as_str), Some("/^(?:Calc::Big#.+)$/"));
         let whole = [target("/gem/test/calc_test.rb", None, Framework::Minitest, None)];
         assert_eq!(strs(&plan(&r, &whole, None).unwrap().args).last().map(String::as_str), Some("--"), "a whole file has no filter");
     }

@@ -1215,6 +1215,11 @@ impl ReaderView {
             if let Some(ticket) = effect.copy_ticket { self.dispatch(Command::ClipboardTextPublished(ticket), cx); }
         }
         if let Some(plan) = effect.external { self.start(Ok(plan.launch),plan.toast,cx); }
+        // Open Lenz Diff on Test Value Mismatch: a run asked for its first mismatch.
+        if self.session.test_difference_pending() {
+            let exe = self.exe();
+            if let Some(launch) = self.session.take_test_difference(&exe, false) { self.start(launch, Some(code_core::external::COMPARISON_NOTICE.into()), cx); }
+        }
         // Linux: a new text selection becomes the primary selection (pasted elsewhere with the middle button); showing
         // another tab or pane with its own selection is not a new one.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1497,6 +1502,11 @@ impl ReaderView {
                 InterfaceAction::CompareSelected => {
                     let exe = self.exe();
                     let launch = self.session.compare_selected_launch(&exe, false);
+                    self.start(launch, Some(code_core::external::COMPARISON_NOTICE.into()), cx);
+                }
+                InterfaceAction::ShowTestDifference => {
+                    let exe = self.exe();
+                    let launch = self.session.test_difference_launch(&exe, false);
                     self.start(launch, Some(code_core::external::COMPARISON_NOTICE.into()), cx);
                 }
                 InterfaceAction::ShowLocalChanges => self.git_diff(&code_core::branches::GitDiff::LocalChanges, cx),

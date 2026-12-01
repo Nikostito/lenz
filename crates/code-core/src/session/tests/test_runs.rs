@@ -1,0 +1,191 @@
+use super::*;
+use crate::test_results::Mark;
+use crate::test_results::Outcome;
+
+/// A spec with a failing JSON comparison and a passing example.
+const SPEC: &str = "require \"json\"\n\nRSpec.describe \"Api\" do\n  it \"matches\" do\n    expect(JSON.parse('{\"a\":1,\"b\":[1,2]}')).to eq({\"a\" => 1, \"b\" => [1, 3]})\n  end\n\n  it \"passes\" do\n    expect(1).to eq 1\n  end\nend\n";
+
+/// A stand-in `bin/rspec` that records its arguments and writes what Lenz's reporter would.
+fn fake_rspec(root: &Path) {
+    let report = [
+        r#"{"event":"start","framework":"rspec"}"#.to_owned(),
+        format!(r#"{{"event":"example","file":"{0}/spec/api_spec.rb","line":4,"name":"Api matches","status":"failed","message":"expected: ...\n     got: ...","kind":"json","expected":"{{\n  \"a\": 1,\n  \"b\": [\n    1,\n    3\n  ]\n}}","actual":"{{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}}","backtrace":[{{"file":"spec/api_spec.rb","line":5,"label":"block (2 levels)"}}]}}"#, root.display()),
+        format!(r#"{{"event":"example","file":"{0}/spec/api_spec.rb","line":8,"name":"Api passes","status":"passed"}}"#, root.display()),
+        r#"{"event":"finish","examples":2,"failures":1}"#.to_owned(),
+    ];
+    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\nprintf 'cwd=%s\\n' \"$PWD\" >> \"$(dirname \"$0\")/../args\"\n");
+    for line in report {
+        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
+    }
+    script.push_str("echo '2 examples, 1 failure'\nexit 1\n");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn marks(s: &Session) -> Vec<(usize, char)> {
+    let tab = s.state().active().unwrap().id();
+    s.state().test_controls(tab, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
+}
+
+fn caret_to(s: &mut Session, line: usize) {
+    let at = s.state().current_source().unwrap().line_range(line).unwrap().start;
+    s.dispatch(Command::Select(Selection { anchor: at, head: at }));
+}
+
+#[test]
+fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    assert_eq!(marks(&s), [(2, '▶'), (3, '▶'), (7, '▶')]);
+    assert_eq!(s.disabled(CommandId::RerunTests), Some("No test run yet"));
+    assert_eq!(s.disabled(CommandId::ShowTestDifference), Some("No failed comparison to show"));
+    caret_to(&mut s, 0);
+    assert_eq!(s.disabled(CommandId::RunTestAtCaret), Some("No test at the caret"));
+
+    // The gutter control of the group runs it by line, through the project's runner, from its root.
+    s.dispatch(Command::RunTests(RunScope::Line(2)));
+    assert!(s.state().test_results().running());
+    assert!(s.state().terminal().shown() && !s.state().terminal().focused(), "the run shows; the keys stay in the editor");
+    assert_eq!(marks(&s), [(2, '●'), (3, '●'), (7, '●')]);
+    assert_eq!(s.disabled(CommandId::RunTestsInFile), Some("A test run is in progress"));
+    settle(&mut s, |s| !s.state().test_results().running());
+    let args = std::fs::read_to_string(root.join("args")).unwrap();
+    assert_eq!(args, format!("spec/api_spec.rb:3\ncwd={}\n", root.display()));
+    assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (7, '✓')]);
+    assert!(s.state().messages.iter().any(|m| m.contains("RSpec: spec/api_spec.rb:3: 1 passed, 1 failed")), "{:?}", s.state().messages);
+    let terminal = s.state().terminal().active().unwrap();
+    assert_eq!(terminal.label(), "RSpec: spec/api_spec.rb:3");
+    assert_eq!(terminal.exit().and_then(|e| e.code), Some(1));
+
+    // Show Difference: the expected and actual values as two private files in Lenz Diff.
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("lenz-diff"), b"").unwrap();
+    assert!(s.disabled(CommandId::ShowTestDifference).is_none());
+    let launch = s.test_difference_launch(&bin.join("lenz-code"), false).unwrap();
+    let [_, expected, actual] = launch.args.as_slice() else { panic!("{:?}", launch.args) };
+    assert!(expected.ends_with("expected.json") && actual.ends_with("actual.json"));
+    assert_eq!(std::fs::read_to_string(expected).unwrap(), "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    3\n  ]\n}\n");
+    assert!(std::fs::read_to_string(actual).unwrap().contains("    2\n"));
+    use std::os::unix::fs::PermissionsExt;
+    let private = Path::new(expected).parent().unwrap().parent().unwrap();
+    assert_eq!(std::fs::metadata(private).unwrap().permissions().mode() & 0o777, 0o700);
+
+    // Next Failure opens the failing line; Test Results lists outcomes and frames.
+    s.dispatch(Command::StepTestFailure { forward: true });
+    assert_eq!(s.state().active().map(|t| t.source.clone()), Some(root.join("spec/api_spec.rb")));
+    assert_eq!(s.caret_line(s.state().active().unwrap()), Some(4), "the backtrace's line in the test file");
+    s.dispatch(Command::ShowTestResults);
+    let results = s.state().results().unwrap();
+    assert_eq!(results.results_kind(), ResultsKind::Tests);
+    let texts: Vec<&str> = results.hits().iter().map(|h| &*h.text).collect();
+    assert!(texts[0].starts_with("✗ Api matches — expected:"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("  ↳ 5 in block (2 levels)")), "{texts:?}");
+    assert!(texts.iter().any(|t| *t == "✓ Api passes"), "{texts:?}");
+
+    // Rerun Failed runs exactly the failed test; the passing one keeps its mark.
+    std::fs::remove_file(root.join("args")).unwrap();
+    s.dispatch(Command::RerunTests { failed: true });
+    assert_eq!(marks(&s), [(2, '●'), (3, '●'), (7, '✓')]);
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(std::fs::read_to_string(root.join("args")).unwrap().starts_with("spec/api_spec.rb:4\n"));
+
+    // A draft with unsaved edits is not run from its old saved text.
+    caret_to(&mut s, 3);
+    s.dispatch(Command::InsertText { text: "x".into(), kind: crate::text::EditKind::Typing });
+    assert_eq!(s.disabled(CommandId::RunTestAtCaret), Some("Save the file first"));
+    assert_eq!(marks(&s).first(), Some(&(2, '✗')), "an edit keeps the marks on their tests");
+}
+
+#[test]
+fn the_setting_opens_lenz_diff_once_for_a_runs_first_mismatch() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    assert_eq!(s.state().setting(CommandId::OpenDiffOnMismatch), Some(false), "off by default");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(!s.test_difference_pending());
+    s.dispatch(Command::SetOpenDiffOnMismatch(true));
+    s.dispatch(Command::RerunTests { failed: false });
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(s.test_difference_pending());
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("lenz-diff-tui"), b"").unwrap();
+    assert!(s.take_test_difference(&bin.join("lenz-code"), true).is_some_and(|l| l.is_ok()));
+    assert!(!s.test_difference_pending(), "once per run");
+}
+
+#[test]
+fn a_results_file_changed_after_its_run_is_stale_and_a_source_file_runs_its_test() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api; end\n")], "lib/api.rb");
+    assert!(s.disabled(CommandId::RunTestAtCaret).is_some());
+    assert!(s.disabled(CommandId::RunTestsInFile).is_none(), "a source file runs its test");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(std::fs::read_to_string(root.join("args")).unwrap().starts_with("spec/api_spec.rb\n"));
+    let spec = root.join("spec/api_spec.rb");
+    assert_eq!(s.state().test_results().entries(&spec).len(), 2);
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&spec).unwrap().set_modified(later).unwrap();
+    settle(&mut s, |s| s.state().test_results().stale(&spec));
+    open_and_settle(&mut s, &spec);
+    let tab = s.state().active().unwrap().id();
+    assert!(s.state().test_controls(tab, 0..20).iter().all(|c| c.stale && c.mark != Mark::NotRun));
+}
+
+/// Real RSpec and Minitest runs, through the bundled reporter (skipped when the gems are not installed).
+#[test]
+fn real_runs_report_values_through_the_bundled_reporter() {
+    let has = |gem: &str| std::process::Command::new("ruby").args(["-e", &format!("require '{gem}'")]).output().is_ok_and(|o| o.status.success());
+    let d = tempfile::tempdir().unwrap();
+    if has("rspec") && std::process::Command::new("rspec").arg("--version").output().is_ok() {
+        let root = d.path().join("rspec");
+        let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+        s.dispatch(Command::RunTests(RunScope::File));
+        settle_long(&mut s, |s| !s.state().test_results().running());
+        assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (7, '✓')], "{:?}", s.state().messages);
+        let spec = root.join("spec/api_spec.rb");
+        let failed = s.state().test_results().entries(&spec).iter().find(|e| e.outcome == Outcome::Failed).unwrap();
+        let difference = failed.difference.as_ref().expect("values");
+        assert!(difference.json && difference.expected.contains("\"b\": [\n    1,\n    3\n  ]"), "{difference:?}");
+    } else {
+        eprintln!("skipped: rspec is not installed");
+    }
+    if has("minitest/autorun") {
+        let root = d.path().join("minitest");
+        let test = "require \"minitest/autorun\"\n\nclass CalcTest < Minitest::Test\n  def test_adds\n    assert_equal({\"sum\" => 3}, {\"sum\" => 4})\n  end\n\n  def test_ok\n    assert true\n  end\nend\n";
+        let mut s = project_with(&root, &[("test/calc_test.rb", test)], "test/calc_test.rb");
+        caret_to(&mut s, 4);
+        s.dispatch(Command::RunTests(RunScope::Caret));
+        settle_long(&mut s, |s| !s.state().test_results().running());
+        assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (7, '▶')], "only the test at the caret ran: {:?}", s.state().messages);
+        let file = root.join("test/calc_test.rb");
+        let entry = s.state().test_results().entries(&file).first().cloned().unwrap();
+        assert_eq!(entry.name, "CalcTest#test_adds");
+        assert!(entry.difference.is_some_and(|d| d.actual.contains("4")));
+    } else {
+        eprintln!("skipped: minitest is not installed");
+    }
+}
+
+fn settle_long(s: &mut Session, done: impl Fn(&Session) -> bool) {
+    let rx = s.completions();
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while !done(s) {
+        assert!(std::time::Instant::now() < until, "timed out: {:?}", s.state().messages);
+        if let Ok(c) = rx.recv_blocking_timeout() { s.dispatch(c); }
+    }
+}

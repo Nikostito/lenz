@@ -78,6 +78,8 @@ pub enum InterfaceAction {
     CompareWithBase,
     /// Start Lenz Diff on the two explorer entries marked (with the highlighted one).
     CompareSelected,
+    /// Lenz Diff on the failed test comparison: the adapter launches [`crate::session::Session::test_difference_launch`].
+    ShowTestDifference,
     /// Start Lenz Diff on the current branch's changes since its base.
     ShowBranchChanges,
     NewWindow,
@@ -387,6 +389,18 @@ impl Session {
             CommandId::CopyReference => Command::CopyReference,
             CommandId::GoToTest => Command::GoToTest,
             CommandId::CreateTest => Command::CreateTest,
+            CommandId::RunTestAtCaret => Command::RunTests(crate::session::RunScope::Caret),
+            CommandId::RunTestsInFile => Command::RunTests(crate::session::RunScope::File),
+            CommandId::RerunTests => Command::RerunTests { failed: false },
+            CommandId::RerunFailedTests => Command::RerunTests { failed: true },
+            CommandId::StopTestRun => Command::StopTestRun,
+            CommandId::ShowTestDifference => return CatalogAction::Interface(InterfaceAction::ShowTestDifference),
+            CommandId::ShowTestResults => Command::ShowTestResults,
+            CommandId::NextTestFailure => Command::StepTestFailure { forward: true },
+            CommandId::PreviousTestFailure => Command::StepTestFailure { forward: false },
+            CommandId::RunLocalChangesTests => Command::RunChangedTests { branch: false },
+            CommandId::RunBranchChangesTests => Command::RunChangedTests { branch: true },
+            CommandId::OpenDiffOnMismatch => Command::SetOpenDiffOnMismatch(!state.open_diff_on_mismatch()),
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
@@ -456,6 +470,8 @@ pub enum CommandGroup {
     Find,
     Selection,
     Git,
+    /// Running tests.
+    Run,
     LanguageServers,
     Sql,
     Application,
@@ -490,7 +506,7 @@ pub enum CommandGroup {
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 37] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 38] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -545,7 +561,7 @@ impl CommandGroup {
             Self::Metadata => Some(Self::Sql),
             Self::Dialect => Some(Self::Sql),
             Self::Keybindings => Some(Self::Application),
-            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::LanguageServers | Self::Sql | Self::Application => None,
+            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::Run | Self::LanguageServers | Self::Sql | Self::Application => None,
         }
     }
 
@@ -558,6 +574,7 @@ impl CommandGroup {
             Self::Find => "Find",
             Self::Selection => "Edit",
             Self::Git => "Git",
+            Self::Run => "Run",
             Self::LanguageServers => "Language Servers",
             Self::Sql => "SQL",
             Self::Application => "Application",
@@ -650,6 +667,9 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
+            Self::RunTestAtCaret | Self::RunTestsInFile | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
+            | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
+            | Self::OpenDiffOnMismatch => return G::Run,
             _ => {}
         }
         match self {
@@ -691,6 +711,9 @@ impl CommandId {
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject
             | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => G::Sql,
+            Self::RunTestAtCaret | Self::RunTestsInFile | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
+            | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
+            | Self::OpenDiffOnMismatch => G::Run,
             Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }

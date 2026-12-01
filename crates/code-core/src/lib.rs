@@ -56,6 +56,7 @@ mod ruby_declarations;
 mod test_scaffold;
 pub mod test_items;
 pub mod test_run;
+pub mod test_results;
 pub mod tabs;
 pub mod template;
 pub mod watch;

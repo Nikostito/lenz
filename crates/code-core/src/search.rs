@@ -101,6 +101,8 @@ pub enum ResultsKind {
     FileSymbols,
     /// A call hierarchy: callers (or callees) of a function, level by level.
     Hierarchy,
+    /// Ruby test results: each test's outcome, and a failure's backtrace frames.
+    Tests,
 }
 
 /// How a call-hierarchy row folds.
@@ -407,7 +409,7 @@ pub fn still_matches(hit: &Hit, kind: ResultsKind, query: &Query, line: &str) ->
     // A declaration must still carry its name there exactly; a definition its line as located; a text match its
     // query, with the options it ran with, at the same place.
     match kind {
-        ResultsKind::Problems | ResultsKind::ProjectSyntax => true,
+        ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests => true,
         _ if hit.decl.is_some() => line.get(hit.range.clone()) == Some(&*hit.text),
         ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols | ResultsKind::FileSymbols | ResultsKind::Hierarchy => line.chars().take(SNIPPET_CHARS).eq(hit.text.chars()),
         _ => matcher(query).ok().flatten().is_some_and(|m| {
@@ -563,6 +565,7 @@ impl Results {
         match self.kind {
             ResultsKind::ProjectSyntax => format!("Project syntax: {}", self.provider.as_deref().unwrap_or("waiting")),
             ResultsKind::Problems => format!("Problems ({}; unopened files are not scanned)", self.provider.as_deref().unwrap_or("known reports")),
+            ResultsKind::Tests => format!("Test results ({})", self.provider.as_deref().unwrap_or("no run yet")),
             ResultsKind::Text => {
                 let o = self.options;
                 let on: Vec<&str> = [(o.case, "case"), (o.word, "word"), (o.regex, "regex")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
@@ -679,7 +682,7 @@ impl Results {
     }
     /// Rows show source lines by file, so results on one line share its row (problems keep a row each).
     fn merges_lines(&self) -> bool {
-        self.grouped() && !matches!(self.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax)
+        self.grouped() && !matches!(self.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests)
     }
     /// Whether a folder or file of the list is folded.
     /// Every folder and file of the tree is folded (Collapse All has nothing left to fold).
@@ -692,7 +695,7 @@ impl Results {
     /// Results across a project, in file order: listed by file. Ranked lists (symbols, declarations) and trees keep
     /// their own order.
     pub fn grouped(&self) -> bool {
-        matches!(self.kind, ResultsKind::Text | ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Usages
+        matches!(self.kind, ResultsKind::Text | ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Usages
             | ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek) && self.scope == Scope::Project
     }
 

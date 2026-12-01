@@ -520,6 +520,7 @@ impl App {
         self.sync_reveal();
         self.sync_follow();
         if let Some(plan) = effect.external { self.start(plan.launch,plan.toast); }
+        self.take_test_difference();
         if let Some(copy) = effect.copy {
             self.copy = Some(copy);
             self.copy_ticket = effect.copy_ticket;
@@ -654,6 +655,7 @@ impl App {
             self.hover = None;
         }
         if let Some(plan) = effect.external { self.start(plan.launch,plan.toast); }
+        self.take_test_difference();
         if let Some(copy) = effect.copy {
             self.copy = Some(copy);
             self.copy_ticket = effect.copy_ticket;
@@ -952,6 +954,14 @@ impl App {
                 let exe = self.exe();
                 match self.session.compare_selected_launch(&exe, true) {
                     Ok(launch) => { self.dispatch(Command::Notice(code_core::external::COMPARISON_NOTICE.into())); self.foreground = Some(launch); },
+                    Err(e) => self.dispatch(Command::Notice(e)),
+                }
+                return;
+            }
+            InterfaceAction::ShowTestDifference => {
+                let exe = self.exe();
+                match self.session.test_difference_launch(&exe, true) {
+                    Ok(launch) => self.foreground = Some(launch),
                     Err(e) => self.dispatch(Command::Notice(e)),
                 }
                 return;
@@ -2191,6 +2201,17 @@ impl App {
             Err(e) => self.dispatch(Command::Notice(e)),
         }
     }
+    /// Open Lenz Diff on Test Value Mismatch: a run asked for its first mismatch.
+    fn take_test_difference(&mut self) {
+        if !self.session.test_difference_pending() { return; }
+        let exe = self.exe();
+        match self.session.take_test_difference(&exe, true) {
+            Some(Ok(launch)) => self.foreground = Some(launch),
+            Some(Err(e)) => { self.session.dispatch(Command::Notice(e)); }
+            None => {}
+        }
+    }
+
     /// This program, for the apps installed beside it.
     fn exe(&self) -> PathBuf {
         #[cfg(test)]

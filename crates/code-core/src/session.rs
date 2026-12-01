@@ -64,6 +64,9 @@ mod archive_work;
 mod scratch_work;
 #[path = "session/create.rs"]
 mod create_work;
+#[path = "session/test_runs.rs"]
+mod test_runs;
+pub use test_runs::RunScope;
 #[path = "session/relocate.rs"]
 mod relocate_work;
 #[path = "session/explorer.rs"]
@@ -567,6 +570,18 @@ pub enum Command {
     GoToTest,
     /// Write the active Ruby file's missing test, as Rails' and RSpec's generators would, and open it.
     CreateTest,
+    /// Run Ruby tests in the Tests terminal tab: the test at the caret, the test on a line (its run control), or the file.
+    RunTests(RunScope),
+    /// Run the last run's tests again, or only those that failed.
+    RerunTests { failed: bool },
+    StopTestRun,
+    ShowTestResults,
+    /// Open the next (or previous) failure of the last test run.
+    StepTestFailure { forward: bool },
+    /// Run the tests of the files changed in the worktree (and, with `branch`, on the branch).
+    RunChangedTests { branch: bool },
+    /// Open Lenz Diff by itself for a test run's first value mismatch (remembered).
+    SetOpenDiffOnMismatch(bool),
     /// A message from the adapter (a launch it could not start), shown with the core's own.
     Notice(String),
     /// Mark the occurrences of the name at the caret (asked in the background; never cancels another request).
@@ -918,6 +933,18 @@ pub enum CommandId {
     GoToTest,
     /// Write the active Ruby file's missing test and open it.
     CreateTest,
+    RunTestAtCaret,
+    RunTestsInFile,
+    RerunTests,
+    RerunFailedTests,
+    StopTestRun,
+    ShowTestDifference,
+    ShowTestResults,
+    NextTestFailure,
+    PreviousTestFailure,
+    RunLocalChangesTests,
+    RunBranchChangesTests,
+    OpenDiffOnMismatch,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1065,7 +1092,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 277] = [
+    pub const ALL: [CommandId; 289] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1166,6 +1193,18 @@ impl CommandId {
         Self::CopyReference,
         Self::GoToTest,
         Self::CreateTest,
+        Self::RunTestAtCaret,
+        Self::RunTestsInFile,
+        Self::RerunTests,
+        Self::RerunFailedTests,
+        Self::StopTestRun,
+        Self::ShowTestDifference,
+        Self::ShowTestResults,
+        Self::NextTestFailure,
+        Self::PreviousTestFailure,
+        Self::RunLocalChangesTests,
+        Self::RunBranchChangesTests,
+        Self::OpenDiffOnMismatch,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1543,6 +1582,18 @@ impl CommandId {
             Self::CopyReference => "Copy Reference",
             Self::GoToTest => "Go to Test or Subject",
             Self::CreateTest => "Create Test",
+            Self::RunTestAtCaret => "Run Test at Caret",
+            Self::RunTestsInFile => "Run Tests in File",
+            Self::RerunTests => "Rerun Last Test Run",
+            Self::RerunFailedTests => "Rerun Failed Tests",
+            Self::StopTestRun => "Stop Test Run…",
+            Self::ShowTestDifference => "Show Test Difference",
+            Self::ShowTestResults => "Show Test Results",
+            Self::NextTestFailure => "Next Test Failure",
+            Self::PreviousTestFailure => "Previous Test Failure",
+            Self::RunLocalChangesTests => "Run Tests for Local Changes",
+            Self::RunBranchChangesTests => "Run Tests for Branch Changes",
+            Self::OpenDiffOnMismatch => "Open Lenz Diff on Test Value Mismatch",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -1972,6 +2023,7 @@ pub struct State {
     /// The git branch of each recent project, as last read off the UI thread.
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
+    test_results: crate::test_results::TestResults,
     presentation: Option<Box<presentation::Presentation>>,
     comparison: Option<SavedComparison>,
     sources: Sources,
@@ -2973,6 +3025,7 @@ impl State {
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
+            CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -3187,6 +3240,7 @@ pub struct Session {
     /// Each tab's file and caret position as the status bar last drew them, kept while its text reloads.
     pub(crate) shown_position: std::cell::RefCell<std::collections::HashMap<TabId, (PathBuf, String)>>,
     terminals: terminal_work::Terminals,
+    test_runs: test_runs::TestRuns,
     text_input_enabled: bool,
     vim_group_edit: bool,
     comparison_seq: u64,
@@ -3487,6 +3541,7 @@ impl Session {
             maven_files: Default::default(),
             maven_sources: Default::default(),
             terminals: terminal_work::Terminals::default(),
+            test_runs: Default::default(),
             text_input_enabled,
             vim_group_edit: false,
             comparison_seq: 0,
@@ -3495,6 +3550,7 @@ impl Session {
                 start_selected: 0,
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
+                test_results: Default::default(),
                 presentation: None,
                 comparison: None,
                 sources: Sources::default(),
@@ -3973,6 +4029,10 @@ impl Session {
                 Some(t) if self.state.project.as_ref().and_then(|p| p.relative(&t.source)).is_none() => Some("Open the file's project folder first"),
                 Some(_) => None,
             },
+            CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
+            | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
+            | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
+            CommandId::OpenDiffOnMismatch => None,
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
@@ -5432,7 +5492,7 @@ impl Session {
                 None => Effect::default(),
             },
             Command::ColourResults(wanted) => {
-                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax)) { return Effect::default(); }
+                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests)) { return Effect::default(); }
                 let Some(r) = self.state.results.as_mut() else { return Effect::default() };
                 if r.spans_asked.len() > search::SPANS_KEPT {
                     r.spans.clear();
@@ -5595,6 +5655,7 @@ impl Session {
             }
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
+                Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),
                 Some((ResultsKind::Text, query, scope)) => {
                     let pattern = self.state.results.as_ref().map(|r| r.pattern.clone()).unwrap_or_default();
@@ -6186,6 +6247,17 @@ impl Session {
                 }
             }
             Command::CreateTest => self.create_test(),
+            Command::RunTests(scope) => self.run_tests(scope),
+            Command::RerunTests { failed } => self.rerun_tests(failed),
+            Command::StopTestRun => self.stop_tests(),
+            Command::ShowTestResults => self.show_test_results(),
+            Command::StepTestFailure { forward } => self.step_failure(forward),
+            Command::RunChangedTests { branch } => self.run_changed_tests(branch),
+            Command::SetOpenDiffOnMismatch(on) => {
+                self.state.settings.open_diff_on_mismatch = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
+            }
             Command::CopyText(text) => Effect { repaint: false, copy: (!text.is_empty()).then_some(text), ..Effect::default() },
             Command::Notice(text) => {
                 self.state.messages.push(text);
@@ -7527,7 +7599,11 @@ impl Session {
             Completion::ArchiveRechecked(reply) => self.archive_rechecked(*reply),
             Completion::ArchiveRecovered { ticket, result } => self.restore_archive_loaded(ticket, result),
             Completion::TerminalStarted { id, generation, result } => self.terminal_started(id, generation, result),
-            Completion::TerminalWake { id, generation } => self.terminal_wake(id, generation),
+            Completion::TerminalWake { id, generation } => {
+                let mut effect = self.terminal_wake(id, generation);
+                effect.repaint |= self.test_run_wake(id).repaint;
+                effect
+            }
             Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),
             Completion::FileClipboard { request, result } => self.file_clipboard_finished(request, result),
             Completion::ClipboardTextReady { ticket, text } => self.clipboard_text_ready(ticket, text),
@@ -8334,6 +8410,7 @@ impl Session {
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::Changed(mut change) => {
+                self.tests_changed(&change.paths, change.overflow);
                 // Changed files' declaration records go and are rebuilt.
                 let mut coarse = Change { overflow: change.overflow, ..Change::default() };
                 let mut files = Vec::new();
@@ -11414,6 +11491,8 @@ struct Settings {
     name_letter_search: bool,
     /// Search Everywhere ranks files near the open and recent ones higher.
     rank_nearby_files: bool,
+    /// A test run opens Lenz Diff by itself for its first value mismatch.
+    open_diff_on_mismatch: bool,
     vim_enabled: bool,
     /// The enclosing declarations stay pinned at the top of each pane.
     sticky_scroll: bool,
@@ -11448,7 +11527,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: false, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
     }
 }
 
