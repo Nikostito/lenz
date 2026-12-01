@@ -1482,3 +1482,31 @@ fn scrollbar_strip_does_not_cover_text() {
     }
     assert_eq!(a.layout.panes[0].strip.x + 1, a.layout.divider.x, "the first pane's strip sits left of the divider");
 }
+
+#[test]
+fn test_run_controls_use_the_shared_glyph_and_colour_in_both_appearances() {
+    for dark in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("spec")).unwrap();
+        let mut a = app(dir.path(), dark);
+        open(&mut a, dir.path(), "spec/post_spec.rb", b"describe 'Post' do\n  it 'saves' do\n  end\nend\n");
+        settle(&mut a, |a| a.session.state().active().is_some_and(|t| !a.session.state().test_controls(t.id(), 0..10).is_empty()));
+        let buffer = draw(&mut a, 60, 12);
+        let g = &a.layout.panes[0];
+        let x = g.run_x.unwrap();
+        assert_eq!(g.runs.iter().map(|(_, line)| *line).collect::<Vec<_>>(), [0, 1]);
+        let palette = a.session.state().palette();
+        for &(y, _) in &g.runs {
+            assert_eq!(buffer[(x, y)].symbol(), "▶");
+            assert_eq!(buffer[(x, y)].fg, color(palette.accent));
+            assert_eq!(buffer[(x, y)].bg, color(palette.gutter_bg));
+        }
+        // The same text outside a test path draws no control and no extra cell.
+        open(&mut a, dir.path(), "post.rb", b"describe 'Post' do\n  it 'saves' do\n  end\nend\n");
+        let buffer = draw(&mut a, 60, 12);
+        let g = &a.layout.panes[0];
+        assert!(g.run_x.is_none() && g.runs.is_empty());
+        assert_eq!(g.text.x - g.gutter_x, number_cells(4) + 3 + MARKER_CELLS);
+        assert!(!text(&buffer).contains('▶'));
+    }
+}

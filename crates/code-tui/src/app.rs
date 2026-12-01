@@ -3812,6 +3812,20 @@ impl App {
                 if pane.source_view(self).is_none() {
                     continue;
                 }
+                // A click on a test's run control runs that test (the core refuses while a run is in progress or the
+                // draft has unsaved edits), checked against the shown tab's controls now, not only the last frame.
+                if !drag
+                    && pane.run_x == Some(x)
+                    && let Some(&(_, line)) = pane.runs.iter().find(|(row, _)| *row == y)
+                    && let Some(tab) = self.session.state().shown(pane.pane).map(|t| t.id())
+                    && self.session.state().test_controls(tab, line..line + 1).first().is_some_and(|c| c.line == line)
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::RunTests(code_core::session::RunScope::Line(line)));
+                    self.focus = Focus::Text;
+                    return;
+                }
                 // A click on an annotation opens its commit.
                 if !drag
                     && (pane.gutter_x..pane.gutter_x + pane.ann).contains(&x)

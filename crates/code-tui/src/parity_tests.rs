@@ -4,6 +4,7 @@ mod enter_indent;
 mod json;
 mod vim;
 mod setup_and_feedback;
+mod test_runs;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};

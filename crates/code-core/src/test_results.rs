@@ -62,6 +62,18 @@ impl Mark {
             Mark::Ended(o) => o.label(),
         }
     }
+
+    /// Its colour in palette `p`, the same in both adapters: the accent to run, the terminal's yellow while running,
+    /// the added-file green for passed, the error colour for failed and dim for skipped (the glyph says it too).
+    pub fn color(self, p: &lenz_content::theme::Palette) -> u32 {
+        match self {
+            Mark::NotRun => p.accent,
+            Mark::Running => p.terminal[3],
+            Mark::Ended(Outcome::Passed) => lenz_content::branches::FileStatus::Added.color(p),
+            Mark::Ended(Outcome::Failed | Outcome::Error) => p.error,
+            Mark::Ended(Outcome::Skipped) => p.dim,
+        }
+    }
 }
 
 /// A run control as a view draws it.
@@ -75,6 +87,14 @@ pub struct Control {
     pub stale: bool,
     /// What a pointer hover or the status bar says: `Run "Post saves" (failed)`.
     pub tooltip: String,
+}
+
+impl Control {
+    /// Its mark's colour on background `bg`, half faded toward it when the file changed after the result.
+    pub fn color(&self, p: &lenz_content::theme::Palette, bg: u32) -> u32 {
+        let c = self.mark.color(p);
+        if self.stale { lenz_content::theme::mix(c, bg, 0.5) } else { c }
+    }
 }
 
 /// Two values a failed comparison left, ready to diff.
@@ -315,6 +335,21 @@ mod tests {
     }
 
     const SPEC: &str = "describe 'Post' do\n  it 'saves' do\n  end\n\n  it 'loads' do\n  end\nend\n";
+
+    #[test]
+    fn marks_have_their_own_colours_and_stale_results_fade() {
+        use lenz_content::theme::{mix, DARCULA, LIGHT};
+        for p in [DARCULA, LIGHT] {
+            let marks = [Mark::NotRun, Mark::Running, Mark::Ended(Outcome::Passed), Mark::Ended(Outcome::Failed), Mark::Ended(Outcome::Skipped)];
+            let colours: std::collections::HashSet<u32> = marks.iter().map(|m| m.color(&p)).collect();
+            assert_eq!(colours.len(), marks.len());
+            assert_eq!(Mark::Ended(Outcome::Error).color(&p), p.error);
+            let mut c = Control { line: 0, group: false, mark: Mark::Ended(Outcome::Failed), stale: false, tooltip: String::new() };
+            assert_eq!(c.color(&p, p.gutter_bg), p.error);
+            c.stale = true;
+            assert_eq!(c.color(&p, p.gutter_bg), mix(p.error, p.gutter_bg, 0.5));
+        }
+    }
 
     #[test]
     fn marks_follow_the_run_and_groups_add_up() {

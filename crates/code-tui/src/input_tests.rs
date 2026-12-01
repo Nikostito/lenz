@@ -40,6 +40,8 @@ mod archive;
 mod branch_picker;
 #[path = "input_tests/trust.rs"]
 mod trust;
+#[path = "input_tests/test_runs.rs"]
+mod test_runs;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{

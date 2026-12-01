@@ -1,0 +1,293 @@
+//! Ruby test run controls in the gutter: drawn on their tests' lines, run by a click through the real mouse path.
+use super::*;
+use code_core::session::State;
+use code_core::test_results::{Mark, Outcome};
+use ratatui::buffer::Buffer;
+
+/// A spec with a failing and a passing example (lines 2, 3 and 7 start tests, 0-based).
+const SPEC: &str = "require \"json\"\n\nRSpec.describe \"Api\" do\n  it \"matches\" do\n    expect(1).to eq 2\n  end\n\n  it \"passes\" do\n    expect(1).to eq 1\n  end\nend\n";
+
+/// A stand-in `bin/rspec` that records its arguments and writes what Lenz's reporter would.
+fn fake_rspec(root: &Path) {
+    let file = root.join("spec/api_spec.rb");
+    let report = [
+        r#"{"event":"start","framework":"rspec"}"#.to_owned(),
+        format!(r#"{{"event":"example","file":"{}","line":4,"name":"Api matches","status":"failed","message":"expected: 2\n     got: 1","backtrace":[{{"file":"spec/api_spec.rb","line":5,"label":"block (2 levels)"}}]}}"#, file.display()),
+        format!(r#"{{"event":"example","file":"{}","line":8,"name":"Api passes","status":"passed"}}"#, file.display()),
+        r#"{"event":"finish","examples":2,"failures":1}"#.to_owned(),
+    ];
+    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\n");
+    for line in report {
+        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
+    }
+    script.push_str("echo '2 examples, 1 failure'\nexit 1\n");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn controls(state: &State) -> Vec<(usize, char)> {
+    let Some(tab) = state.active() else { return Vec::new() };
+    state.test_controls(tab.id(), 0..1000).iter().map(|c| (c.line, c.mark.glyph())).collect()
+}
+
+/// A project with the spec open and its controls known.
+fn spec_project(dir: &Path, spec: &str) -> (App, std::path::PathBuf) {
+    std::fs::write(dir.join("Gemfile"), "\n").unwrap();
+    std::fs::create_dir_all(dir.join("spec")).unwrap();
+    let path = dir.join("spec/api_spec.rb");
+    std::fs::write(&path, spec).unwrap();
+    fake_rspec(dir);
+    let mut a = app(dir);
+    a.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut a, |a| !controls(a.session.state()).is_empty());
+    (a, path)
+}
+
+fn buffer(a: &mut App, width: u16, height: u16) -> Buffer {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| a.draw(f)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+/// Each drawn control sits on its own line's first row, in the column right of the numbers, with the glyph the core
+/// gives that line; every other row has a blank there. Returns the (line, glyph) pairs drawn.
+fn drawn(a: &App, buf: &Buffer, pane: usize) -> Vec<(usize, String)> {
+    let g = &a.layout.panes[pane];
+    let Some(x) = g.run_x else {
+        assert!(g.runs.is_empty());
+        return Vec::new();
+    };
+    assert_eq!(x + 2, g.text.x, "the control is right of the numbers, left of the fold mark");
+    let tab = a.session.state().shown(g.pane).unwrap().id();
+    for &(y, line, index) in &g.rows {
+        let symbol = buf[(x, y)].symbol().to_owned();
+        match g.runs.iter().find(|(ry, _)| *ry == y) {
+            Some(&(_, run)) => {
+                assert_eq!((run, index), (line, 0), "a control is on its own line's first row");
+                let control = a.session.state().test_controls(tab, line..line + 1).remove(0);
+                assert_eq!(symbol, control.mark.glyph().to_string());
+                let palette = a.session.state().palette();
+                assert_eq!(buf[(x, y)].fg, crate::render::color(control.color(palette, palette.gutter_bg)));
+            }
+            None => assert_eq!(symbol, " ", "row {y} (line {line}) has no control"),
+        }
+    }
+    g.runs.iter().map(|&(y, line)| (line, buf[(x, y)].symbol().to_owned())).collect()
+}
+
+fn click_line(a: &mut App, line: usize) {
+    let g = &a.layout.panes[0];
+    let y = g.runs.iter().find(|(_, l)| *l == line).unwrap().0;
+    click(a, g.run_x.unwrap(), y);
+}
+
+#[test]
+fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut a, path) = spec_project(root, SPEC);
+    let buf = buffer(&mut a, 100, 30);
+    assert_eq!(drawn(&a, &buf, 0), [(2, "▶".into()), (3, "▶".into()), (7, "▶".into())]);
+    let g = &a.layout.panes[0];
+    let digits = 2;
+    assert_eq!(g.text.x - g.gutter_x, digits + 3 + 2 + 1, "one cell more than a file without tests");
+    // The fold mark keeps its cell (and its click) beside the text.
+    let y = g.runs[0].0;
+    assert_eq!(buf[(g.text.x - 1, y)].symbol(), "▾");
+
+    // With the caret on a control's line (and nothing more specific to say), the status bar names what it runs.
+    a.dispatch(Command::Select(Selection { anchor: SPEC.find("  it \"matches\"").unwrap(), head: SPEC.find("  it \"matches\"").unwrap() }));
+    assert_eq!(a.caret_test_tooltip().as_deref(), Some("Run “Api matches”"));
+    assert!(draw_screen(&mut a, 100, 30).contains("Run “Api matches”"));
+
+    // A click under an open dialog runs nothing.
+    key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
+    assert!(a.modal.is_some());
+    buffer(&mut a, 100, 30);
+    click_line(&mut a, 2);
+    assert!(!a.session.state().test_results().running());
+    assert!(!root.join("args").exists());
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+
+    // A click on the group's control runs it by its line, and the marks follow the run.
+    buffer(&mut a, 100, 30);
+    click_line(&mut a, 2);
+    assert!(a.session.state().test_results().running());
+    let buf = buffer(&mut a, 100, 30);
+    assert!(drawn(&a, &buf, 0).iter().all(|(_, glyph)| glyph == "●"));
+    // A second click while it runs is refused by the core, not queued.
+    click_line(&mut a, 7);
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:3\n");
+    let buf = buffer(&mut a, 100, 30);
+    assert_eq!(drawn(&a, &buf, 0), [(2, "✗".into()), (3, "✗".into()), (7, "✓".into())]);
+    let tab = a.session.state().active().unwrap().id();
+    let marks: Vec<Mark> = a.session.state().test_controls(tab, 0..100).iter().map(|c| c.mark).collect();
+    assert_eq!(marks, [Mark::Ended(Outcome::Failed), Mark::Ended(Outcome::Failed), Mark::Ended(Outcome::Passed)]);
+    let palette = **a.session.state().palette();
+    let (x, y) = (a.layout.panes[0].run_x.unwrap(), a.layout.panes[0].runs[2].0);
+    assert_eq!(buf[(x, y)].fg, crate::render::color(lenz_content::branches::FileStatus::Added.color(&palette)));
+
+    // Test Results lists outcomes and the failure's frames; Enter on a frame opens its line.
+    a.run(CommandId::ShowTestResults);
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains("✗ Api matches — expected: 2"), "{screen}");
+    assert!(screen.contains("↳ 5 in block (2 levels)") && screen.contains("✓ Api passes"), "{screen}");
+    a.focus = Focus::Results;
+    let frame = {
+        let results = a.session.state().results().unwrap();
+        results.rows().iter().position(|row| matches!(row, code_core::search::Row::Hit(h) if results.hits()[*h].text.contains("↳ 5 in block"))).unwrap()
+    };
+    a.results_at = frame;
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let line = |a: &App| a.session.state().selection().and_then(|s| Some(a.session.state().current_source()?.line_of(s.head)));
+    settle(&mut a, |a| line(a) == Some(4));
+    for (w, h) in [(30, 8), (20, 6), (100, 30)] { draw(&mut a, w, h); }
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+
+    // Clicking a single example's control runs only that example.
+    std::fs::remove_file(root.join("args")).unwrap();
+    click_line(&mut a, 7);
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SPEC, "running never writes the file");
+
+    // The file changing on disk after the results dims them (the glyph stays).
+    std::fs::write(&path, format!("{SPEC}\n")).unwrap();
+    settle(&mut a, |a| {
+        let tab = a.session.state().active().unwrap().id();
+        a.session.state().test_controls(tab, 0..100).iter().all(|c| c.stale)
+    });
+    let buf = buffer(&mut a, 100, 30);
+    assert_eq!(drawn(&a, &buf, 0), [(2, "✗".into()), (3, "✗".into()), (7, "✓".into())]);
+    let (x, y) = (a.layout.panes[0].run_x.unwrap(), a.layout.panes[0].runs[0].0);
+    assert_eq!(buf[(x, y)].fg, crate::render::color(lenz_content::theme::mix(palette.error, palette.gutter_bg, 0.5)));
+}
+
+#[test]
+fn files_without_tests_keep_their_gutter_and_narrow_panes_drop_the_glyph() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut a, _) = spec_project(root, SPEC);
+    // The same text outside a test path: no controls, and the gutter of any other file.
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    let plain = root.join("lib/api.rb");
+    std::fs::write(&plain, SPEC).unwrap();
+    a.dispatch(Command::OpenRetained(plain.clone()));
+    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.source() == plain && a.session.state().highlights().is_some()));
+    let buf = buffer(&mut a, 100, 30);
+    let g = &a.layout.panes[0];
+    assert!(g.run_x.is_none() && g.runs.is_empty());
+    assert_eq!(g.text.x - g.gutter_x, 2 + 3 + 2);
+    assert!(!text(&buf).contains('▶'));
+
+    // Back on the spec: every size, down to a single cell, draws without panicking, and a glyph is drawn only where
+    // the text keeps at least 8 columns beside it.
+    a.dispatch(Command::OpenRetained(root.join("spec/api_spec.rb")));
+    settle(&mut a, |a| !controls(a.session.state()).is_empty());
+    for (w, h) in [(20, 6), (12, 4), (1, 1), (8, 3), (40, 8), (30, 5), (100, 30)] {
+        let buf = buffer(&mut a, w, h);
+        for pane in 0..a.layout.panes.len() {
+            let g = &a.layout.panes[pane];
+            if g.run_x.is_some() { assert!(g.text.width >= 8, "{w}x{h}: {:?}", g.text); }
+            drawn(&a, &buf, pane);
+        }
+    }
+    for w in 1..=40 {
+        let buf = buffer(&mut a, w, 6);
+        for pane in 0..a.layout.panes.len() { drawn(&a, &buf, pane); }
+    }
+}
+
+fn text(buf: &Buffer) -> String {
+    buf.content.iter().map(|c| c.symbol()).collect()
+}
+
+#[test]
+fn scrolling_and_split_panes_keep_each_glyph_on_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut spec = String::from("RSpec.describe \"Many\" do\n");
+    for i in 0..60 {
+        spec.push_str(&format!("  it \"case {i}\" do\n    expect({i}).to eq {i}\n  end\n\n"));
+    }
+    spec.push_str("end\n");
+    let (mut a, _) = spec_project(root, &spec);
+    let buf = buffer(&mut a, 100, 20);
+    let first = drawn(&a, &buf, 0);
+    assert_eq!(first.first().map(|(l, _)| *l), Some(0));
+    assert!(first.iter().skip(1).all(|(l, _)| (l - 1) % 4 == 0), "{first:?}");
+    for _ in 0..5 {
+        key(&mut a, KeyCode::PageDown, KeyModifiers::NONE);
+        let buf = buffer(&mut a, 100, 20);
+        let shown = drawn(&a, &buf, 0);
+        assert!(!shown.is_empty());
+        assert!(shown.iter().all(|(l, glyph)| (*l == 0 || (l - 1) % 4 == 0) && glyph == "▶"), "{shown:?}");
+    }
+    assert!(a.layout.panes[0].rows.first().is_some_and(|(_, line, _)| *line > 20), "it scrolled");
+
+    // Both panes of a split draw their own controls.
+    a.run(CommandId::SplitRight);
+    let buf = buffer(&mut a, 120, 20);
+    assert_eq!(a.layout.panes.len(), 2);
+    for pane in 0..2 {
+        assert!(!drawn(&a, &buf, pane).is_empty(), "pane {pane}");
+    }
+}
+
+/// The rows to pick, menu by menu, from the application menu to command `id`.
+fn menu_path(a: &App, id: CommandId) -> Vec<usize> {
+    use code_core::chrome::MenuTarget;
+    let group = id.group();
+    let (mut parent, mut steps) = (None, Vec::new());
+    for group in group.parent().into_iter().chain([group]) {
+        steps.push(a.session.menu(parent).iter().position(|r| r.target == MenuTarget::Group(group)).unwrap());
+        parent = Some(group);
+    }
+    steps.push(a.session.menu(parent).iter().position(|r| r.target == MenuTarget::Run(id)).unwrap());
+    steps
+}
+
+#[test]
+fn the_run_menu_and_intellij_chords_reach_the_shared_run_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (mut a, _) = spec_project(root, SPEC);
+    // Run is a top-level menu of the application menu, holding every run command.
+    assert!(a.session.menu(None).iter().any(|r| r.target == code_core::chrome::MenuTarget::Group(code_core::actions::CommandGroup::Run)));
+    buffer(&mut a, 100, 30);
+    let button = a.layout.app_menu;
+    click(&mut a, button.x + 1, button.y);
+    for row in menu_path(&a, CommandId::RunTestsInFile) {
+        key(&mut a, KeyCode::Home, KeyModifiers::NONE);
+        for _ in 0..row { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+        key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    }
+    assert!(a.modal.is_none());
+    assert!(a.session.state().test_results().running());
+    assert_eq!(a.session.disabled(CommandId::RunTestsInFile), Some("A test run is in progress"));
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
+
+    // IntelliJ's chords, as a terminal reporting modified function keys delivers them.
+    let chord = |code, modifiers| crate::app::key_press(KeyEvent::new(code, modifiers)).and_then(|p| a.session.key_command(&p));
+    assert_eq!(chord(KeyCode::F(10), KeyModifiers::CONTROL | KeyModifiers::SHIFT), Some(CommandId::RunTestAtCaret));
+    assert_eq!(chord(KeyCode::F(10), KeyModifiers::SHIFT), Some(CommandId::RerunTests));
+    assert_eq!(chord(KeyCode::F(2), KeyModifiers::CONTROL), Some(CommandId::StopTestRun));
+    std::fs::remove_file(root.join("args")).unwrap();
+    let at = SPEC.find("  it \"passes\"").unwrap();
+    a.dispatch(Command::Select(Selection { anchor: at, head: at }));
+    key(&mut a, KeyCode::F(10), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    assert!(a.modal.is_none(), "the chord runs, not the command menu");
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
+    key(&mut a, KeyCode::F(10), KeyModifiers::SHIFT);
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\nspec/api_spec.rb:8\n", "Rerun repeats the last run");
+    // Plain F10 still opens the command menu.
+    key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
+    assert!(a.modal.is_some());
+}
