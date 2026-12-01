@@ -4,7 +4,6 @@
 //! appends one JSON object per line to that file: a start event, one event per example (where it is defined, its
 //! status and, when two values differed, both of them ready to diff) and a finish event. It is inert without
 //! `LENZ_TEST_REPORT`, requires no gem, and never changes the run's output or exit status; see the reporter itself.
-#![allow(dead_code, reason = "the test runner that consumes the reporter's events lands separately")]
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -124,7 +123,6 @@ impl Reader {
         Self { path, offset: 0, partial: Vec::new(), skipping: false, accepted: 0, malformed: 0, oversized: 0, capped: false }
     }
 
-    pub(crate) fn path(&self) -> &Path { &self.path }
     /// Lines that were not an event this reader knows.
     pub(crate) fn malformed(&self) -> u64 { self.malformed }
     /// Lines skipped for exceeding `LINE_LIMIT`.

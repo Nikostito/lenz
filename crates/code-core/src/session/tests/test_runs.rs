@@ -86,7 +86,7 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
     let texts: Vec<&str> = results.hits().iter().map(|h| &*h.text).collect();
     assert!(texts[0].starts_with("✗ Api matches — expected:"), "{texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("  ↳ 5 in block (2 levels)")), "{texts:?}");
-    assert!(texts.iter().any(|t| *t == "✓ Api passes"), "{texts:?}");
+    assert!(texts.contains(&"✓ Api passes"), "{texts:?}");
 
     // Rerun Failed runs exactly the failed test; the passing one keeps its mark.
     std::fs::remove_file(root.join("args")).unwrap();
@@ -97,9 +97,11 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
 
     // A draft with unsaved edits is not run from its old saved text.
     caret_to(&mut s, 3);
-    s.dispatch(Command::InsertText { text: "x".into(), kind: crate::text::EditKind::Typing });
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    let at = s.state().current_source().unwrap().line_range(0).unwrap().start;
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: at..at, text: "\n".into() }], kind: crate::text::EditKind::Paste });
     assert_eq!(s.disabled(CommandId::RunTestAtCaret), Some("Save the file first"));
-    assert_eq!(marks(&s).first(), Some(&(2, '✗')), "an edit keeps the marks on their tests");
+    assert_eq!(marks(&s), [(3, '✗'), (4, '✗'), (8, '✓')], "an edit keeps the marks on their tests");
 }
 
 #[test]

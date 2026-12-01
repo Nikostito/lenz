@@ -126,11 +126,10 @@ impl Session {
             CommandId::RunTestsInFile => self.test_file_disabled().or_else(|| {
                 if has_tests() { return None; }
                 let tab = self.state.active()?;
-                let rel = tab.source.to_string_lossy();
-                if !rel.ends_with(".rb") { return Some("Not a Ruby file"); }
-                if crate::test_scaffold::is_test_path(&rel) { return Some("No tests in this file"); }
+                if !tab.source.to_string_lossy().ends_with(".rb") { return Some("Not a Ruby file"); }
                 // A source file runs its test, found when the command runs.
-                self.state.project.is_none().then_some("Open the file's project folder first")
+                let Some(rel) = self.state.project.as_ref().and_then(|p| p.relative(&tab.source)) else { return Some("Open the file's project folder first") };
+                crate::test_scaffold::is_test_path(&rel).then_some("No tests in this file")
             }),
             CommandId::RerunTests => if self.test_runs.last.is_none() { Some("No test run yet") }
                 else if self.state.test_results.running() { Some("A test run is in progress") } else { None },
@@ -332,7 +331,7 @@ impl Session {
             finish = self.test_runs.run.as_mut().map(|run| {
                 let summary = run.counted;
                 run.finished = Some(summary);
-                (summary, run.label.clone(), run.reader.as_ref().is_some_and(|r| r.capped() || r.oversized() > 0))
+                (summary, run.label.clone(), run.reader.as_ref().is_some_and(|r| r.capped() || r.oversized() > 0 || r.malformed() > 0))
             });
         }
         if let Some((summary, label, limited)) = finish {
@@ -341,7 +340,7 @@ impl Session {
             let counted = summary.passed + summary.failed + summary.skipped;
             let message = if counted == 0 { format!("{label}: no results reported ({ended})") } else { format!("{label}: {summary}") };
             self.state.messages.push(message);
-            if limited { self.state.messages.push("Some test results were too large to read; their values are not shown".into()); }
+            if limited { self.state.messages.push("Some test results could not be read (too large or malformed); they are not shown".into()); }
             repaint = true;
         }
         Effect { repaint, ..Effect::default() }
