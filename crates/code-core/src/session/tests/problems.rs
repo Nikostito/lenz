@@ -153,7 +153,7 @@ fn inline_findings(s: &mut Session, items: Vec<(std::ops::Range<usize>, crate::s
     let snapshot = s.state.current_source().unwrap();
     let doc = Document::from_snapshot_parts(snapshot.source_meta().clone(), snapshot.key().version, source_text(snapshot).into());
     let problems = FileDiagnostics::new(&doc, items.into_iter().map(|(range,severity,message)| Diagnostic { range, severity, message:message.into(), source:None, code:None, raw:serde_json::Value::Null }).collect());
-    s.dispatch(Completion::Highlighted { version: snapshot.key().version, parsed:None, folds:None, declarations:None, problems:Some(Arc::new(problems)) });
+    s.dispatch(Completion::Highlighted { version: snapshot.key().version, parsed:None, folds:None, declarations:None, tests:None, problems:Some(Arc::new(problems)) });
 }
 
 #[test]

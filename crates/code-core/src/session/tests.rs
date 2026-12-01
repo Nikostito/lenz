@@ -1,5 +1,6 @@
 use super::*;
 mod create;
+mod test_items;
 mod explorer_history;
 mod explorer;
 mod server_install;
@@ -2708,7 +2709,7 @@ fn stale_highlights_are_discarded() {
     settle(&mut s, |s| s.state().current_source().is_some());
     let old = s.state().current_source().unwrap().key().version - 1;
     let parsed = highlight::parse_while(highlight::Language::Rust, "fn a() {}\n".into(), || true);
-    assert_eq!(s.dispatch(Completion::Highlighted { version: old, parsed, folds: None, declarations: None, problems: None }), Effect::default());
+    assert_eq!(s.dispatch(Completion::Highlighted { version: old, parsed, folds: None, declarations: None, tests: None, problems: None }), Effect::default());
 }
 
 #[test]
@@ -2923,12 +2924,24 @@ fn open_perf() {
     let d = tempfile::tempdir().unwrap();
     let unit = "/// Doc.\npub fn item(a: u32) -> Option<String> {\n    let s = \"text\";\n    if a > 0 { Some(format!(\"{a}{s}\")) } else { None }\n}\n";
     for (name, copies) in [("ordinary-56k", 400), ("ordinary-1mib", 7500)] {
-        open_trials(d.path(), name, &unit.repeat(copies));
+        open_trials(d.path(), name, "rs", &unit.repeat(copies));
     }
 }
 
-fn open_trials(dir: &Path, name: &str, source: &str) {
-    let path = write(dir, &format!("{name}.rs"), source.as_bytes());
+/// As [`open_perf`], for RSpec files, whose parse also lists their tests: `cargo test --release -p code-core --
+/// --ignored --nocapture open_perf_ruby`.
+#[test]
+#[ignore = "timing: run in release, alone"]
+fn open_perf_ruby() {
+    let d = tempfile::tempdir().unwrap();
+    let unit = "  describe '#call' do\n    context 'with a user' do\n      let(:user) { create(:user, name: 'x') }\n\n      it 'returns the user as JSON' do\n        get \"/users/#{user.id}\"\n        expect(response.parsed_body).to eq('id' => user.id, 'name' => 'x')\n      end\n    end\n  end\n\n";
+    for (name, copies) in [("spec-56k", 180), ("spec-1mib", 3300)] {
+        open_trials(d.path(), name, "rb", &format!("RSpec.describe Api::Users do\n{}end\n", unit.repeat(copies)));
+    }
+}
+
+fn open_trials(dir: &Path, name: &str, ext: &str, source: &str) {
+    let path = write(dir, &format!("{name}.{ext}"), source.as_bytes());
     let lines = source.lines().count() + 1;
     let (mut shown, mut highlighted) = (Vec::new(), Vec::new());
     for trial in 0..101 {

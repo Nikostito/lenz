@@ -47,7 +47,7 @@ fn pending_syntax_keeps_only_mapped_lexical_colours_through_edits_and_stale_repl
     assert_eq!(active_view(&s).style_at(1, 9), (Some(Capture::String), 0));
     // A failed parse keeps the same safe fallback, rather than flashing every line again.
     let version = active_view(&s).snapshot().key().version;
-    s.dispatch(Completion::Highlighted { version, parsed: None, folds: None, declarations: None, problems: None });
+    s.dispatch(Completion::Highlighted { version, parsed: None, folds: None, declarations: None, tests: None, problems: None });
     assert_eq!(active_view(&s).style_at(2, 0), (Some(Capture::Comment), 0));
     edit(&mut s, vec![(23..27, "\"updated\"")]);
     assert_eq!(active_view(&s).style_at(1, 9), (None, 0), "replaced string waits for its new capture");

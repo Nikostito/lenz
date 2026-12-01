@@ -1728,7 +1728,7 @@ pub enum Completion {
     /// A read and decoded source, with its resolved identity where the platform has one.
     Loaded { request: u64, tab: TabId, path: PathBuf, result: Result<Loaded, String> },
     /// A version's syntax spans, fold regions and (while asked for) declarations, from one parse.
-    Highlighted { version: u64, parsed: Option<Parsed>, folds: Option<Folds>, declarations: Option<highlight::Declarations>, problems: Option<Arc<crate::semantics::diagnostics::FileDiagnostics>> },
+    Highlighted { version: u64, parsed: Option<Parsed>, folds: Option<Folds>, declarations: Option<highlight::Declarations>, tests: Option<highlight::TestItems>, problems: Option<Arc<crate::semantics::diagnostics::FileDiagnostics>> },
     /// A version's decoded inlay hints or semantic tokens, made under its kind's setting generation `generation`.
     Decorated { session: u64, version: u64, generation: u64, request: i64, data: crate::decor::Decorated },
     /// A tab's find matches for one request and document version (or why the query cannot be matched).
@@ -2343,6 +2343,10 @@ impl<'a> View<'a> {
         self.tab.parsed_source.as_ref().filter(|source| source.matches(self.snapshot))?;
         self.tab.highlights.as_deref()
     }
+    /// Ruby tests on this view's current text, for run controls: from the last parse, moved through later edits.
+    pub fn tests(&self) -> Option<&'a crate::test_items::TabTests> {
+        self.tab.tests.as_ref().filter(|tests| tests.version() == self.snapshot.key().version)
+    }
     pub fn declarations(&self) -> Option<&'a lenz_content::highlight::Declarations> {
         self.tab.parsed_source.as_ref().filter(|source| source.matches(self.snapshot))?;
         self.tab.declarations.as_deref()
@@ -2750,6 +2754,10 @@ impl State {
         if tab.annotation_cols() == 0 { 0 } else { self.layout().annotation_cols() }
     }
     /// Syntax spans for the active document's version, when ready.
+    /// The active view's Ruby tests ([`View::tests`]).
+    pub fn tests(&self) -> Option<&crate::test_items::TabTests> {
+        self.view(self.active?)?.tests()
+    }
     pub fn highlights(&self) -> Option<&Parsed> {
         self.view(self.active?)?.highlights()
     }
@@ -5077,6 +5085,7 @@ impl Session {
             tab.held = held;
             tab.held_highlights = held_highlights;
             tab.held_tokens = held_tokens;
+            tab.tests = tab.tests.take().filter(|t| t.version() == previous.key().version).map(|t| t.edited(&previous, &next, transform));
             tab.edit_selections(transform, (tab.id == edited).then_some(Selection { anchor: top, head: top }));
             tab.set_top(next.line_of(transform(top)), tab.top_row());
             if let Some(restore) = &mut tab.restore { restore.edited(&previous, &next, edits); }
@@ -7935,8 +7944,8 @@ impl Session {
                     }
                 }
             }
-            Completion::Highlighted { version, parsed, folds, declarations, problems } => {
-                let (parsed, folds, declarations) = (parsed.map(Arc::new), folds.map(Arc::new), declarations.map(Arc::new));
+            Completion::Highlighted { version, parsed, folds, declarations, tests, problems } => {
+                let (parsed, folds, declarations, tests) = (parsed.map(Arc::new), folds.map(Arc::new), declarations.map(Arc::new), tests.map(Arc::new));
                 let source = self.state.tabs.iter().filter_map(|t| self.state.view(t.id)).find(|v| v.snapshot().key().version == version
                     && buffer.is_none_or(|buffer| v.snapshot().key().buffer == buffer)).map(|v| SemanticSource::new(v.snapshot()));
                 let snapshot = self.state.tabs.iter().filter_map(|t| self.state.source(t.id)).find(|s| s.key().version == version && buffer.is_none_or(|b| b == s.key().buffer)).cloned();
@@ -7958,6 +7967,8 @@ impl Session {
                     t.parsed_source = source.clone();
                     t.folds = folds.clone();
                     t.declarations = declarations.clone();
+                    // A draft that does not parse keeps the list its edits moved here.
+                    t.tests = tests.clone().map(|items| crate::test_items::TabTests::parsed(t.tests.as_ref(), items, version));
                     // Kept where a region of the same kind still starts on that line; the caret and top line stay shown.
                     if let Some(f) = &folds {
                         t.collapsed.retain(|first, kind| f.starting(first).is_some_and(|r| r.kind == kind));
@@ -11043,7 +11054,7 @@ impl Session {
         // deduplicates those requests, so restoring a view must reuse the current result.
         let peer = self.state.tabs.iter().find(|tab| tab.id != id && tab.loaded && tab.buffer == Some(buffer));
         let syntax = peer.filter(|tab| tab.parsed_source.as_ref().is_some_and(|source| source.matches(&snapshot)))
-            .map(|tab| (tab.highlights.clone(), tab.parsed_source.clone(), tab.folds.clone(), tab.declarations.clone()));
+            .map(|tab| (tab.highlights.clone(), tab.parsed_source.clone(), tab.folds.clone(), tab.declarations.clone(), tab.tests.clone()));
         let semantic = peer.filter(|tab| tab.decor_source.as_ref().is_some_and(|source| source.matches(&snapshot)))
             .map(|tab| (tab.hints.clone(), tab.decor_source.clone(), tab.tokens.clone()));
         if let Some(entry) = self.state.sources.buffers.get_mut(&buffer) { entry.snapshot = Some(snapshot.clone()); }
@@ -11060,8 +11071,10 @@ impl Session {
         }
         t.language = Some(snapshot.language());
         t.new_content();
-        if let Some((highlights, source, folds, declarations)) = syntax {
-            t.highlights = highlights; t.parsed_source = source; t.folds = folds; t.declarations = declarations;
+        // Tests of another text (a reload) would sit on the wrong lines until the parse: dropped unless current.
+        if t.tests.as_ref().is_some_and(|tests| tests.version() != snapshot.key().version) { t.tests = None; }
+        if let Some((highlights, source, folds, declarations, tests)) = syntax {
+            t.highlights = highlights; t.parsed_source = source; t.folds = folds; t.declarations = declarations; t.tests = tests;
         }
         if let Some((hints, source, tokens)) = semantic {
             t.hints = hints; t.decor_source = source; t.tokens = tokens;
@@ -11237,12 +11250,14 @@ impl Session {
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
-                let want = highlight::Want { folds: true, declarations, tests: false };
-                let (parsed, folds, declarations, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None), |s| {
+                // Only test files pay for the walk; ordinary Ruby sources get no run controls.
+                let tests = highlight::has_tests(lang) && doc.source().to_str().is_some_and(crate::test_scaffold::is_test_path);
+                let want = highlight::Want { folds: true, declarations, tests };
+                let (parsed, folds, declarations, tests, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None, None), |s| {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));
-                    (Some(s.parsed), s.folds, s.declarations, problems)
+                    (Some(s.parsed), s.folds, s.declarations, s.tests, problems)
                 });
-                lease.send(Completion::Highlighted { version, parsed, folds, declarations, problems });
+                lease.send(Completion::Highlighted { version, parsed, folds, declarations, tests, problems });
             });
         }
     }

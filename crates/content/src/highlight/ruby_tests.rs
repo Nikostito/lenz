@@ -86,7 +86,60 @@ const EXAMPLES: &[&str] = &["it", "specify", "example", "scenario", "its", "focu
 /// Blocks whose examples run only where they are included, so none of them is runnable where it is written.
 const SHARED: &[&str] = &["shared_examples", "shared_examples_for", "shared_context"];
 /// Nodes that cannot hold a test statement; their subtrees are not walked.
-const SKIP: &[&str] = &["comment", "string", "heredoc_body", "regex", "array", "hash", "argument_list", "symbol_array", "string_array"];
+const SKIP: &[&str] = &["comment", "string", "heredoc_body", "regex", "array", "hash", "argument_list", "symbol_array", "string_array", "singleton_method", "lambda"];
+
+/// How the walk treats a node kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Other,
+    Skip,
+    Call,
+    Class,
+    /// `module` and `class << self`: not a test case's body.
+    Namespace,
+    Method,
+}
+
+/// The Ruby grammar's ids for what the walk reads, found once: comparing numbers per node instead of names.
+struct Grammar {
+    roles: Vec<Role>,
+    string: u16,
+    string_content: u16,
+    method: u16,
+    receiver: u16,
+    block: u16,
+    arguments: u16,
+    body: u16,
+    name: u16,
+    superclass: u16,
+}
+
+fn grammar(language: &tree_sitter::Language) -> &'static Grammar {
+    static GRAMMAR: std::sync::OnceLock<Grammar> = std::sync::OnceLock::new();
+    GRAMMAR.get_or_init(|| {
+        let roles = (0..language.node_kind_count() as u16).map(|id| match language.node_kind_for_id(id).unwrap_or_default() {
+            k if SKIP.contains(&k) => Role::Skip,
+            "call" => Role::Call,
+            "class" => Role::Class,
+            "module" | "singleton_class" => Role::Namespace,
+            "method" => Role::Method,
+            _ => Role::Other,
+        }).collect();
+        let field = |name: &str| language.field_id_for_name(name).map_or(0, |f| f.get());
+        Grammar {
+            roles,
+            string: language.id_for_node_kind("string", true),
+            string_content: language.id_for_node_kind("string_content", true),
+            method: field("method"),
+            receiver: field("receiver"),
+            block: field("block"),
+            arguments: field("arguments"),
+            body: field("body"),
+            name: field("name"),
+            superclass: field("superclass"),
+        }
+    })
+}
 
 /// What encloses a node while walking.
 #[derive(Clone, Copy)]
@@ -102,6 +155,7 @@ struct Scope {
 /// The tests in `tree`, a parse of Ruby `text`; `None` once `current` says the work is obsolete.
 pub(super) fn find(text: &str, tree: &Tree, current: &dyn Fn() -> bool) -> Option<TestItems> {
     let src = text.as_bytes();
+    let g = grammar(&tree.language());
     let mut out = TestItems { syntax_errors: tree.root_node().has_error(), ..TestItems::default() };
     let mut stack: Vec<(Node, Scope)> = vec![(tree.root_node(), Scope { group: None, unit: None, in_spec: false })];
     let mut visited = 0usize;
@@ -109,11 +163,10 @@ pub(super) fn find(text: &str, tree: &Tree, current: &dyn Fn() -> bool) -> Optio
         visited += 1;
         if visited.is_multiple_of(CHECK_EVERY) && !current() { return None; }
         if out.items.len() >= MAX_ITEMS { out.limited = true; break; }
-        let kind = node.kind();
-        if SKIP.contains(&kind) { continue; }
         let mut inner = scope;
-        match kind {
-            "call" => match call(node, src, scope, &out) {
+        match g.roles.get(node.kind_id() as usize).copied().unwrap_or(Role::Other) {
+            Role::Skip => continue,
+            Role::Call => match call(g, node, src, scope, &out) {
                 Visit::Shared => continue,
                 Visit::Item(item, body) => {
                     let index = out.items.len() as u32;
@@ -125,24 +178,27 @@ pub(super) fn find(text: &str, tree: &Tree, current: &dyn Fn() -> bool) -> Optio
                     if let Some(body) = body { push_children(&mut stack, body, inner); }
                     continue;
                 }
-                Visit::Plain => inner.unit = None,
+                // Only its block can hold tests (`[…].each do |x| it … end`), never its receiver or arguments.
+                Visit::Plain => {
+                    if let Some(block) = node.child_by_field_id(g.block) { stack.push((block, Scope { unit: None, ..scope })); }
+                    continue;
+                }
             },
-            "class" => {
+            Role::Class => {
                 inner = Scope { group: scope.group, unit: None, in_spec: false };
-                if let Some(item) = unit_class(node, src, scope) {
+                if let Some(item) = unit_class(g, node, src, scope) {
                     inner.group = Some(out.items.len() as u32);
                     inner.unit = inner.group;
                     out.items.push(item);
                 }
             }
-            "module" | "singleton_class" => inner.unit = None,
-            "method" => {
-                if let Some(item) = test_method(node, src, scope, &out) { out.items.push(item); }
+            Role::Namespace => inner.unit = None,
+            Role::Method => {
+                if let Some(item) = test_method(g, node, src, scope, &out) { out.items.push(item); }
                 continue;
             }
-            "singleton_method" | "lambda" => continue,
             // Statement lists and conditionals keep the scope: `if ENV[…]` around a `describe` or a `def test_`.
-            _ => {}
+            Role::Other => {}
         }
         push_children(&mut stack, node, inner);
     }
@@ -170,15 +226,17 @@ enum Visit<'t> {
     Plain,
 }
 
-fn call<'t>(node: Node<'t>, src: &[u8], scope: Scope, out: &TestItems) -> Visit<'t> {
-    let Some(method) = node.child_by_field_name("method").and_then(|m| m.utf8_text(src).ok()) else { return Visit::Plain };
-    let receiver = node.child_by_field_name("receiver");
+fn call<'t>(g: &Grammar, node: Node<'t>, src: &[u8], scope: Scope, out: &TestItems) -> Visit<'t> {
+    let Some(method) = node.child_by_field_id(g.method).and_then(|m| m.utf8_text(src).ok()) else { return Visit::Plain };
+    // Most calls (`expect`, `let`, `get`) are none of these: decided on the name alone.
+    if !(GROUPS.contains(&method) || EXAMPLES.contains(&method) || SHARED.contains(&method) || method == "test") { return Visit::Plain; }
+    let receiver = node.child_by_field_id(g.receiver);
     // Only `RSpec.describe` (or `::RSpec`) has a receiver among the forms read here.
     let rspec_receiver = receiver.is_some_and(|r| r.utf8_text(src).is_ok_and(|t| t == "RSpec" || t == "::RSpec"));
     if receiver.is_some() && !rspec_receiver { return Visit::Plain; }
-    let block = node.child_by_field_name("block");
-    let body = block.and_then(block_body);
-    let first_arg = node.child_by_field_name("arguments").and_then(|a| a.named_child(0));
+    let block = node.child_by_field_id(g.block);
+    let body = block.and_then(|b| b.child_by_field_id(g.body));
+    let first_arg = node.child_by_field_id(g.arguments).and_then(|a| a.named_child(0));
     if SHARED.contains(&method) { return if block.is_some() { Visit::Shared } else { Visit::Plain }; }
     let (first_line, last_line) = lines(node);
     if GROUPS.contains(&method) && block.is_some() {
@@ -193,8 +251,8 @@ fn call<'t>(node: Node<'t>, src: &[u8], scope: Scope, out: &TestItems) -> Visit<
         return Visit::Item(TestItem { style: TestStyle::Spec, kind: TestKind::Example, first_line, last_line, name, method: None, parent: scope.group }, body);
     }
     // Rails' `test "name" do … end` in a test-case class.
-    if method == "test" && block.is_some() && let Some(unit) = scope.unit && let Some(arg) = first_arg.filter(|a| a.kind() == "string") {
-        let literal = plain_string(arg, src);
+    if method == "test" && block.is_some() && let Some(unit) = scope.unit && let Some(arg) = first_arg.filter(|a| a.kind_id() == g.string) {
+        let literal = plain_string(g, arg, src);
         let shown = literal.clone().unwrap_or_else(|| description(arg, src));
         let method = literal.map(|s| bounded(format!("test_{}", s.split_whitespace().collect::<Vec<_>>().join("_"))));
         let name = bounded(format!("{}#{}", out.items[unit as usize].name, method.as_deref().unwrap_or(&shown)));
@@ -206,9 +264,9 @@ fn call<'t>(node: Node<'t>, src: &[u8], scope: Scope, out: &TestItems) -> Visit<
 /// A test-case class: its superclass's last name ends `Test`, `TestCase` or `Spec` (`Minitest::Test`,
 /// `ActiveSupport::TestCase`, `ActionDispatch::IntegrationTest`, `Minitest::Spec`), or it has a superclass and its
 /// own name ends `Test` (`class FooTest < BaseCase`).
-fn unit_class(node: Node, src: &[u8], scope: Scope) -> Option<TestItem> {
-    let name = node.child_by_field_name("name")?.utf8_text(src).ok()?;
-    let superclass = node.child_by_field_name("superclass")?.named_child(0)?.utf8_text(src).ok()?;
+fn unit_class(g: &Grammar, node: Node, src: &[u8], scope: Scope) -> Option<TestItem> {
+    let name = node.child_by_field_id(g.name)?.utf8_text(src).ok()?;
+    let superclass = node.child_by_field_id(g.superclass)?.named_child(0)?.utf8_text(src).ok()?;
     let base = superclass.rsplit("::").next().unwrap_or(superclass);
     let own = name.rsplit("::").next().unwrap_or(name);
     let is_case = ["Test", "TestCase", "Spec"].iter().any(|s| base.ends_with(s)) || own.ends_with("Test");
@@ -218,18 +276,13 @@ fn unit_class(node: Node, src: &[u8], scope: Scope) -> Option<TestItem> {
 }
 
 /// A `def test_*` directly in a test-case class's body.
-fn test_method(node: Node, src: &[u8], scope: Scope, out: &TestItems) -> Option<TestItem> {
+fn test_method(g: &Grammar, node: Node, src: &[u8], scope: Scope, out: &TestItems) -> Option<TestItem> {
     let unit = scope.unit?;
-    let method = node.child_by_field_name("name")?.utf8_text(src).ok()?;
+    let method = node.child_by_field_id(g.name)?.utf8_text(src).ok()?;
     if !method.starts_with("test_") { return None; }
     let (first_line, last_line) = lines(node);
     let name = bounded(format!("{}#{method}", out.items[unit as usize].name));
     Some(TestItem { style: TestStyle::Unit, kind: TestKind::Example, first_line, last_line, name, method: Some(method.to_owned()), parent: Some(unit) })
-}
-
-/// A block's statements: a `do … end` block's or a `{ … }` block's body.
-fn block_body(block: Node) -> Option<Node> {
-    block.child_by_field_name("body")
 }
 
 /// A node's first and last line; a node ending at a line's start ends on the line before.
@@ -250,7 +303,10 @@ fn description(arg: Node, src: &[u8]) -> String {
         "delimited_symbol" => text.strip_prefix(":\"").and_then(|t| t.strip_suffix('"')).unwrap_or(text),
         _ => text,
     };
-    bounded(shown.split_whitespace().collect::<Vec<_>>().join(" "))
+    // Runs of whitespace (a wrapped description) read as one space; most descriptions have none to fold.
+    let folded = shown.bytes().zip(shown.bytes().skip(1)).any(|(a, b)| a.is_ascii_whitespace() && b.is_ascii_whitespace())
+        || shown.starts_with(|c: char| c.is_whitespace()) || shown.ends_with(|c: char| c.is_whitespace()) || shown.contains(['\n', '\t', '\r']);
+    bounded(if folded { shown.split_whitespace().collect::<Vec<_>>().join(" ") } else { shown.to_owned() })
 }
 
 /// The source between a string literal's delimiters.
@@ -262,9 +318,9 @@ fn string_inside<'s>(arg: Node, src: &'s [u8]) -> Option<&'s str> {
 }
 
 /// A string literal's value when it has no interpolation and no escapes; else `None`.
-fn plain_string(arg: Node, src: &[u8]) -> Option<String> {
+fn plain_string(g: &Grammar, arg: Node, src: &[u8]) -> Option<String> {
     let mut cursor = arg.walk();
-    let only_content = arg.named_children(&mut cursor).all(|c| c.kind() == "string_content");
+    let only_content = arg.named_children(&mut cursor).all(|c| c.kind_id() == g.string_content);
     only_content.then(|| string_inside(arg, src).map(str::to_owned)).flatten()
 }
 
@@ -273,8 +329,13 @@ fn joined(parent: Option<&str>, own: &str) -> String {
     match parent {
         Some(p) if own.is_empty() => p.to_owned(),
         Some("") => own.to_owned(),
-        Some(p) if own.starts_with(['#', '.']) || own.starts_with("::") => bounded(format!("{p}{own}")),
-        Some(p) => bounded(format!("{p} {own}")),
+        Some(p) => {
+            let mut name = String::with_capacity(p.len() + 1 + own.len());
+            name.push_str(p);
+            if !(own.starts_with(['#', '.']) || own.starts_with("::")) { name.push(' '); }
+            name.push_str(own);
+            bounded(name)
+        }
         None => own.to_owned(),
     }
 }
@@ -515,5 +576,33 @@ end
         let tree = parser.parse(&src, None).unwrap();
         assert!(find(&src, &tree, &|| false).is_none());
         assert_eq!(find(&src, &tree, &|| true).unwrap().items.len(), 5001);
+    }
+
+    /// Component timing of test detection: `cargo test --release -p lenz-content --lib -- --ignored --nocapture
+    /// ruby_test_detection_cost`. The same parse with and without [`Want::tests`], alternating each trial so machine
+    /// noise falls on both, over RSpec files of 56 KiB and 1 MiB.
+    #[test]
+    #[ignore = "timing: run in release, alone"]
+    fn ruby_test_detection_cost() {
+        let unit = "  describe '#call' do\n    context 'with a user' do\n      let(:user) { create(:user, name: 'x') }\n\n      it 'returns the user as JSON' do\n        get \"/users/#{user.id}\"\n        expect(response.parsed_body).to eq('id' => user.id, 'name' => 'x')\n      end\n    end\n  end\n\n";
+        for (name, copies) in [("spec-56k", 180), ("spec-1mib", 3300)] {
+            let src: std::sync::Arc<str> = format!("RSpec.describe Api::Users do\n{}end\n", unit.repeat(copies)).into();
+            let (mut off, mut on) = (Vec::new(), Vec::new());
+            let mut found = 0;
+            for trial in 0..61 {
+                for tests in [trial % 2 == 0, trial % 2 == 1] {
+                    let started = std::time::Instant::now();
+                    let syntax = parse_with(Language::Ruby, src.clone(), Want { folds: true, tests, ..Want::default() }, || true).unwrap();
+                    let ms = started.elapsed().as_secs_f64() * 1000.0;
+                    if let Some(t) = &syntax.tests { found = t.items.len(); }
+                    if trial > 0 { if tests { on.push(ms) } else { off.push(ms) } }
+                }
+            }
+            let median = |v: &mut Vec<f64>| { v.sort_by(f64::total_cmp); v[v.len() / 2] };
+            let (a, b) = (median(&mut off), median(&mut on));
+            eprintln!("READER_PERF {{\"name\":\"content/ruby-tests-{name}-off\",\"unit\":\"ms\",\"samples\":{off:?}}}");
+            eprintln!("READER_PERF {{\"name\":\"content/ruby-tests-{name}-on\",\"unit\":\"ms\",\"samples\":{on:?}}}");
+            eprintln!("{name}: {} bytes, {found} tests; parse+folds median {a:.3} ms, with tests {b:.3} ms ({:+.1}%), release={}", src.len(), (b / a - 1.0) * 100.0, !cfg!(debug_assertions));
+        }
     }
 }
