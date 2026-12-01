@@ -212,3 +212,47 @@ fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
     let args = std::fs::read_to_string(root.join("args")).unwrap();
     assert!(args.starts_with("spec/api_spec.rb\ncwd="), "only the changed source's test: {args}");
 }
+
+#[test]
+fn stopping_or_closing_the_tests_tab_ends_the_run() {
+    use crate::terminal::Command as T;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), "#!/bin/sh\necho started\nexec sleep 1000\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    for close in [false, true] {
+        s.dispatch(Command::RunTests(RunScope::File));
+        assert!(s.state().test_results().running());
+        settle(&mut s, |s| s.state().terminal().active().is_some_and(|t| t.running()));
+        if close { s.dispatch(Command::Terminal(T::Close)); } else { s.dispatch(Command::StopTestRun); }
+        let ticket = s.state().terminal().prompt().unwrap().ticket;
+        s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
+        settle(&mut s, |s| !s.state().test_results().running());
+        assert_eq!(marks(&s), [(2, '▶'), (3, '▶'), (7, '▶')], "nothing reported");
+        assert!(s.disabled(CommandId::RunTestsInFile).is_none(), "a new run can start");
+    }
+}
+
+#[test]
+fn a_fixture_the_expected_value_came_from_opens_in_lenz_diff_itself() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let line = r#"{"event":"example","file":"spec/api_spec.rb","line":4,"name":"Api matches","status":"failed","kind":"json","expected":"{\n  \"a\": 1\n}","actual":"{\n  \"a\": 2\n}","fixture":"spec/fixtures/api.json"}"#;
+    std::fs::write(root.join("bin/rspec"), format!("#!/bin/sh\nprintf '%s\\n' '{line}' >> \"$LENZ_TEST_REPORT\"\nexit 1\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC), ("spec/fixtures/api.json", "{\"a\": 1}\n")], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    let bin = d.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("lenz-diff"), b"").unwrap();
+    let launch = s.test_difference_launch(&bin.join("lenz-code"), false).unwrap();
+    assert_eq!(launch.args.get(1).map(String::as_str), Some(root.join("spec/fixtures/api.json").to_str().unwrap()), "the real fixture, editable");
+    assert!(launch.args.get(2).is_some_and(|a| a.ends_with("actual.json")));
+    assert!(s.state().messages.iter().any(|m| m.contains("api.json (fixture)")), "{:?}", s.state().messages);
+}

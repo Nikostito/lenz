@@ -289,6 +289,11 @@ impl Session {
         self.terminal_command(crate::terminal::Command::Stop)
     }
 
+    /// The terminal tab of the run still in progress.
+    pub(super) fn test_run_terminal(&self) -> Option<crate::terminal::Id> {
+        self.test_runs.run.as_ref().filter(|r| r.finished.is_none()).map(|r| r.terminal)
+    }
+
     /// The test terminal woke: read what the reporter wrote, and finish the run once its program has exited.
     pub(super) fn test_run_wake(&mut self, terminal: crate::terminal::Id) -> Effect {
         let Some(run) = self.test_runs.run.as_mut().filter(|r| r.terminal == terminal && r.finished.is_none()) else { return Effect::default() };

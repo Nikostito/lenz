@@ -5248,7 +5248,12 @@ impl Session {
             Command::MoveWorkspaceFile(by) => self.move_workspace_file(by),
             Command::ToggleCurrentWorkspaceFile => self.toggle_current_workspace_file(),
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
-            Command::Terminal(command) => self.terminal_command(command),
+            Command::Terminal(command) => {
+                let mut effect = self.terminal_command(command);
+                // Closing or restarting the Tests tab ends its run even when no more output wakes it.
+                if let Some(id) = self.test_run_terminal() { effect.repaint |= self.test_run_wake(id).repaint; }
+                effect
+            }
             Command::Csv(command) => self.csv_command(command),
             Command::PresentText { tab, base, base_selection, edit, selected } => self.present_text(tab, base, base_selection, edit, selected),
             Command::ClearPresentation => Effect { repaint: self.state.presentation.take().is_some(), ..Effect::default() },
