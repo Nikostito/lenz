@@ -88,6 +88,12 @@ impl State {
         self.test_results.controls(&t.source, tests, rows)
     }
 
+    /// Whether a tab shows run controls on any line: a view reserves their gutter column only then, so other files'
+    /// text never moves. Cheap enough to ask on every layout.
+    pub fn has_test_controls(&self, tab: TabId) -> bool {
+        self.tabs.iter().find(|t| t.id == tab).and_then(|t| t.tests.as_ref()).is_some_and(|tests| !tests.is_empty())
+    }
+
     /// Whether to open Lenz Diff by itself for a run's first value mismatch.
     pub fn open_diff_on_mismatch(&self) -> bool {
         self.settings.open_diff_on_mismatch

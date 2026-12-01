@@ -11,6 +11,9 @@ mod open_path;
 mod activity;
 #[cfg(target_os = "linux")]
 mod terminal;
+// Runs go through the integrated terminal, as the terminal tests do.
+#[cfg(target_os = "linux")]
+mod test_runs;
 mod explorer;
 mod server_install;
 mod external;
@@ -19,6 +22,7 @@ mod save_as;
 mod presentation;
 mod selection;
 mod results_bench;
+mod run_controls_bench;
 mod problems;
 mod inline_diagnostics;
 mod project_syntax;

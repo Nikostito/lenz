@@ -1,0 +1,268 @@
+//! Ruby test run controls in the editor gutter: drawn on test lines only, a click runs that test through a stand-in
+//! `bin/rspec`, the marks follow its report, and a dialog keeps the click.
+use super::*;
+
+/// A spec with a failing example and a passing one (lines 2, 3 and 7 start tests, 0-based).
+const SPEC: &str = "require \"json\"\n\nRSpec.describe \"Api\" do\n  it \"matches\" do\n    expect(1).to eq 2\n  end\n\n  it \"passes\" do\n    expect(1).to eq 1\n  end\nend\n";
+
+/// A stand-in `bin/rspec` that records its arguments and writes what Lenz's reporter would.
+fn fake_rspec(root: &Path) {
+    let report = [
+        r#"{"event":"start","framework":"rspec"}"#.to_owned(),
+        format!(r#"{{"event":"example","file":"{0}/spec/api_spec.rb","line":4,"name":"Api matches","status":"failed","message":"expected: 2\n     got: 1"}}"#, root.display()),
+        format!(r#"{{"event":"example","file":"{0}/spec/api_spec.rb","line":8,"name":"Api passes","status":"passed"}}"#, root.display()),
+        r#"{"event":"finish","examples":2,"failures":1}"#.to_owned(),
+    ];
+    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\n");
+    for line in report {
+        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
+    }
+    script.push_str("echo '2 examples, 1 failure'\nexit 1\n");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A trusted project with the spec, a plain Ruby file and a text file; the spec is open with its tests parsed.
+fn spec_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("proj");
+    std::fs::create_dir_all(root.join("spec")).unwrap();
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("Gemfile"), "\n").unwrap();
+    std::fs::write(root.join("spec/api_spec.rb"), SPEC).unwrap();
+    std::fs::write(root.join("lib/api.rb"), "class Api\n  def call\n  end\nend\n").unwrap();
+    std::fs::write(root.join("notes.txt"), "describe 'not a test' do\nend\n").unwrap();
+    fake_rspec(&root);
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, scanned);
+    open_parsed(cx, &f, &root, "spec/api_spec.rb");
+    assert!(f.view.read_with(cx, |v, _| v.session().state().active().is_some_and(|t| v.session().state().has_test_controls(t.id()))));
+    (f, root)
+}
+
+/// Open `rel` in the focused pane and wait for its parse (tests are found with the highlights).
+fn open_parsed(cx: &mut TestAppContext, f: &Fixture, root: &Path, rel: &'static str) {
+    f.view.update(cx, |v, cx| v.open(root.join(rel), cx));
+    settle(cx, f, move |v| active_is(rel)(v) && (!rel.ends_with(".rb") || v.session().state().highlights().is_some()));
+}
+
+fn glyphs(v: &mut VisualTestContext, f: &Fixture) -> Vec<(u8, usize, char)> {
+    f.view.read_with(v, |r, _| r.run_controls().iter().map(|&(pane, line, glyph, _)| (pane, line, glyph)).collect())
+}
+
+/// The middle of the run control beside a pane's text row.
+fn control(g: PaneGeom, row: f32) -> gpui::Point<Pixels> {
+    point(g.text.origin.x - px(g.ann + g.run / 2.0), g.text.origin.y + px(line_h() * (row + 0.5)))
+}
+
+fn running(v: &ReaderView) -> bool {
+    v.session().state().test_results().running()
+}
+
+#[gpui::test]
+fn gui_run_controls_mark_test_lines_and_a_click_runs_that_test(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let spec = root.join("spec/api_spec.rb");
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    assert_eq!(glyphs(&mut v, &f), [(0, 2, '▶'), (0, 3, '▶'), (0, 7, '▶')], "one control per test line, viewport rows only");
+    let g = f.view.read_with(&v, |r, _| r.panes[0]);
+    assert_eq!(g.run, run_w(), "a tab with tests reserves the column");
+    // The pointer over a control: its tooltip and a pointing hand; over a line without a test, neither.
+    v.simulate_mouse_move(control(g, 3.0), None, Modifiers::default());
+    draw(&mut v);
+    let tip = f.view.read_with(&v, |r, _| r.run_tooltip()).unwrap_or_default();
+    assert!(tip.starts_with("Run ") && tip.contains("matches"), "{tip}");
+    assert_eq!(f.view.read_with(&v, |r, _| r.pointer()), Some(gpui::CursorStyle::PointingHand));
+    v.simulate_mouse_move(control(g, 4.0), None, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.run_tooltip()), None);
+    v.simulate_click(control(g, 4.0), Modifiers::default());
+    assert!(!f.view.read_with(&v, |r, _| running(r)), "no test on that line: nothing runs");
+
+    // A click on the group's control runs it by line; every mark in it shows the run.
+    v.simulate_click(control(g, 2.0), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| running(r)));
+    draw(&mut v);
+    assert_eq!(glyphs(&mut v, &f), [(0, 2, '●'), (0, 3, '●'), (0, 7, '●')]);
+    let accent = f.view.read_with(&v, |r, _| r.session().state().palette().accent);
+    assert!(f.view.read_with(&v, |r, _| r.run_controls().iter().all(|c| c.3 == accent)));
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:3\n");
+    draw(&mut v);
+    assert_eq!(glyphs(&mut v, &f), [(0, 2, '✗'), (0, 3, '✗'), (0, 7, '✓')]);
+    let colors = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_controls().iter().map(|c| c.3).collect::<Vec<_>>());
+    let dark = lenz_content::theme::DARCULA;
+    assert_eq!(colors(&mut v), [dark.error, dark.error, dark.status[0]]);
+    v.simulate_mouse_move(control(g, 7.0), None, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.run_tooltip()).is_some_and(|t| t.contains("passes") && t.ends_with("(passed)")));
+
+    // The light appearance draws the same marks in its own colours.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id("light").unwrap())), cx));
+    draw(&mut v);
+    let light = lenz_content::theme::LIGHT;
+    assert_eq!(colors(&mut v), [light.error, light.error, light.status[0]]);
+
+    // The file changed on disk after the run: the marks stay, dimmed.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&spec).unwrap().set_modified(later).unwrap();
+    settle(cx, &f, |r| r.session().state().test_results().stale(&root.join("spec/api_spec.rb")));
+    draw(&mut v);
+    assert_eq!(glyphs(&mut v, &f), [(0, 2, '✗'), (0, 3, '✗'), (0, 7, '✓')]);
+    assert_eq!(colors(&mut v), [lenz_content::theme::mix(light.error, light.bg, 0.5), lenz_content::theme::mix(light.error, light.bg, 0.5), lenz_content::theme::mix(light.status[0], light.bg, 0.5)]);
+    assert_eq!(std::fs::read_to_string(&spec).unwrap(), SPEC, "the run never writes the file");
+}
+
+#[gpui::test]
+fn gui_only_a_tab_with_tests_reserves_the_run_column_in_either_pane(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(500.0)));
+    draw(&mut v);
+    let with_tests = f.view.read_with(&v, |r, _| r.panes[0]);
+    // A plain Ruby file and a text file: no column, the text where it always was, no controls.
+    for rel in ["lib/api.rb", "notes.txt"] {
+        open_parsed(cx, &f, &root, rel);
+        draw(&mut v);
+        let g = f.view.read_with(&v, |r, _| r.panes[0]);
+        assert_eq!(g.run, 0.0, "{rel}");
+        assert_eq!(g.text.origin.x, with_tests.text.origin.x - px(run_w()), "{rel}: the text does not move");
+        assert!(glyphs(&mut v, &f).is_empty(), "{rel}");
+    }
+    // Split: the spec in the second pane has its controls there; the first keeps none.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Split(Split::Columns), cx));
+    open_parsed(cx, &f, &root, "spec/api_spec.rb");
+    draw(&mut v);
+    let (focused, panes) = f.view.read_with(&v, |r, _| (r.session().state().focused_pane(), r.panes.clone()));
+    let other = 1 - focused;
+    let spec_pane = panes.iter().find(|g| g.pane == focused).copied().unwrap();
+    assert!(spec_pane.run > 0.0 && panes.iter().find(|g| g.pane == other).unwrap().run == 0.0);
+    assert_eq!(glyphs(&mut v, &f), [(focused, 2, '▶'), (focused, 3, '▶'), (focused, 7, '▶')]);
+    // From the other pane, a click on a control focuses the spec's pane and runs its test.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::FocusPane(other), cx));
+    assert!(f.view.read_with(&v, |r, _| active_is("notes.txt")(r)));
+    draw(&mut v);
+    v.simulate_click(control(spec_pane, 7.0), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| running(r) && r.session().state().focused_pane() == focused));
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\n");
+}
+
+#[gpui::test]
+fn gui_a_run_control_under_a_dialog_neither_shows_nor_runs(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1600.0), px(500.0)));
+    draw(&mut v);
+    let g = f.view.read_with(&v, |r, _| r.panes[0]);
+    v.simulate_keystrokes("f10");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    v.simulate_mouse_move(control(g, 3.0), None, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal_layout().is_some_and(|l| !l.bounds.contains(&control(g, 3.0)))), "the control is beside the menu");
+    assert_eq!(f.view.read_with(&v, |r, _| (r.run_tooltip(), r.pointer())), (None, None), "no tooltip or hand under the menu");
+    // The click goes to the menu (outside it: it closes), never to the control under it.
+    v.simulate_click(control(g, 3.0), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && !running(r)));
+    cx.run_until_parked();
+    assert!(!root.join("args").exists(), "nothing ran");
+    assert_eq!(std::fs::read_to_string(root.join("spec/api_spec.rb")).unwrap(), SPEC);
+}
+
+#[gpui::test]
+fn gui_the_menu_and_keys_run_tests_and_show_their_results(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    let toolbar = f.view.read_with(&v, |r, _| r.nav_buttons().into_iter().map(|b| b.2).collect::<Vec<_>>());
+    // F10 lists the run commands with their shared labels and reasons; Enter on Run Tests in File runs the file.
+    v.simulate_keystrokes("f10");
+    let rows = f.view.read_with(&v, |r, _| r.modal_rows());
+    for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::RerunTests, CommandId::RerunFailedTests, CommandId::StopTestRun, CommandId::ShowTestDifference, CommandId::ShowTestResults, CommandId::NextTestFailure, CommandId::PreviousTestFailure, CommandId::RunLocalChangesTests, CommandId::RunBranchChangesTests] {
+        assert!(rows.iter().any(|row| row.0 == id.label()), "{id:?}");
+    }
+    assert_eq!(rows.iter().find(|row| row.0 == CommandId::RerunTests.label()).and_then(|row| row.1), Some("No test run yet"));
+    let at = rows.iter().position(|row| row.0 == CommandId::RunTestsInFile.label()).unwrap();
+    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.simulate_keystrokes("enter");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && running(r)));
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
+    // Test Results: the panel lists the outcomes with their marks.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::ShowTestResults, cx));
+    draw(&mut v);
+    let texts = f.view.read_with(&v, |r, _| r.session().state().results().map(|res| res.hits().iter().map(|h| h.text.to_string()).collect::<Vec<_>>()).unwrap_or_default());
+    assert!(texts.first().is_some_and(|t| t.starts_with("✗ Api matches")) && texts.iter().any(|t| t == "✓ Api passes"), "{texts:?}");
+    assert!(f.view.read_with(&v, |r, _| r.panel_top) < 500.0, "the results panel is drawn");
+    // The IntelliJ keys: Ctrl+Shift+F10 runs the test at the caret, Shift+F10 reruns it.
+    std::fs::remove_file(root.join("args")).unwrap();
+    f.view.update(&mut v, |r, cx| {
+        let at = r.session().state().current_source().unwrap().line_range(8).unwrap().start;
+        r.dispatch(Command::Select(Selection { anchor: at, head: at }), cx);
+    });
+    v.simulate_keystrokes("ctrl-shift-f10");
+    assert!(f.view.read_with(&v, |r, _| running(r)));
+    settle(cx, &f, |r| !running(r));
+    v.simulate_keystrokes("shift-f10");
+    settle(cx, &f, |r| !running(r));
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:8\nspec/api_spec.rb:8\n");
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.nav_buttons().into_iter().map(|b| b.2).collect::<Vec<_>>()), toolbar, "the toolbar is unchanged");
+}
+
+#[gpui::test]
+fn gui_the_run_column_gives_way_in_narrow_and_tiny_windows(cx: &mut TestAppContext) {
+    let (f, _root) = spec_project(cx);
+    let mut v = visual(cx, &f);
+    let mut gave_way = false;
+    for (w, h) in [(900.0, 500.0), (260.0, 160.0), (120.0, 120.0), (1.0, 1.0), (900.0, 500.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+        let panes = f.view.read_with(&v, |r, _| r.panes.clone());
+        gave_way |= panes.iter().any(|g| g.run == 0.0);
+        for g in &panes {
+            assert!(g.run == 0.0 || f32::from(g.text.size.width) - num_w() - 16.0 >= 40.0, "{w}x{h}: the column leaves the text room: {g:?}");
+        }
+        // Whatever is drawn is on a row the pane shows.
+        let rows = panes.first().map_or(0, |g| g.rows);
+        assert!(f.view.read_with(&v, |r, _| r.run_controls().iter().all(|c| c.1 < rows.max(1) + 2)), "{w}x{h}");
+    }
+    assert!(gave_way, "a narrow pane keeps its text room instead");
+    assert!(f.view.read_with(&v, |r, _| r.panes[0].run) > 0.0, "the column comes back with room");
+    assert_eq!(glyphs(&mut v, &f).len(), 3);
+}
+
+#[gpui::test]
+fn gui_a_sticky_test_class_keeps_its_control_and_hides_the_one_under_it(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let body: String = (0..40).map(|i| format!("  def test_case_{i}\n    assert_equal {i}, {i}\n  end\n")).collect();
+    std::fs::create_dir_all(root.join("test")).unwrap();
+    std::fs::write(root.join("test/long_test.rb"), format!("class LongTest < Minitest::Test\n{body}end\n")).unwrap();
+    open_parsed(cx, &f, &root, "test/long_test.rb");
+    settle(cx, &f, |r| r.session().state().active().is_some_and(|t| r.session().state().view(t.id()).is_some_and(|view| view.declarations().is_some())));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(400.0)));
+    draw(&mut v);
+    // Line 31 is a test's first line: scrolled to the top, the band covers it with the class.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Scroll(31), cx));
+    draw(&mut v);
+    draw(&mut v);
+    let (g, band) = f.view.read_with(&v, |r, _| (r.panes[0], r.sticky_hits.first().map(|h| (h.0, h.2))));
+    let (bounds, line) = band.expect("the class line is pinned over the top row");
+    assert_eq!(line, 0);
+    let lines: Vec<usize> = glyphs(&mut v, &f).into_iter().map(|c| c.1).collect();
+    assert_eq!(lines.first(), Some(&0), "the pinned class's control: {lines:?}");
+    assert!(!lines.contains(&31), "the row under the band shows none: {lines:?}");
+    // The pointer over it: the class's control, not the hidden row's.
+    let at = point(g.text.origin.x - px(g.ann + g.run / 2.0), bounds.origin.y + px(line_h() / 2.0));
+    v.simulate_mouse_move(at, None, Modifiers::default());
+    draw(&mut v);
+    let tip = f.view.read_with(&v, |r, _| r.run_tooltip()).unwrap_or_default();
+    assert!(tip.starts_with("Run tests in") && tip.contains("LongTest"), "{tip}");
+}

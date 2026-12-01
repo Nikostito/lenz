@@ -175,6 +175,18 @@ and the language status (F2, with Shift+F2 for the full details) keep separate c
 own answers are not chords: the recovered-draft dialog keeps `r`, `d` and Esc in both presets, and its
 **Recover Unsaved Draft…** command stays in the File menu without a preset chord, like Close Window.
 
+### Running Ruby tests
+
+In the GUI, a Ruby test file's gutter gains a narrow column left of the line numbers (and of the blame column) with
+one run control per line that starts a test or group: `▶` not run, `●` running, `✓` passed (green), `✗` failed or
+errored (the error colour), `○` skipped, dimmed once the file changed on disk after its result. Only the visible rows
+are drawn, in either split pane and beside sticky lines. Other files get no column, so their text never moves; a
+pane too narrow to keep 40 px of text drops it. A click runs that test or group (focusing its pane first); the
+pointer shows the control's tooltip (`Run “saves” (failed)`); an open dialog takes the click instead. The **Run**
+commands (Run Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Test Difference, Show Test Results,
+Next/Previous Test Failure) are in the command menu and Find Action, with Ctrl+Shift+F10, Shift+F10 and Ctrl+F2 in
+the IntelliJ preset. Runners, results and limits are described in [Running tests](testing.md).
+
 ### Vim editing and relative line numbers
 
 **Save When Leaving a File** (Edit → Editing Preferences, or Find Action; off by default, remembered) saves an edited
