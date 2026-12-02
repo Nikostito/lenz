@@ -2863,3 +2863,35 @@ measured by the driver from the injected Ctrl+Shift+V to the marker, RSS two sec
 `perf-results/md-fonts/`. Not covered: hover and completion popups (they need a language server), Lenz Diff's
 rendered view and PR conversations, the terminal previews, hardware GPUs, Wayland, native macOS (where the embedded
 fonts' weights are matched by another text system and are unverified).
+
+## Running Ruby tests: parse walk and run controls — 2026-12-02
+
+Baseline: main `6c1de92`, with the branch's two probes copied in unchanged (test-only: `open_perf_ruby` and
+`run_controls_perf`). Change: the branch at `44eacd6`. Normal release profiles, each tree with its own `target/`,
+probes alternating baseline/change on one 4-CPU Linux container; medians of each run's samples.
+
+| Workload | Baseline | Change |
+| --- | ---: | ---: |
+| Open RSpec text in an ordinary Ruby file, syntax ready, 56 KB / 1 MiB (100 trials × 3 pairs) | 25.7 / 495.2 ms | 25.97 / 488.9 ms (+0.9% / −1.3%) |
+| Same text as `spec/*_spec.rb`, syntax ready (with the test walk) | 25.5 / 495.7 ms | 27.9 / 520.3 ms (+9.7% / +5.0%) |
+| Text shown, ordinary / spec file, 56 KB | 0.426 / 0.398 ms | 0.426 / 0.435 ms |
+| Desktop draw while scrolling, 3,002-line Ruby source, no controls (600 draws × 3 pairs) | 249.0 µs | 237.6 µs |
+| Same, 3,002-line spec with a control on every test's line | 274.1 µs | 308.4 µs (+12.5%) |
+
+- **Ordinary Ruby files:** no measurable change. Only test files (`*_spec.rb`, `*_test.rb`, `test_*.rb`, or under
+  `spec/` or `test/`) pay for the walk, as designed. An earlier version of the open probe named its file `spec-56k.rb`
+  outside a test folder, so it never ran the walk; its first comparison (+8% at 56 KB) was noise on identical paths.
+  The probe now opens both kinds and asserts which lists tests.
+- **Test files:** the walk adds 2–10% to syntax-ready time in the background parse, after the text is shown. The
+  in-process A/B of the walk alone measured +2.6% / +2.4% (`perf-results/ruby-tests/detection-ab-names.log`).
+  Spec text-shown varies too much across rounds (0.38–0.48 ms on both sides) to be sure of the difference;
+  inconclusive.
+- **Desktop frames with controls:** about +34 µs per draw (+12%) with ~15 controls in view, 0.2% of a 60 Hz frame.
+  The core lookup covers only visible rows. **Unsuccessful:** shaping each distinct mark once per frame and painting
+  it on every row was within noise of the current code (spec 344/322/318 against 557/279/306 µs; the ordinary file,
+  identical in both, also moved by ~30 µs), so it was reverted.
+- **Pending user agreement:** the test-file parse and frame costs above are deliberate tradeoffs of the feature.
+- **Not measured:** TUI draw cost with controls; TUI settled memory was bimodal on both sides earlier (44 vs 53
+  MiB) and stays inconclusive; native macOS, Wayland, a hardware GPU.
+
+Raw samples: ignored `perf-results/ruby-tests/` (`open-v2/`, `frames/`, `frames-shaped/`).
