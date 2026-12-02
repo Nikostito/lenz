@@ -1498,7 +1498,7 @@ fn test_run_controls_use_the_shared_glyph_and_colour_in_both_appearances() {
         let palette = a.session.state().palette();
         for &(y, _) in &g.runs {
             assert_eq!(buffer[(x, y)].symbol(), "▶");
-            assert_eq!(buffer[(x, y)].fg, color(palette.accent));
+            assert_eq!(buffer[(x, y)].fg, color(code_core::test_results::Mark::NotRun.color(palette)));
             assert_eq!(buffer[(x, y)].bg, color(palette.gutter_bg));
         }
         // The same text outside a test path draws no control and no extra cell.

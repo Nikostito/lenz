@@ -6746,7 +6746,7 @@ impl Render for ReaderView {
                     let below = if lo < hi { state.test_controls(t.id(), lo..hi) } else { Vec::new() };
                     let below = below.into_iter().filter_map(|c| rows.iter().filter(shown).find(|r| r.number as usize == c.line + 1).map(|r| (r.y, c)));
                     let pinned = sticky.iter().filter_map(|(line, row)| state.test_controls(t.id(), *line..*line + 1).into_iter().next().map(|c| (row.y, c)));
-                    pinned.chain(below).map(|(y, c)| (y, c.line, c.mark.glyph(), run_color(&c, &palette))).collect()
+                    pinned.chain(below).map(|(y, c)| (y, c.line, c.mark.glyph(), c.color(&palette, palette.bg))).collect()
                 }
                 _ => Vec::new(),
             };
@@ -6911,14 +6911,16 @@ impl Render for ReaderView {
             Some((x, f32::from(at.y) + 16.0, w, lines))
         });
         // The hovered test run control's tooltip, beside the pointer, cut to the window's width.
-        let run_tip = self.run_hovered().zip(self.run_hover).map(|((_, control), at)| {
+        let run_tip = self.run_hovered().zip(self.run_hover).and_then(|((pane, control), at)| {
+            let state = self.session.state();
+            let tooltip = state.test_control_tooltip(state.shown(pane)?.id(), control.line)?;
             let fits = ((self.width - 24.0) / self.char_w).floor().max(1.0) as usize;
-            let label = if control.tooltip.chars().count() > fits {
-                control.tooltip.chars().take(fits.saturating_sub(1)).chain(std::iter::once('…')).collect()
-            } else { control.tooltip };
+            let label = if tooltip.chars().count() > fits {
+                tooltip.chars().take(fits.saturating_sub(1)).chain(std::iter::once('…')).collect()
+            } else { tooltip };
             let w = label.chars().count() as f32 * self.char_w + 16.0;
             let x = (f32::from(at.x) + 12.0).min(self.width - w - 4.0).max(0.0);
-            (x, f32::from(at.y) + 16.0, w, label)
+            Some((x, f32::from(at.y) + 16.0, w, label))
         });
         #[cfg(feature = "test-support")]
         { self.painted_run_tip = run_tip.as_ref().map(|t| t.3.clone()); }
@@ -7855,20 +7857,6 @@ fn paint_source_row(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, pal
         debug_assert!(fragment.text.len() <= 6144);
         lenz_gpui::paint_row(window, cx, metrics, palette, bounds, x, width, scroll - origin, &fragment);
     }
-}
-
-/// A test run control's colour: green when passed, the error colour when failed, the accent while running, neutral
-/// when not run or skipped; dimmed when the file changed on disk after the result.
-fn run_color(c: &code_core::test_results::Control, p: &lenz_content::theme::Palette) -> u32 {
-    use code_core::test_results::{Mark, Outcome};
-    let color = match c.mark {
-        Mark::NotRun => lenz_content::theme::mix(p.num_fg, p.fg, 0.35),
-        Mark::Running => p.accent,
-        Mark::Ended(Outcome::Passed) => p.status[0],
-        Mark::Ended(Outcome::Failed | Outcome::Error) => p.error,
-        Mark::Ended(Outcome::Skipped) => p.dim,
-    };
-    if c.stale { lenz_content::theme::mix(color, p.bg, 0.5) } else { color }
 }
 
 /// Bookmark marks at the gutter's left edge (line numbers are right-aligned): the key, or a dot when it has none.

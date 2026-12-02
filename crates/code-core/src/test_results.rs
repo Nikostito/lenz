@@ -67,8 +67,9 @@ impl Mark {
     /// the added-file green for passed, the error colour for failed and dim for skipped (the glyph says it too).
     pub fn color(self, p: &lenz_content::theme::Palette) -> u32 {
         match self {
-            Mark::NotRun => p.accent,
-            Mark::Running => p.terminal[3],
+            // Quiet until run: one beside every test would otherwise shout down the text.
+            Mark::NotRun => lenz_content::theme::mix(p.num_fg, p.fg, 0.35),
+            Mark::Running => p.accent,
             Mark::Ended(Outcome::Passed) => lenz_content::branches::FileStatus::Added.color(p),
             Mark::Ended(Outcome::Failed | Outcome::Error) => p.error,
             Mark::Ended(Outcome::Skipped) => p.dim,
@@ -85,8 +86,6 @@ pub struct Control {
     pub mark: Mark,
     /// The file changed on disk after this result was recorded.
     pub stale: bool,
-    /// What a pointer hover or the status bar says: `Run "Post saves" (failed)`.
-    pub tooltip: String,
 }
 
 impl Control {
@@ -305,16 +304,23 @@ impl TestResults {
         for test in tests.starting_in(rows) {
             // One control per line: the outermost test's.
             if out.last().is_some_and(|c| c.line == test.first_line) { continue; }
-            let mark = self.mark(file, &test);
-            let what = if test.is_group() { "Run tests in" } else { "Run" };
-            let state = match (mark, stale) {
-                (Mark::NotRun, _) => String::new(),
-                (mark, true) => format!(" ({}, file changed since)", mark.label()),
-                (mark, false) => format!(" ({})", mark.label()),
-            };
-            out.push(Control { line: test.first_line, group: test.is_group(), mark, stale, tooltip: format!("{what} “{}”{state}", crate::test_items::short_name(&test)) });
+            out.push(Control { line: test.first_line, group: test.is_group(), mark: self.mark(file, &test), stale });
         }
         out
+    }
+
+    /// What a pointer over the control on `line` (or the status bar) says: `Run “Post saves” (failed)`. Built only
+    /// when asked, not for every control drawn.
+    pub fn tooltip(&self, file: &Path, tests: &TabTests, line: usize) -> Option<String> {
+        let test = tests.starting(line)?;
+        let mark = self.mark(file, &test);
+        let what = if test.is_group() { "Run tests in" } else { "Run" };
+        let state = match (mark, self.stale(file)) {
+            (Mark::NotRun, _) => String::new(),
+            (mark, true) => format!(" ({}, file changed since)", mark.label()),
+            (mark, false) => format!(" ({})", mark.label()),
+        };
+        Some(format!("{what} “{}”{state}", crate::test_items::short_name(&test)))
     }
 }
 
@@ -344,7 +350,7 @@ mod tests {
             let colours: std::collections::HashSet<u32> = marks.iter().map(|m| m.color(&p)).collect();
             assert_eq!(colours.len(), marks.len());
             assert_eq!(Mark::Ended(Outcome::Error).color(&p), p.error);
-            let mut c = Control { line: 0, group: false, mark: Mark::Ended(Outcome::Failed), stale: false, tooltip: String::new() };
+            let mut c = Control { line: 0, group: false, mark: Mark::Ended(Outcome::Failed), stale: false };
             assert_eq!(c.color(&p, p.gutter_bg), p.error);
             c.stale = true;
             assert_eq!(c.color(&p, p.gutter_bg), mix(p.error, p.gutter_bg, 0.5));
@@ -403,6 +409,9 @@ mod tests {
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
         r.changed(&file);
         assert!(r.stale(&file));
-        assert!(r.controls(&file, &tests(SPEC), 0..9).iter().any(|c| c.stale && c.tooltip.contains("file changed since")));
+        assert!(r.controls(&file, &tests(SPEC), 0..9).iter().all(|c| c.stale));
+        assert_eq!(r.tooltip(&file, &tests(SPEC), 1).as_deref(), Some("Run “Post saves” (passed, file changed since)"));
+        assert_eq!(r.tooltip(&file, &tests(SPEC), 0).as_deref(), Some("Run tests in “Post” (running, file changed since)"));
+        assert_eq!(r.tooltip(&file, &tests(SPEC), 2), None);
     }
 }

@@ -920,7 +920,7 @@ impl App {
         let view = state.view(tab.id())?;
         if !view.tests().is_some_and(|t| !t.is_empty()) { return None; }
         let line = view.snapshot().line_of(tab.selection()?.head);
-        state.test_controls(tab.id(), line..line + 1).into_iter().find(|c| c.line == line).map(|c| c.tooltip)
+        state.test_control_tooltip(tab.id(), line)
     }
 
     fn draw_tree(&mut self, frame: &mut ratatui::Frame, area: Rect, p: &Palette) {

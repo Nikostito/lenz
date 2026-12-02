@@ -88,6 +88,12 @@ impl State {
         self.test_results.controls(&t.source, tests, rows)
     }
 
+    /// What the run control on `line` of a tab says when pointed at (or the caret is on its line).
+    pub fn test_control_tooltip(&self, tab: TabId, line: usize) -> Option<String> {
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        self.test_results.tooltip(&t.source, t.tests.as_ref()?, line)
+    }
+
     /// Whether a tab shows run controls on any line: a view reserves their gutter column only then, so other files'
     /// text never moves. Cheap enough to ask on every layout.
     pub fn has_test_controls(&self, tab: TabId) -> bool {
