@@ -78,6 +78,9 @@ pub enum InterfaceAction {
     CompareWithBase,
     /// Start Lenz Diff on the two explorer entries marked (with the highlighted one).
     CompareSelected,
+    /// Create Test's path prompt, filled with [`crate::session::Session::create_test_proposal`]; Enter sends
+    /// `Command::CreateTestAt`.
+    CreateTest,
     /// Lenz Diff on the failed test comparison: the adapter launches [`crate::session::Session::test_difference_launch`].
     ShowTestDifference,
     /// Start Lenz Diff on the current branch's changes since its base.
@@ -388,7 +391,7 @@ impl Session {
             CommandId::CopyPathLine => Command::CopyPath { line: true },
             CommandId::CopyReference => Command::CopyReference,
             CommandId::GoToTest => Command::GoToTest,
-            CommandId::CreateTest => Command::CreateTest,
+            CommandId::CreateTest => return CatalogAction::Interface(InterfaceAction::CreateTest),
             CommandId::RunTestAtCaret => Command::RunTests(crate::session::RunScope::Caret),
             CommandId::RunTestsInFile => Command::RunTests(crate::session::RunScope::File),
             CommandId::RerunTests => Command::RerunTests { failed: false },

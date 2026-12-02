@@ -158,13 +158,15 @@ its request or integration test, which is named for the resource (`app/controlle
 `spec/requests/admin/users_spec.rb`, in the same namespace only), and Minitest's gem-style `test/test_parser.rb` counts.
 When several match equally well, the first by path opens and the status names the others; without one it says what it
 looked for. It needs the file's project folder open; files the project's ignore rules leave out are not found.
-**Create Test** (Navigate, or the command menu) writes a Ruby file's missing test where Rails' and RSpec's generators
-put it and opens it: RSpec when the project has `spec/` (`spec/models/admin/user_profile_spec.rb` with
-`require "rails_helper"` and `RSpec.describe Admin::UserProfile`; a controller gets a request spec), otherwise Minitest
+**Create Test** (Navigate, or the command menu) asks where to write a Ruby file's missing test, proposing the path
+Rails' and RSpec's generators would use; Enter writes it there and opens it, Escape writes nothing. The proposal is
+RSpec when the project has `spec/` (`spec/models/admin/user_profile_spec.rb` with `require "rails_helper"` and
+`RSpec.describe Admin::UserProfile`; a controller gets a request spec), otherwise Minitest
 (`test/models/post_test.rb`, `class PostTest < ActiveSupport::TestCase` in Rails, `Minitest::Test` elsewhere). The
 project is the nearest folder holding a `Gemfile`, so a gem inside a larger folder gets its own `test/`. Folders under
 `app/` and `lib/` name the constant's modules (acronyms are not known: `api/` is `Api::`). It never replaces a file:
-when the test exists, or a file is already at that path, nothing is written.
+when the test exists, or a file is already at the edited path, the dialog says so and nothing is written; the path
+must stay inside the project and end in `.rb`.
 
 **Keymap…** lists each command with its chords, the preset origin of each override and any binding an override
 displaced. Enter takes the next key as the selected command's shortcut, Delete restores the preset's chord, Esc

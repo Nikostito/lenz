@@ -291,3 +291,36 @@ fn the_run_menu_and_intellij_chords_reach_the_shared_run_commands() {
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
     assert!(a.modal.is_some());
 }
+
+/// Create Test asks for the path, filled with the core's proposal: an existing file is refused in the prompt with
+/// nothing written, Escape cancels, and an edited path is created with the proposed text and opened for typing.
+#[test]
+fn create_test_prompt_proposes_an_editable_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = spec_project(dir.path(), SPEC);
+    std::fs::create_dir_all(dir.path().join("lib")).unwrap();
+    std::fs::write(dir.path().join("lib/widget.rb"), "class Widget\nend\n").unwrap();
+    a.dispatch(Command::OpenRetained(dir.path().join("lib/widget.rb")));
+    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.title() == "widget.rb"));
+    let (proposed, text) = a.session.create_test_proposal().unwrap();
+    a.run(CommandId::CreateTest);
+    assert_eq!(a.modal.as_ref().map(|m| (&m.kind, m.input.as_str())), Some((&Prompt::CreateTest, proposed.as_str())));
+    for (w, h) in [(0, 0), (1, 1), (18, 6), (90, 30)] { draw(&mut a, w, h); }
+    key(&mut a, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    a.handle(Event::Paste("spec/api_spec.rb".into()));
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(a.modal.as_ref().and_then(|m| m.error.as_deref()), Some("spec/api_spec.rb already exists"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("spec/api_spec.rb")).unwrap(), SPEC);
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    assert!(!dir.path().join(&proposed).exists(), "Escape creates nothing");
+    a.run(CommandId::CreateTest);
+    key(&mut a, KeyCode::Char('u'), KeyModifiers::CONTROL);
+    a.handle(Event::Paste("spec/models/widget_spec.rb".into()));
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    assert_eq!(std::fs::read_to_string(dir.path().join("spec/models/widget_spec.rb")).unwrap(), text);
+    assert!(!dir.path().join(&proposed).exists());
+    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.title() == "widget_spec.rb"));
+    assert_eq!(a.focus, Focus::Text, "the keys go to the new test");
+}

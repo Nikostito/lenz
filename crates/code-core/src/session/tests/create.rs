@@ -247,11 +247,13 @@ fn create_test_proposes_a_path_that_can_be_edited_but_stays_inside_the_project()
     let (path, text) = s.create_test_proposal().unwrap();
     assert_eq!(path, "spec/acme/parser_spec.rb");
     assert!(text.contains("RSpec.describe Acme::Parser do"));
-    for (bad, why) in [("../outside_spec.rb", "not a path inside the project"), ("/tmp/x_spec.rb", "not a path inside the project"), ("spec/acme/parser_spec.txt", "ends with .rb")] {
+    for (bad, why) in [("../outside_spec.rb", "not a path inside the project"), ("/tmp/x_spec.rb", "not a path inside the project"), ("spec/acme/parser_spec.txt", "ends with .rb"), ("", "Enter the test")] {
         s.dispatch(Command::CreateTestAt { path: bad.into() });
         assert!(s.state().messages.iter().any(|m| m.contains(why)), "{bad}: {:?}", s.state().messages);
     }
     assert!(!d.path().join("outside_spec.rb").exists());
+    assert_eq!(s.create_test_refusal("lib/acme/parser.rb").as_deref(), Some("lib/acme/parser.rb already exists"));
+    assert_eq!(s.create_test_refusal(" ./spec/unit/parser_spec.rb "), None);
     s.dispatch(Command::CreateTestAt { path: "spec/unit/parser_spec.rb".into() });
     assert_eq!(std::fs::read_to_string(root.join("spec/unit/parser_spec.rb")).unwrap(), text);
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("spec/unit/parser_spec.rb")));

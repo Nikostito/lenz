@@ -266,3 +266,35 @@ fn gui_a_sticky_test_class_keeps_its_control_and_hides_the_one_under_it(cx: &mut
     let tip = f.view.read_with(&v, |r, _| r.run_tooltip()).unwrap_or_default();
     assert!(tip.starts_with("Run tests in") && tip.contains("LongTest"), "{tip}");
 }
+
+/// Create Test asks for the path in a dialog, filled with the core's proposal: an existing file is refused there with
+/// nothing written, Escape cancels, and an edited path is created with the proposed text and opened.
+#[gpui::test]
+fn gui_create_test_dialog_proposes_an_editable_path(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    std::fs::write(root.join("lib/widget.rb"), "class Widget\nend\n").unwrap();
+    open_parsed(cx, &f, &root, "lib/widget.rb");
+    let mut v = visual(cx, &f);
+    let (proposed, text) = f.view.read_with(&v, |r, _| r.session().create_test_proposal().unwrap());
+    choose_menu_command(&mut v, &f, CommandId::CreateTest);
+    let input = f.view.read_with(&v, |r, _| match &r.modal { Some(Modal::CreateTest { input, .. }) => Some(input.clone()), _ => None });
+    assert_eq!(input.as_deref(), Some(proposed.as_str()));
+    for (w, h) in [(1.0, 1.0), (200.0, 80.0), (900.0, 400.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+    v.simulate_keystrokes("ctrl-a backspace");
+    type_text(&mut v, "spec/api_spec.rb");
+    v.simulate_keystrokes("enter");
+    let error = f.view.read_with(&v, |r, _| match &r.modal { Some(Modal::CreateTest { error, .. }) => error.clone(), _ => None });
+    assert_eq!(error.as_deref(), Some("spec/api_spec.rb already exists"));
+    assert_eq!(std::fs::read_to_string(root.join("spec/api_spec.rb")).unwrap(), SPEC);
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
+    assert!(!root.join(&proposed).exists(), "Escape creates nothing");
+    choose_menu_command(&mut v, &f, CommandId::CreateTest);
+    v.simulate_keystrokes("ctrl-a backspace");
+    type_text(&mut v, "spec/models/widget_spec.rb");
+    v.simulate_keystrokes("enter");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
+    assert_eq!(std::fs::read_to_string(root.join("spec/models/widget_spec.rb")).unwrap(), text);
+    assert!(!root.join(&proposed).exists());
+    settle(cx, &f, active_is("spec/models/widget_spec.rb"));
+}

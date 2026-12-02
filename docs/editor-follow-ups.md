@@ -1524,11 +1524,12 @@ to line bounds in both adapters; document bounds and Shift selection share core 
   generators would, in the nearest `Gemfile` folder's layout, with the exact create-only writer, creating missing
   folders, and opens it. Availability checks paths only (no inventory scan per menu paint); the existing-test check
   runs when it is chosen.
-- **Not yet:** a chooser among equally good candidates and an editable path before Create Test writes; both need
-  adapter dialogs (ticket 10 of the Ruby test runner). Acronym inflections (`API`) and Rails engines' namespaced
+- **Since added (ticket 10):** equally good candidates are listed in the results panel to choose from, and Create
+  Test asks for an editable path (proposed by the core, validated by `create_test_refusal` before it writes) in a
+  desktop dialog and a terminal prompt, each covered by an adapter test.
+- **Not yet:** Acronym inflections (`API`) and Rails engines' namespaced
   layouts are not read.
-- **Unverified:** adapter-level replays for Create Test (it is reachable through the shared command menu in both),
-  native macOS, Wayland and physical terminals.
+- **Unverified:** native macOS, Wayland and physical terminals.
 
 ## Running Ruby tests (2026-12-01)
 
@@ -1541,6 +1542,5 @@ to line bounds in both adapters; document bounds and Shift selection share core 
 - **Design:** behaviour, availability, result marks and the Lenz Diff handoff are in the core
   (`session/test_runs.rs`, `test_results.rs`, `test_run.rs`, `test_report.rs`); the adapters draw the gutter marks and
   map clicks to `RunTests(Line)`. Test detection runs in the background parse only for Ruby files on test paths.
-- **Not yet:** a chooser among equally good Go to Test candidates and an editable Create Test path; seed-aware rerun,
-  coverage, run on save, debugging.
+- **Not yet:** seed-aware rerun, coverage, run on save, debugging.
 - **Unverified:** Ruby other than 3.3, Minitest 6, native macOS, Spring, `parallel_tests`.

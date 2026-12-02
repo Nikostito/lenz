@@ -137,6 +137,18 @@ impl Session {
         Ok((target, new.text))
     }
 
+    /// Why Create Test would not write at `target` (project-relative), for the prompt to say before it closes.
+    pub fn create_test_refusal(&self, target: &str) -> Option<String> {
+        let target = target.trim().trim_start_matches("./");
+        if target.is_empty() { return Some("Enter the test's path".into()); }
+        let inside = !target.starts_with('/') && Path::new(target).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !inside { return Some(format!("{target} is not a path inside the project")); }
+        if !target.ends_with(".rb") { return Some("A Ruby test's name ends with .rb".into()); }
+        let root = self.state.project.as_ref()?.root();
+        if std::fs::symlink_metadata(root.join(target)).is_ok() { return Some(format!("{target} already exists")); }
+        None
+    }
+
     /// Create Test at `target` (project-relative, as proposed or edited): the proposed text, at that path. It must be
     /// a new `.rb` file inside the project.
     pub(super) fn create_test_at(&mut self, target: &str) -> Effect {
@@ -146,16 +158,11 @@ impl Session {
             Ok((_, text)) => text,
             Err(why) => return refuse(self, why),
         };
+        if let Some(why) = self.create_test_refusal(target) { return refuse(self, format!("{why}. Nothing was created.")); }
         let target = target.trim().trim_start_matches("./");
-        let inside = !target.is_empty() && !target.starts_with('/') && Path::new(target).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !inside { return refuse(self, format!("{target} is not a path inside the project. Nothing was created.")); }
-        if !target.ends_with(".rb") { return refuse(self, "a Ruby test's name ends with .rb. Nothing was created.".into()); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };
         let target: Arc<str> = target.into();
         let path = root.join(&*target);
-        if std::fs::symlink_metadata(&path).is_ok() {
-            return refuse(self, format!("{target} already exists. Nothing was created."));
-        }
         if let Some(folder) = path.parent() && let Err(e) = std::fs::create_dir_all(folder) {
             return refuse(self, format!("{e}. Nothing was created."));
         }

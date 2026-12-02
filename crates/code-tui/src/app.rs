@@ -53,6 +53,8 @@ pub(crate) enum Prompt {
     TerminalPath,
     WorkspaceInput { rename: bool },
     RenameTerminal { id: code_core::terminal::Id },
+    /// Create Test: the new test's project-relative path, proposed by the core.
+    CreateTest,
     /// Save As: the destination path for this tab's document.
     SaveAs(code_core::tabs::TabId),
     NewScratch,
@@ -894,6 +896,10 @@ impl App {
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
+            InterfaceAction::CreateTest => {
+                if self.session.create_test_proposal().is_err() { return self.dispatch(Command::CreateTest); }
+                Prompt::CreateTest
+            }
             InterfaceAction::NewScratch => Prompt::NewScratch,
             InterfaceAction::ScratchFiles => {
                 match self.session.scratch_files() {
@@ -1109,6 +1115,7 @@ impl App {
             }
             Prompt::WorkspaceInput { rename } => input = if rename { self.session.find_seed() } else { self.session.replace_text().to_owned() },
             Prompt::RenameTerminal { id, .. } => input = self.session.state().terminal().tabs().iter().find(|tab| tab.id() == id).map_or(String::new(), |tab| tab.label().into()),
+            Prompt::CreateTest => input = self.session.create_test_proposal().map(|(path, _)| path).unwrap_or_default(),
             Prompt::PasteEntry(ref request) => input = self.session.paste_entry_start(request),
             Prompt::Relocate { kind, ref from } => input = self.session.relocate_start(kind, from),
             Prompt::ConfirmDelete { removal, ref from } => error = self.session.delete_refusal(removal, from),
@@ -1493,6 +1500,7 @@ impl App {
                 Prompt::WorkspaceInput { rename: true } => "Rename symbol · new name · Enter previews · Esc cancels",
                 Prompt::WorkspaceInput { rename: false } => "Replace in Project · literal replacement · Enter previews · empty deletes · Esc cancels",
                 Prompt::RenameTerminal { .. } => "Rename terminal tab · Enter renames · Esc cancels",
+                Prompt::CreateTest => "Create Test · edit the test's path · Enter creates · Esc cancels",
                 Prompt::TerminalPath => "Paste path into terminal · Enter pastes · no Enter is sent to the shell",
                 Prompt::NewScratch => "New scratch file · type to filter · Enter creates the next scratch_N file · Esc cancels",
                 Prompt::ScratchFiles(_) => "Personal scratch files · type to filter · Enter opens · Esc cancels",
@@ -2349,6 +2357,16 @@ impl App {
                 } else {
                     self.close_modal();
                     self.dispatch(Command::Terminal(code_core::terminal::Command::Rename { id, label: input }));
+                }
+            }
+            Prompt::CreateTest => {
+                if let Some(why) = self.session.create_test_refusal(&input) {
+                    if let Some(modal) = self.modal.as_mut() { modal.error = Some(why); }
+                } else {
+                    self.close_modal();
+                    // The new test opens; the keys go to it, as in the desktop.
+                    self.focus = Focus::Text;
+                    self.dispatch(Command::CreateTestAt { path: input });
                 }
             }
             Prompt::TerminalPath => {
