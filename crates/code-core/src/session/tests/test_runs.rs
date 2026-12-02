@@ -47,7 +47,7 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
     caret_to(&mut s, 0);
     assert_eq!(s.disabled(CommandId::RunTestAtCaret), Some("No test at the caret"));
 
-    // The gutter control of the group runs it by line, through the project's runner, from its root.
+    // The gutter control of the group holding every test runs the file, through the project's runner, from its root.
     s.dispatch(Command::RunTests(RunScope::Line(2)));
     assert!(s.state().test_results().running());
     assert!(s.state().terminal().shown() && !s.state().terminal().focused(), "the run shows; the keys stay in the editor");
@@ -55,11 +55,11 @@ fn a_test_run_records_results_offers_the_difference_and_reruns_failures() {
     assert_eq!(s.disabled(CommandId::RunTestsInFile), Some("A test run is in progress"));
     settle(&mut s, |s| !s.state().test_results().running());
     let args = std::fs::read_to_string(root.join("args")).unwrap();
-    assert_eq!(args, format!("spec/api_spec.rb:3\ncwd={}\n", root.display()));
+    assert_eq!(args, format!("spec/api_spec.rb\ncwd={}\n", root.display()));
     assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (7, '✓')]);
-    assert!(s.state().messages.iter().any(|m| m.contains("RSpec: spec/api_spec.rb:3: 1 passed, 1 failed")), "{:?}", s.state().messages);
+    assert!(s.state().messages.iter().any(|m| m.contains("RSpec: spec/api_spec.rb: 1 passed, 1 failed")), "{:?}", s.state().messages);
     let terminal = s.state().terminal().active().unwrap();
-    assert_eq!(terminal.label(), "RSpec: spec/api_spec.rb:3");
+    assert_eq!(terminal.label(), "RSpec: spec/api_spec.rb");
     assert_eq!(terminal.exit().and_then(|e| e.code), Some(1));
 
     // Show Difference: the expected and actual values as two private files in Lenz Diff.
@@ -255,4 +255,79 @@ fn a_fixture_the_expected_value_came_from_opens_in_lenz_diff_itself() {
     assert_eq!(launch.args.get(1).map(String::as_str), Some(root.join("spec/fixtures/api.json").to_str().unwrap()), "the real fixture, editable");
     assert!(launch.args.get(2).is_some_and(|a| a.ends_with("actual.json")));
     assert!(s.state().messages.iter().any(|m| m.contains("api.json (fixture)")), "{:?}", s.state().messages);
+}
+
+/// A Rails test class's control runs its tests. `bin/rails test file:LINE` selects only tests whose own body holds
+/// LINE, so a class's line selected none: the class's tests' lines are passed, and a class holding every test in
+/// the file runs the file. A real minimal Rails app (skipped without railties).
+#[test]
+fn a_rails_test_class_control_runs_the_tests_it_holds() {
+    let rails = std::process::Command::new("ruby").args(["-e", "gem 'railties'; require 'rails'"]).output().is_ok_and(|o| o.status.success());
+    if !rails { return eprintln!("skipped: railties is not installed"); }
+    let two = "require \"test_helper\"\n\nclass PostTest < ActiveSupport::TestCase\n  test \"saves\" do\n    assert true\n  end\n\n  test \"names\" do\n    assert_equal 1, 1\n  end\nend\n\nclass OtherTest < ActiveSupport::TestCase\n  test \"other\" do\n    assert true\n  end\nend\n";
+    let one = "require \"test_helper\"\n\nclass UserTest < ActiveSupport::TestCase\n  test \"saves\" do\n    assert true\n  end\n\n  test \"fails\" do\n    assert_equal 1, 2\n  end\nend\n";
+    let files = [
+        ("config/application.rb", "require \"rails\"\nrequire \"rails/test_unit/railtie\"\nmodule Mini\n  class Application < Rails::Application\n    config.eager_load = false\n    config.root = File.expand_path(\"..\", __dir__)\n    config.secret_key_base = \"x\" * 64\n    config.logger = Logger.new(nil)\n  end\nend\n"),
+        ("config/environment.rb", "require_relative \"application\"\nRails.application.initialize!\n"),
+        ("bin/rails", "#!/usr/bin/env ruby\nrequire \"pathname\"\ngem \"railties\"\nAPP_PATH = File.expand_path(\"../config/application\", __dir__)\nrequire \"rails/commands\"\n"),
+        ("test/test_helper.rb", "ENV[\"RAILS_ENV\"] ||= \"test\"\nrequire_relative \"../config/environment\"\nrequire \"rails/test_help\"\n"),
+        ("test/models/user_test.rb", one),
+        ("test/models/post_test.rb", two),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("app");
+    let mut s = project_with(&root, &files, "test/models/post_test.rb");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rails"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    s.dispatch(Command::RunTests(RunScope::Line(2)));
+    settle_long(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(marks(&s), [(2, '✓'), (3, '✓'), (7, '✓'), (12, '▶'), (13, '▶')], "PostTest's two tests ran, OtherTest's did not: {:?}", s.state().messages);
+    let post = root.join("test/models/post_test.rb");
+    assert_eq!(s.state().test_results().entries(&post).len(), 2);
+    // A class that is the whole file runs the file: both tests, the failure included.
+    s.dispatch(Command::OpenRetained(root.join("test/models/user_test.rb")));
+    settle_long(&mut s, |s| s.state().active().is_some_and(|t| s.state().has_test_controls(t.id())));
+    s.dispatch(Command::RunTests(RunScope::Line(2)));
+    settle_long(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(marks(&s), [(2, '✗'), (3, '✓'), (7, '✗')], "{:?}", s.state().messages);
+}
+
+/// Right-click menus run tests: the editor's (Run Test at Caret, for the test the click put the caret in, and Run
+/// Tests in File), the tab's, and the explorer's Run Tests for the highlighted file (a test file whole; a source
+/// file's test). Other files' menus have none.
+#[test]
+fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api\nend\n"), ("notes.txt", "x\n")], "spec/api_spec.rb");
+    let menu = s.context_menu();
+    assert_eq!(menu[..3], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Separator]);
+    assert_eq!(s.tab_menu()[..2], [MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Separator]);
+    caret_to(&mut s, 8);
+    let crate::actions::CatalogAction::Command(command) = s.action(CommandId::RunTestAtCaret) else { panic!("disabled") };
+    s.dispatch(command);
+    settle(&mut s, |s| !s.state().test_results().running());
+    let args = || std::fs::read_to_string(root.join("args")).unwrap();
+    assert!(args().starts_with("spec/api_spec.rb:8\n"), "{}", args());
+
+    // The explorer's highlighted source file runs its test, whole.
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("lib/api.rb".into()), top: None }));
+    assert!(s.tree_menu().contains(&MenuEntry::Command(CommandId::RunExplorerTests)));
+    assert_eq!(s.disabled(CommandId::RunExplorerTests), None);
+    let crate::actions::CatalogAction::Command(command) = s.action(CommandId::RunExplorerTests) else { panic!("disabled") };
+    s.dispatch(command);
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(args().ends_with(&format!("spec/api_spec.rb\ncwd={}\n", root.display())), "{}", args());
+    for (selected, why) in [("notes.txt", "Not a Ruby file"), ("spec", "Highlight a Ruby file in the explorer")] {
+        s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some(selected.into()), top: None }));
+        assert_eq!(s.disabled(CommandId::RunExplorerTests), Some(why));
+    }
+
+    // A text file's menus offer no runs.
+    s.dispatch(Command::OpenRetained(root.join("notes.txt")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "notes.txt") && s.state().current_source().is_some());
+    assert!(!s.context_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
+    assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
 }

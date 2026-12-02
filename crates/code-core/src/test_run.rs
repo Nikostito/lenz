@@ -19,6 +19,9 @@ pub struct Target {
     pub framework: Framework,
     /// What plain Minitest filters by: a unit test's method (`test_saves`), or a spec example's own description.
     pub selector: Option<Selector>,
+    /// For a group, the first lines (1-based) of the tests it holds. Rails' runner selects a test by a line inside
+    /// its own method, so a class's or `describe`'s line selects nothing; it gets these lines instead.
+    pub lines: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +105,10 @@ pub fn plan(runners: &Runners, targets: &[Target], report: Option<&Report>) -> R
         Framework::Minitest if runners.bin_rails => {
             program = runners.root.join("bin/rails").into();
             args.push("test".into());
-            args.extend(targets.iter().map(|t| located(t).into()));
+            args.extend(targets.iter().map(|t| if t.lines.is_empty() { located(t) } else {
+                let lines: Vec<String> = t.lines.iter().map(u32::to_string).collect();
+                format!("{}:{}", runners.relative(&t.file), lines.join(":"))
+            }.into()));
             // Spring's preloaded server would run the tests without this process's environment (and reporter).
             env.push(("DISABLE_SPRING".into(), "1".into()));
         }
@@ -167,7 +173,7 @@ mod tests {
         Runners { root: root.into(), gemfile, bin_rspec, bin_rails }
     }
     fn target(file: &str, line: Option<u32>, framework: Framework, selector: Option<Selector>) -> Target {
-        Target { file: file.into(), line, framework, selector }
+        Target { file: file.into(), line, framework, selector, lines: Vec::new() }
     }
     fn strs(v: &[OsString]) -> Vec<String> { v.iter().map(|s| s.to_string_lossy().into_owned()).collect() }
 
@@ -181,6 +187,14 @@ mod tests {
         let both = [t[0].clone(), target("/p/spec/a b_spec.rb", None, Framework::RSpec, None)];
         let p = plan(&runners("/p", false, false, false), &both, None).unwrap();
         assert_eq!((p.program.to_string_lossy().as_ref(), strs(&p.args), p.label.as_str()), ("rspec", vec!["spec/models/post_spec.rb:12".into(), "spec/a b_spec.rb".into()], "RSpec: 2 tests"));
+    }
+
+    #[test]
+    fn a_rails_group_passes_the_lines_of_its_tests() {
+        let mut t = target("/app/test/models/post_test.rb", Some(3), Framework::Minitest, Some(Selector::Class("PostTest".into())));
+        t.lines = vec![4, 8];
+        let p = plan(&runners("/app", true, false, true), &[t], None).unwrap();
+        assert_eq!(strs(&p.args), ["test", "test/models/post_test.rb:4:8"]);
     }
 
     #[test]

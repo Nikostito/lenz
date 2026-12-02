@@ -937,6 +937,8 @@ pub enum CommandId {
     CreateTest,
     RunTestAtCaret,
     RunTestsInFile,
+    /// The explorer's highlighted Ruby file: a test file whole, or a source file's test.
+    RunExplorerTests,
     RerunTests,
     RerunFailedTests,
     StopTestRun,
@@ -1094,7 +1096,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 289] = [
+    pub const ALL: [CommandId; 290] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1197,6 +1199,7 @@ impl CommandId {
         Self::CreateTest,
         Self::RunTestAtCaret,
         Self::RunTestsInFile,
+        Self::RunExplorerTests,
         Self::RerunTests,
         Self::RerunFailedTests,
         Self::StopTestRun,
@@ -1586,6 +1589,7 @@ impl CommandId {
             Self::CreateTest => "Create Test",
             Self::RunTestAtCaret => "Run Test at Caret",
             Self::RunTestsInFile => "Run Tests in File",
+            Self::RunExplorerTests => "Run Tests",
             Self::RerunTests => "Rerun Last Test Run",
             Self::RerunFailedTests => "Rerun Failed Tests",
             Self::StopTestRun => "Stop Test Run…",
@@ -4034,7 +4038,7 @@ impl Session {
                 Some(t) if self.state.project.as_ref().and_then(|p| p.relative(&t.source)).is_none() => Some("Open the file's project folder first"),
                 Some(_) => None,
             },
-            CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
+            CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
@@ -4626,6 +4630,13 @@ impl Session {
             }
         }
         entries.push(C(CommandId::LocateFile));
+        // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
+        if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
+            let mut run = Vec::new();
+            if tab.and_then(|t| self.tests_of(t)).is_some_and(|t| !t.is_empty()) { run.push(C(CommandId::RunTestAtCaret)); }
+            run.extend([C(CommandId::RunTestsInFile), Separator]);
+            entries.splice(0..0, run);
+        }
         if text {
             match tab.is_some_and(|t| t.annotating()) {
                 true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations)]),
@@ -4650,6 +4661,7 @@ impl Session {
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
             C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
             C(CommandId::CopyExplorerEntry), C(CommandId::PasteExplorerEntry), C(CommandId::CancelExplorerCopy), Separator,
+            C(CommandId::RunExplorerTests), Separator,
             C(CommandId::RenameExplorerEntry), C(CommandId::MoveExplorerEntry), Separator,
             C(CommandId::DeleteExplorerEntry), C(CommandId::DeleteExplorerPermanently), C(CommandId::RestoreDeleted), Separator,
             C(CommandId::ExplorerHistory)]

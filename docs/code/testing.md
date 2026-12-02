@@ -11,14 +11,21 @@ control on the first line of each test it finds in its syntax tree:
 
 | Mark | Meaning |
 | --- | --- |
-| ▶ | Not run since Lenz started |
+| ▶ (green) | Not run since Lenz started |
 | ● | Running |
 | ✓ | Passed |
 | ✗ | Failed or raised |
 | ○ | Pending or skipped |
 
-A dimmed mark is **stale**: the file changed on disk after that result. A group (`describe`, `context`, a test
-class) shows what its tests add up to. Clicking a control runs that test, or every test of that group.
+The marks are drawn larger than the text and in colour: green to run or passed, orange while running, red on
+failure. A dimmed mark is **stale**: the file changed on disk after that result. A group (`describe`, `context`, a
+test class) shows what its tests add up to. Clicking a control runs that test, or every test of that group: a group
+holding every test of the file runs the whole file, and Rails runs the lines of the group's tests
+(`bin/rails test path:4:8`), because Rails selects a test only by a line inside its own method.
+
+Right-clicking inside a test offers **Run Test at Caret** and **Run Tests in File** at the top of the text menu (the
+tab menu offers Run Tests in File for a Ruby file). The explorer's row menu has **Run Tests**: a test file runs whole,
+and a Ruby source file runs its test, as Go to Test finds it.
 
 Lenz recognises:
 
@@ -39,6 +46,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | --- | --- | --- |
 | Run Test at Caret | Ctrl+Shift+F10 | Runs the innermost test around the caret |
 | Run Tests in File | | Runs the whole file; in a Ruby source file, its test (as Go to Test finds it) |
+| Run Tests (explorer) | | The same for the file highlighted in the explorer |
 | Rerun Last Test Run | Shift+F10 | Runs the same targets again |
 | Rerun Failed Tests | | Runs exactly the tests that failed in the last run |
 | Stop Test Run… | Ctrl+F2 | Stops the run, with the terminal's usual confirmation |
@@ -63,7 +71,7 @@ shell, so nothing is quoted or expanded), and the keyboard stays in the editor:
 | RSpec with an executable `bin/rspec` | `bin/rspec path:line` |
 | RSpec with a Gemfile | `bundle exec rspec path:line` |
 | RSpec otherwise | `rspec path:line` |
-| Rails (executable `bin/rails`) | `bin/rails test path:line`, with `DISABLE_SPRING=1` |
+| Rails (executable `bin/rails`) | `bin/rails test path:line` (a group: `path:line:line…`), with `DISABLE_SPRING=1` |
 | Plain Minitest | `[bundle exec] ruby -Itest -Ilib -e <loader> path -- --name /^(?:test_name)$/` |
 
 Running several files (Rerun Failed, changed tests) passes them all to one command; RSpec and Minitest tests run

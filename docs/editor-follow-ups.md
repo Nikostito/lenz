@@ -1542,5 +1542,10 @@ to line bounds in both adapters; document bounds and Shift selection share core 
 - **Design:** behaviour, availability, result marks and the Lenz Diff handoff are in the core
   (`session/test_runs.rs`, `test_results.rs`, `test_run.rs`, `test_report.rs`); the adapters draw the gutter marks and
   map clicks to `RunTests(Line)`. Test detection runs in the background parse only for Ruby files on test paths.
+- **Fixed (2026-12-02):** a Rails test class's control ran no test (`path:LINE` on the class line matches no method);
+  a group now runs the whole file when it holds every test, else Rails gets its tests' lines (`path:4:8`), verified
+  against a real Rails 8.1 app. Marks are larger and green / orange / red. Right-click Run entries in the text, tab
+  and explorer menus (`RunExplorerTests`). Terminal double / triple click selects a word / line, and Command+C copies
+  a terminal selection in the desktop.
 - **Not yet:** seed-aware rerun, coverage, run on save, debugging.
 - **Unverified:** Ruby other than 3.3, Minitest 6, native macOS, Spring, `parallel_tests`.

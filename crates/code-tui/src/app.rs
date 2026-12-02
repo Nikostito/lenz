@@ -225,6 +225,8 @@ pub(crate) struct App {
     /// Capture the clicked path before background work can switch the active document.
     terminal_path_target: Option<Result<Command, String>>,
     pub(crate) terminal_drag: Option<code_core::terminal::Id>,
+    /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
+    pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
@@ -303,6 +305,7 @@ impl App {
             log_focus: false,
             terminal_path_target: None,
             terminal_drag: None,
+            terminal_clicks: None,
             log_scroll: 0,
             independent_view: None,
             quit: false, quit_all: false,

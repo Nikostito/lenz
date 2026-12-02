@@ -89,6 +89,8 @@ pub enum Command {
         ctrl: bool,
         alt: bool,
         shift: bool,
+        /// For a press: 2 selects the word under it and 3 its line, when the program does not take the mouse.
+        clicks: u8,
     },
 }
 

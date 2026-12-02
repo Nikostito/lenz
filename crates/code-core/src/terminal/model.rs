@@ -174,6 +174,14 @@ impl Controls {
     }
 }
 
+/// The modifier keys held during a mouse event.
+#[derive(Clone, Copy)]
+pub(super) struct Mods {
+    pub(super) ctrl: bool,
+    pub(super) alt: bool,
+    pub(super) shift: bool,
+}
+
 pub(super) struct Model {
     term: Term<Listener>,
     parser: Processor,
@@ -405,6 +413,17 @@ impl Model {
             self.term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
         }
     }
+    /// The word (or with `line`, the whole line, wrapped rows included) under a cell, as a double (triple) click
+    /// selects it; a drag that follows extends it by words (lines).
+    fn select_unit(&mut self, row: usize, column: usize, line: bool) {
+        let grid = self.term.grid();
+        let point = Point::new(
+            Line(row.min(grid.screen_lines() - 1) as i32 - grid.display_offset() as i32),
+            Column(column.min(grid.columns() - 1)),
+        );
+        let kind = if line { SelectionType::Lines } else { SelectionType::Semantic };
+        self.term.selection = Some(Selection::new(kind, point, Side::Left));
+    }
     pub(super) fn copy(&self) -> Option<String> {
         self.term.selection_to_string()
     }
@@ -422,9 +441,8 @@ impl Model {
         row: usize,
         column: usize,
         kind: MouseKind,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
+        Mods { ctrl, alt, shift }: Mods,
+        clicks: u8,
     ) -> Vec<u8> {
         let valid = match kind {
             MouseKind::Press(button) => matches!(button, 0..=2 | 64 | 65),
@@ -460,6 +478,7 @@ impl Model {
             match kind {
                 MouseKind::Press(64) => self.scroll(3),
                 MouseKind::Press(65) => self.scroll(-3),
+                MouseKind::Press(0) if clicks >= 2 => self.select_unit(row, column, clicks >= 3),
                 MouseKind::Press(0) => self.select(row, column, false),
                 MouseKind::Move(0) | MouseKind::Release(0) => self.select(row, column, true),
                 _ => {}
@@ -843,6 +862,26 @@ mod tests {
         );
     }
 
+    /// Without mouse reporting, a double click selects the word under it and a triple click its line; a single
+    /// click and drag still selects cells, and a program that takes the mouse gets the press instead.
+    #[test]
+    fn terminal_double_and_triple_clicks_select_a_word_and_a_line() {
+        let mut model = Model::new((0xffffff, 0));
+        model.resize(40, 4);
+        model.advance(b"expected: {\"id\" => 1}\r\nnext line");
+        assert!(model.mouse(0, 2, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 2).is_empty());
+        model.mouse(0, 2, MouseKind::Release(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        assert_eq!(model.copy().as_deref(), Some("expected"));
+        model.mouse(0, 2, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 3);
+        model.mouse(0, 2, MouseKind::Release(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        assert_eq!(model.copy().as_deref(), Some("expected: {\"id\" => 1}\n"));
+        model.mouse(1, 0, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        model.mouse(1, 3, MouseKind::Move(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        assert_eq!(model.copy().as_deref(), Some("next"));
+        model.advance(b"\x1b[?1000h\x1b[?1006h");
+        assert_eq!(model.mouse(1, 0, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 2), b"\x1b[<0;1;2M");
+    }
+
     #[test]
     fn terminal_model_dynamic_colors_mouse_and_tiny_resize() {
         let mut model = Model::new((0x123456, 0x654321));
@@ -856,25 +895,25 @@ mod tests {
         assert_eq!(model.frame().cells[0].fg, Some(0x112233));
         model.advance(b"\x1b[?1002h\x1b[?1006h");
         assert_eq!(
-            model.mouse(2, 3, MouseKind::Press(0), true, false, false),
+            model.mouse(2, 3, MouseKind::Press(0), Mods { ctrl: true, alt: false, shift: false }, 1),
             b"\x1b[<16;4;3M"
         );
         assert_eq!(
-            model.mouse(2, 3, MouseKind::Release(0), false, false, false),
+            model.mouse(2, 3, MouseKind::Release(0), Mods { ctrl: false, alt: false, shift: false }, 1),
             b"\x1b[<0;4;3m"
         );
         assert_eq!(
-            model.mouse(2, 3, MouseKind::Press(64), false, false, false),
+            model.mouse(2, 3, MouseKind::Press(64), Mods { ctrl: false, alt: false, shift: false }, 1),
             b"\x1b[<64;4;3M"
         );
         assert!(
             model
-                .mouse(2, 3, MouseKind::Move(3), false, false, false)
+                .mouse(2, 3, MouseKind::Move(3), Mods { ctrl: false, alt: false, shift: false }, 1)
                 .is_empty()
         );
         assert!(
             model
-                .mouse(2, 3, MouseKind::Press(255), true, true, true)
+                .mouse(2, 3, MouseKind::Press(255), Mods { ctrl: true, alt: true, shift: true }, 1)
                 .is_empty()
         );
         assert_eq!(model.resize(0, 0), (2, 1));
@@ -907,12 +946,12 @@ mod tests {
         assert_eq!((frame.columns, frame.rows), (512, 256));
         model.advance(b"\x1b[?1049h\x1b[?1007h\x1b[?1h");
         assert_eq!(
-            model.mouse(0, 0, MouseKind::Press(64), false, false, false),
+            model.mouse(0, 0, MouseKind::Press(64), Mods { ctrl: false, alt: false, shift: false }, 1),
             b"\x1bOA"
         );
         assert!(
             model
-                .mouse(0, 0, MouseKind::Press(64), false, false, true)
+                .mouse(0, 0, MouseKind::Press(64), Mods { ctrl: false, alt: false, shift: true }, 1)
                 .is_empty()
         );
         model.advance(b"\x1b[?1049l");

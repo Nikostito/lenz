@@ -846,7 +846,7 @@ fn context_menu_follows_the_clicked_split_and_preview_and_scrolls_in_tiny_frames
     assert!(a.choices().iter().all(|c| matches!(c.target, ChoiceTarget::Action(CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
         | CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath | CommandId::CopyExplorerEntry
         | CommandId::PasteExplorerEntry | CommandId::CancelExplorerCopy | CommandId::ExplorerHistory | CommandId::PasteTerminalPath
-        | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently | CommandId::RestoreDeleted))));
+        | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently | CommandId::RestoreDeleted | CommandId::RunExplorerTests))));
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert!(a.modal.is_none());
     assert_eq!(std::fs::read_to_string(text).unwrap(), "α界 name\n");

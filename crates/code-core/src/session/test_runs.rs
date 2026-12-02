@@ -74,6 +74,8 @@ pub enum RunScope {
     Line(usize),
     /// The whole active file (or, for a Ruby source file, its test).
     File,
+    /// The explorer's highlighted Ruby file, as [`RunScope::File`] would run it.
+    Explorer,
 }
 
 impl State {
@@ -107,7 +109,7 @@ impl State {
 }
 
 impl Session {
-    fn tests_of<'a>(&self, tab: &'a Tab) -> Option<&'a TabTests> {
+    pub(super) fn tests_of<'a>(&self, tab: &'a Tab) -> Option<&'a TabTests> {
         tab.tests.as_ref()
     }
 
@@ -128,6 +130,13 @@ impl Session {
         None
     }
 
+    /// Whether a tab's menus offer running tests: a Ruby file with tests, or one in the open project (a source file
+    /// runs its test). A scratch file outside the project gets none.
+    pub(super) fn offers_test_runs(&self, tab: &Tab) -> bool {
+        tab.source.extension().is_some_and(|e| e == "rb")
+            && (self.tests_of(tab).is_some_and(|t| !t.is_empty()) || self.state.project.as_ref().is_some_and(|p| p.relative(&tab.source).is_some_and(|rel| p.has_file(&rel))))
+    }
+
     pub(super) fn test_disabled(&self, id: CommandId) -> Option<&'static str> {
         let has_tests = || self.state.active().and_then(|t| self.tests_of(t)).is_some_and(|t| !t.is_empty());
         match id {
@@ -145,6 +154,15 @@ impl Session {
                 let Some(rel) = self.state.project.as_ref().and_then(|p| p.relative(&tab.source)) else { return Some("Open the file's project folder first") };
                 crate::test_scaffold::is_test_path(&rel).then_some("No tests in this file")
             }),
+            CommandId::RunExplorerTests => {
+                let path = self.explorer_path();
+                let Some(path) = path.filter(|p| p.is_file()) else { return Some("Highlight a Ruby file in the explorer") };
+                if path.extension().is_none_or(|e| e != "rb") { return Some("Not a Ruby file"); }
+                if self.state.tabs.iter().any(|t| t.source == path && self.state.view(t.id).is_some_and(|v| v.dirty())) { return Some("Save the file first"); }
+                if self.state.test_results.running() { return Some("A test run is in progress"); }
+                if !cfg!(unix) { return Some("Integrated terminals are currently supported on Linux and macOS"); }
+                None
+            }
             CommandId::RerunTests => if self.test_runs.last.is_none() { Some("No test run yet") }
                 else if self.state.test_results.running() { Some("A test run is in progress") } else { None },
             CommandId::RerunFailedTests => if self.state.test_results.running() { Some("A test run is in progress") }
@@ -164,24 +182,42 @@ impl Session {
     }
 
     pub(super) fn run_tests(&mut self, scope: RunScope) -> Effect {
-        let id = match scope { RunScope::Caret | RunScope::Line(_) => CommandId::RunTestAtCaret, RunScope::File => CommandId::RunTestsInFile };
+        let id = match scope { RunScope::Caret | RunScope::Line(_) => CommandId::RunTestAtCaret, RunScope::File => CommandId::RunTestsInFile, RunScope::Explorer => CommandId::RunExplorerTests };
         let refusal = match scope {
             RunScope::Line(_) => self.test_file_disabled(),
             _ => self.disabled(id),
         };
         if let Some(why) = refusal { return self.command(Command::Notice(format!("Run Tests: {why}"))); }
+        if scope == RunScope::Explorer {
+            let Some(file) = self.explorer_path() else { return Effect::default() };
+            let rel = self.state.project.as_ref().and_then(|p| p.relative(&file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string());
+            // An open test file's parse names its runner; otherwise its place does.
+            let open = self.state.tabs.iter().find(|t| t.source == file).and_then(|t| self.tests_of(t)).filter(|t| !t.is_empty());
+            let target = if let Some(tests) = open {
+                Ok(Target { file, line: None, framework: framework_of(tests, &rel), selector: None, lines: Vec::new() })
+            } else if crate::test_scaffold::is_test_path(&rel) {
+                Ok(Target { file, line: None, framework: Framework::of(lenz_content::highlight::TestStyle::Spec, &rel), selector: None, lines: Vec::new() })
+            } else {
+                self.subject_test(&rel)
+            };
+            return match target {
+                Ok(target) => self.start_tests(vec![target], None),
+                Err(why) => self.command(Command::Notice(format!("Run Tests: {why}"))),
+            };
+        }
         let Some(tab) = self.state.active() else { return Effect::default() };
         let file = tab.source.clone();
         let rel: String = self.state.project.as_ref().and_then(|p| p.relative(&file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string());
         let tests = self.tests_of(tab).filter(|t| !t.is_empty()).cloned();
         let target = match (scope, &tests) {
-            (RunScope::File, Some(tests)) => Ok(Target { file, line: None, framework: framework_of(tests, &rel), selector: None }),
+            (RunScope::File, Some(tests)) => Ok(Target { file, line: None, framework: framework_of(tests, &rel), selector: None, lines: Vec::new() }),
             (RunScope::File, None) => self.subject_test(&rel),
             (RunScope::Caret, Some(tests)) => {
                 let line = self.caret_line(tab).unwrap_or(0);
                 tests.at(line).map(|t| target_of(&file, &rel, tests, &t)).ok_or_else(|| "No test at the caret".to_owned())
             }
             (RunScope::Line(line), Some(tests)) => tests.starting(line).map(|t| target_of(&file, &rel, tests, &t)).ok_or_else(|| "No test on that line".to_owned()),
+            (RunScope::Explorer, _) => return Effect::default(),
             (_, None) => Err("Not a Ruby test file".to_owned()),
         };
         match target {
@@ -197,7 +233,7 @@ impl Session {
         let found = crate::relevant::counterparts(rel, paths.iter().map(|p| &**p))?;
         let test = found.candidates.first().ok_or("No test found")?;
         let framework = if test.ends_with("_spec.rb") { Framework::RSpec } else { Framework::Minitest };
-        Ok(Target { file: project.root().join(test), line: None, framework, selector: None })
+        Ok(Target { file: project.root().join(test), line: None, framework, selector: None, lines: Vec::new() })
     }
 
     /// Starts `targets` (one framework) in the Tests terminal tab. `names` are the tests' names for their marks
@@ -286,7 +322,7 @@ impl Session {
                 _ => self.state.tabs.iter().find(|t| t.source == file).and_then(|t| t.tests.as_ref())
                     .and_then(|tests| tests.iter().find(|t| t.item.name == entry.name).map(|t| selector_of(tests, &t))).flatten(),
             };
-            targets.push(Target { file, line: Some(entry.line), framework, selector });
+            targets.push(Target { file, line: Some(entry.line), framework, selector, lines: Vec::new() });
             names.push(Some(entry.name));
         }
         self.start_tests(targets, Some(names))
@@ -570,7 +606,7 @@ impl Session {
         // One framework per run: the more common one; the others are named.
         let (spec, unit): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| f.ends_with("_spec.rb"));
         let (chosen, framework, left) = if spec.len() >= unit.len() { (spec, Framework::RSpec, unit) } else { (unit, Framework::Minitest, spec) };
-        let targets = chosen.iter().map(|rel| Target { file: root.join(rel), line: None, framework, selector: None }).collect();
+        let targets = chosen.iter().map(|rel| Target { file: root.join(rel), line: None, framework, selector: None, lines: Vec::new() }).collect();
         let effect = self.start_tests(targets, None);
         if !left.is_empty() { self.state.messages.push(format!("{} not run with them ({}); run them separately", left.len(), if framework == Framework::RSpec { "Minitest" } else { "RSpec" })); }
         effect
@@ -621,8 +657,18 @@ fn framework_of(tests: &TabTests, rel: &str) -> Framework {
 
 fn target_of(file: &Path, rel: &str, tests: &TabTests, test: &Test<'_>) -> Target {
     let framework = Framework::of(test.item.style, rel);
+    let mut lines = Vec::new();
+    if test.is_group() {
+        // The tests it holds; a group holding every test in the file runs the file itself.
+        let leaves: Vec<Test<'_>> = tests.iter().filter(|t| !t.is_group()).collect();
+        let held: Vec<u32> = leaves.iter().filter(|t| tests.holds(test.index, t)).map(|t| t.first_line as u32 + 1).collect();
+        if !held.is_empty() && held.len() == leaves.len() && !tests.limited() {
+            return Target { file: file.to_path_buf(), line: None, framework, selector: None, lines: Vec::new() };
+        }
+        lines = held;
+    }
     let selector = (framework == Framework::Minitest).then(|| selector_of(tests, test)).flatten();
-    Target { file: file.to_path_buf(), line: Some(test.first_line as u32 + 1), framework, selector }
+    Target { file: file.to_path_buf(), line: Some(test.first_line as u32 + 1), framework, selector, lines }
 }
 
 /// What plain Minitest filters `test` by.

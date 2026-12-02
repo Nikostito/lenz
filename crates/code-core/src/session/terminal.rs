@@ -954,7 +954,7 @@ mod tests {
         s.dispatch(Command::Terminal(T::Paste("injected\u{1b}[201~".into())));
         let refusal = s.state.terminal.active().unwrap().error.clone();
         assert!(refusal.is_some());
-        let mouse = T::Mouse { row: 0, column: 0, kind: terminal::MouseKind::Move(3), ctrl: false, alt: false, shift: false };
+        let mouse = T::Mouse { row: 0, column: 0, kind: terminal::MouseKind::Move(3), ctrl: false, alt: false, shift: false, clicks: 0 };
         assert!(!s.terminal_command(mouse).repaint);
         assert!(!s.terminal_command(T::Scroll { lines: 1, local: true }).repaint);
         assert_eq!(s.state.terminal.active().unwrap().error, refusal);

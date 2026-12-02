@@ -92,7 +92,8 @@ fn gui_run_controls_mark_test_lines_and_a_click_runs_that_test(cx: &mut TestAppC
     let accent = f.view.read_with(&v, |r, _| r.session().state().palette().accent);
     assert!(f.view.read_with(&v, |r, _| r.run_controls().iter().all(|c| c.3 == accent)));
     settle(cx, &f, |r| !running(r));
-    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:3\n");
+    // The group holds every test in the file, so the file runs.
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
     draw(&mut v);
     assert_eq!(glyphs(&mut v, &f), [(0, 2, '✗'), (0, 3, '✗'), (0, 7, '✓')]);
     let colors = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_controls().iter().map(|c| c.3).collect::<Vec<_>>());
@@ -297,4 +298,46 @@ fn gui_create_test_dialog_proposes_an_editable_path(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(root.join("spec/models/widget_spec.rb")).unwrap(), text);
     assert!(!root.join(&proposed).exists());
     settle(cx, &f, active_is("spec/models/widget_spec.rb"));
+}
+
+/// Right-clicking inside a test offers Run Test at Caret first (the click moved the caret into it), and the
+/// explorer's row menu runs a highlighted file's tests: both through real clicks and keys.
+#[gpui::test]
+fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    let right = |v: &mut VisualTestContext, p| {
+        v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Right, position: p, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+        v.simulate_event(gpui::MouseUpEvent { button: MouseButton::Right, position: p, modifiers: Modifiers::default(), click_count: 1 });
+    };
+    let g = f.view.read_with(&v, |r, _| r.panes[0]);
+    // Line 5 (0-based 4) is inside "matches", whose control is on line 4.
+    right(&mut v, point(g.text.origin.x + px(num_w() + 40.0), g.text.origin.y + px(line_h() * 4.5)));
+    let rows = f.view.read_with(&v, |r, _| r.modal_rows());
+    assert_eq!(rows.iter().take(2).map(|r| r.0.as_str()).collect::<Vec<_>>(), ["Run Test at Caret", "Run Tests in File"]);
+    v.simulate_keystrokes("enter");
+    drop(v);
+    settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n')));
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:4\n");
+
+    // The explorer: with lib expanded, right-click api.rb, choose Run Tests: its spec runs whole.
+    let mut v = visual(cx, &f);
+    let row = |v: &VisualTestContext, name: &str| f.view.read_with(v, |r, _| {
+        let i = r.session().state().tree_rows().position(|row| &*row.path == name).unwrap() - r.tree_scroll;
+        point(px(20.0), px(toolbar_h() + line_h() * (i as f32 + 1.5)))
+    });
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::ToggleDir("lib".into()), cx));
+    draw(&mut v);
+    let api = row(&v, "lib/api.rb");
+    right(&mut v, api);
+    let rows = f.view.read_with(&v, |r, _| r.modal_rows());
+    let index = rows.iter().position(|r| r.0 == "Run Tests").expect("the explorer menu runs tests");
+    assert_eq!(rows[index].1, None, "enabled for a Ruby file");
+    for _ in 0..index - rows[..index].iter().filter(|r| r.0 == "—").count() { v.simulate_keystrokes("down"); }
+    v.simulate_keystrokes("enter");
+    drop(v);
+    settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).unwrap().lines().count() == 2);
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
 }

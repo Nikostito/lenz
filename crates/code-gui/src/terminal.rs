@@ -149,7 +149,9 @@ impl ReaderView {
             cx.stop_propagation(); return true;
         }
         let finding = self.session.state().terminal().find().is_some();
-        if !finding && command && k.modifiers.shift && !k.modifiers.alt && matches!(k.key.as_str(), "c" | "C") {
+        // Ctrl+Shift+C everywhere; Cmd+C (Super+C on Linux) too, as in macOS terminals. Plain Ctrl+C stays the program's.
+        let copy = (command && k.modifiers.shift) || (k.modifiers.platform && !ctrl);
+        if !finding && copy && !k.modifiers.alt && matches!(k.key.as_str(), "c" | "C") {
             self.dispatch(Command::Terminal(TerminalCommand::Copy), cx);
             cx.stop_propagation(); return true;
         }
@@ -216,9 +218,13 @@ impl ReaderView {
     }
 
     fn terminal_mouse(&mut self, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, cx: &mut Context<Self>) {
+        self.terminal_mouse_clicks(at, kind, modifiers, captured, 1, cx);
+    }
+
+    fn terminal_mouse_clicks(&mut self, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, clicks: usize, cx: &mut Context<Self>) {
         if self.session.state().terminal().find().is_some() { return; }
         if let Some((row,column)) = self.terminal_cell(at,captured) {
-            self.dispatch(Command::Terminal(TerminalCommand::Mouse { row,column,kind,ctrl:modifiers.control,alt:modifiers.alt,shift:modifiers.shift }),cx);
+            self.dispatch(Command::Terminal(TerminalCommand::Mouse { row,column,kind,ctrl:modifiers.control,alt:modifiers.alt,shift:modifiers.shift,clicks:clicks.min(3) as u8 }),cx);
         }
     }
 
@@ -236,7 +242,7 @@ impl ReaderView {
             && self.terminal_cell(ev.position,false).is_some()
         {
             self.terminal_ui.mouse_capture = self.session.state().terminal().active().map(|tab| (tab.id(),button));
-            self.terminal_mouse(ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,cx);
+            self.terminal_mouse_clicks(ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,ev.click_count,cx);
         }
         cx.stop_propagation(); true
     }

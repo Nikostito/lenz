@@ -25,13 +25,15 @@ its *initial* directory. The shell comes from `SHELL`, with `/bin/sh` as the fal
 | Focus editor | Ctrl+Alt+0 |
 | Paste selected source into the active terminal | Ctrl+Alt+Enter |
 | Previous / next terminal tab | Ctrl+Alt+PageUp / PageDown |
-| Copy terminal selection | Ctrl+Shift+C |
+| Copy terminal selection | Ctrl+Shift+C (desktop on macOS: also Command+C) |
 | Paste clipboard into the terminal | Ctrl+Shift+V (terminal editor: the host emulator's paste) |
 | Find terminal output | Ctrl+F (GUI also Command+F) |
 | Scroll terminal history | Shift+PageUp / PageDown, Shift+Home / End, mouse wheel |
 | Open Lenz commands while terminal has focus | F10 |
 
 The commands remain in the menus if the host terminal cannot deliver a shortcut.
+Dragging selects text; a double click selects a word and a triple click its line, unless the program in the
+tab takes the mouse (then Shift with the click selects instead).
 While the panel has focus, Enter, Tab, Escape, Ctrl+C, Ctrl+D, Ctrl+S, Ctrl+Q,
 Ctrl+V and Ctrl+Z go to the terminal program. **Ctrl+Alt+0** returns the keyboard to the editor.
 Lenz dialogs take input before the terminal and the documents beneath them.

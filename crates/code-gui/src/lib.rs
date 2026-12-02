@@ -60,7 +60,9 @@ fn line_h() -> f32 { 20.0 * font_size() / 13.0 }
 fn fold_w() -> f32 { 12.0 * font_size() / 13.0 }
 fn num_w() -> f32 { 56.0 * font_size() / 13.0 + fold_w() }
 /// The Ruby test run controls' column, left of the gutter, in a pane whose tab has tests ([`PaneGeom::run`]).
-fn run_w() -> f32 { 14.0 * font_size() / 13.0 }
+fn run_w() -> f32 { 18.0 * font_size() / 13.0 }
+/// Run marks draw this much larger than the text, centred in their row: they are click targets, not text.
+const RUN_MARK_SCALE: f32 = 1.3;
 /// A scrollbar's shortest thumb, and its track's mark cells: one per 3 px.
 const THUMB_MIN: f32 = 16.0;
 fn track_cells(len: f32) -> usize { (len / 3.0).floor().max(0.0) as usize }
@@ -7212,11 +7214,12 @@ impl Render for ReaderView {
                                 // The test run controls' column, left of the blame column (when shown) and the gutter.
                                 let rx = tx - g.ann - g.run;
                                 let column = Bounds { origin: gpui::point(px(rx), px(ty)), size: gpui::size(px(g.run), text.size.height) };
-                                let gx = rx + ((g.run - lenz_gpui::cell_w(m.font_size)) / 2.0).max(0.0);
+                                let big = lenz_gpui::Metrics { font_size: m.font_size * RUN_MARK_SCALE, ..m };
+                                let gx = rx + ((g.run - lenz_gpui::cell_w(big.font_size)) / 2.0).max(0.0);
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
                                     for &(row, _, glyph, color) in &f.runs {
                                         let mut buf = [0u8; 4];
-                                        lenz_gpui::text(window, cx, m, gx, ty + row * m.line_h, glyph.encode_utf8(&mut buf), color);
+                                        lenz_gpui::text(window, cx, big, gx, ty + row * m.line_h, glyph.encode_utf8(&mut buf), color);
                                     }
                                 });
                             }

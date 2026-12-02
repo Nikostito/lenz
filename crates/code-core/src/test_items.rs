@@ -108,6 +108,20 @@ impl TabTests {
         (from..self.len()).map_while(move |i| self.get(i).filter(|t| t.first_line < rows.end))
     }
 
+    /// Whether `test` is inside the group at `group` (at any depth).
+    pub fn holds(&self, group: usize, test: &Test<'_>) -> bool {
+        let mut parent = test.item.parent;
+        // Parents come before their children, so the walk ends; the bound guards a malformed list.
+        for _ in 0..self.len() {
+            match parent {
+                Some(p) if p as usize == group => return true,
+                Some(p) => parent = self.items.items.get(p as usize).and_then(|t| t.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// The outermost test whose run control is on `line`.
     pub fn starting(&self, line: usize) -> Option<Test<'_>> {
         self.starting_in(line..line + 1).next()

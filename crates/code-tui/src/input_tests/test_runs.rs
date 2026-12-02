@@ -112,7 +112,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert!(a.modal.is_none());
 
-    // A click on the group's control runs it by its line, and the marks follow the run.
+    // A click on the control of the group holding every test runs the file, and the marks follow the run.
     buffer(&mut a, 100, 30);
     click_line(&mut a, 2);
     assert!(a.session.state().test_results().running());
@@ -121,7 +121,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     // A second click while it runs is refused by the core, not queued.
     click_line(&mut a, 7);
     settle(&mut a, |a| !a.session.state().test_results().running());
-    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:3\n");
+    assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb\n");
     let buf = buffer(&mut a, 100, 30);
     assert_eq!(drawn(&a, &buf, 0), [(2, "✗".into()), (3, "✗".into()), (7, "✓".into())]);
     let tab = a.session.state().active().unwrap().id();
@@ -323,4 +323,40 @@ fn create_test_prompt_proposes_an_editable_path() {
     assert!(!dir.path().join(&proposed).exists());
     settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.title() == "widget_spec.rb"));
     assert_eq!(a.focus, Focus::Text, "the keys go to the new test");
+}
+
+/// Right-clicking inside a test offers Run Test at Caret first (the click moved the caret into it), and the
+/// explorer's row menu runs a highlighted file's tests: both through real mouse and keys.
+#[test]
+fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = spec_project(dir.path(), SPEC);
+    std::fs::create_dir_all(dir.path().join("lib")).unwrap();
+    std::fs::write(dir.path().join("lib/api.rb"), "class Api\nend\n").unwrap();
+    draw(&mut a, 100, 30);
+    let text = a.layout.panes[0].text;
+    // Line 5 (0-based 4) is inside "matches", whose control is on line 4.
+    mouse(&mut a, MouseButton::Right, text.x + 6, text.y + 4);
+    let labels: Vec<String> = a.choices().into_iter().map(|c| c.label).collect();
+    assert_eq!(labels[..2], ["Run Test at Caret".to_string(), "Run Tests in File".to_string()]);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n')));
+    assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\n");
+
+    // The explorer: with lib expanded, right-click api.rb and choose Run Tests: its spec runs whole.
+    if a.layout.tree.width == 0 { a.run(CommandId::ToggleExplorer); }
+    settle(&mut a, |a| a.session.state().project().is_some_and(|p| !p.refreshing() && p.rows().iter().any(|r| &*r.name == "lib")));
+    a.dispatch(Command::ToggleDir("lib".into()));
+    settle(&mut a, |a| a.session.state().tree_rows().any(|r| &*r.path == "lib/api.rb"));
+    draw(&mut a, 100, 30);
+    let at = a.session.state().tree_rows().position(|r| &*r.path == "lib/api.rb").unwrap() - a.tree_top;
+    let area = a.layout.tree;
+    mouse(&mut a, MouseButton::Right, area.x + 1, area.y + at as u16);
+    let choices = a.choices();
+    let index = choices.iter().position(|c| c.label == "Run Tests").expect("the explorer menu runs tests");
+    assert_eq!(choices[index].disabled, None);
+    for _ in 0..index { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).unwrap().lines().count() == 2);
+    assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
 }

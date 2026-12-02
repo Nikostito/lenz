@@ -307,6 +307,32 @@ fn gui_terminal_cell_selection_copy_and_rejection_are_visible(cx: &mut TestAppCo
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(),Some("SELECT_ME"));
+    // A double click selects the word, as in other terminals; Cmd+C (Super+C here) copies it.
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("before".into())));
+    let mut v = visual(cx,&f); draw(&mut v);
+    let word = f.view.read_with(&v,|r,_| {
+        let grid = r.terminal_layout().unwrap().grid;
+        point(grid.left()+px(r.char_w*4.5),grid.top()+px((row(r).unwrap() as f32+0.5)*line_h()))
+    });
+    let selected = |r: &ReaderView| r.session.state().terminal().active().and_then(|t| t.frame()).map_or(0, |f| f.cells.iter().filter(|c| c.selected).count());
+    for clicks in 1..=2 {
+        v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: word, modifiers: Modifiers::default(), click_count: clicks, first_mouse: false });
+        v.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: word, modifiers: Modifiers::default(), click_count: clicks });
+        drop(v);
+        // The first click replaces the dragged selection with its one cell; the second takes the word.
+        settle(cx,&f,move |r| selected(r) == if clicks == 1 { 1 } else { 9 });
+        v = visual(cx,&f); draw(&mut v);
+    }
+    drop(v);
+    let mut v = visual(cx,&f); draw(&mut v);
+    v.simulate_keystrokes("cmd-c");
+    drop(v);
+    for _ in 0..100 {
+        cx.run_until_parked(); f.view.update(cx,|r,cx| r.poll(cx));
+        if cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref() == Some("SELECT_ME") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(),Some("SELECT_ME"), "Cmd+C copies the double-clicked word");
     f.view.update(cx,|r,cx| r.dispatch(Command::Terminal(code_core::terminal::Command::Paste("invalid\u{1b}paste".into())),cx));
     let mut v = visual(cx,&f); draw(&mut v);
     f.view.read_with(&v,|r,_| {

@@ -67,8 +67,8 @@ impl Mark {
     /// the added-file green for passed, the error colour for failed and dim for skipped (the glyph says it too).
     pub fn color(self, p: &lenz_content::theme::Palette) -> u32 {
         match self {
-            // Quiet until run: one beside every test would otherwise shout down the text.
-            Mark::NotRun => lenz_content::theme::mix(p.num_fg, p.fg, 0.35),
+            // Green, as other editors' run buttons: the glyph, not the colour, tells it from a pass.
+            Mark::NotRun => lenz_content::branches::FileStatus::Added.color(p),
             Mark::Running => p.accent,
             Mark::Ended(Outcome::Passed) => lenz_content::branches::FileStatus::Added.color(p),
             Mark::Ended(Outcome::Failed | Outcome::Error) => p.error,
@@ -346,7 +346,10 @@ mod tests {
     fn marks_have_their_own_colours_and_stale_results_fade() {
         use lenz_content::theme::{mix, DARCULA, LIGHT};
         for p in [DARCULA, LIGHT] {
-            let marks = [Mark::NotRun, Mark::Running, Mark::Ended(Outcome::Passed), Mark::Ended(Outcome::Failed), Mark::Ended(Outcome::Skipped)];
+            // The run button is green like a pass (▶ and ✓ tell them apart); the others have their own colours.
+            let green = lenz_content::branches::FileStatus::Added.color(&p);
+            assert_eq!((Mark::NotRun.color(&p), Mark::Ended(Outcome::Passed).color(&p)), (green, green));
+            let marks = [Mark::NotRun, Mark::Running, Mark::Ended(Outcome::Failed), Mark::Ended(Outcome::Skipped)];
             let colours: std::collections::HashSet<u32> = marks.iter().map(|m| m.color(&p)).collect();
             assert_eq!(colours.len(), marks.len());
             assert_eq!(Mark::Ended(Outcome::Error).color(&p), p.error);

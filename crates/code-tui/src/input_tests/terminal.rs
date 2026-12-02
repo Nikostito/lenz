@@ -354,3 +354,33 @@ fn terminal_keeps_find_action_and_its_wheel_scrolls_history_during_find() {
     settle(&mut a, |a| !screen_text(a).contains("LINE_200"));
     assert!(a.session.state().terminal().find().is_some(), "Find stays open");
 }
+
+/// A double click on the terminal's cells selects the word under it and a triple click its line, as in host
+/// terminals: the host reports single presses, so presses on one cell within 400 ms count up.
+#[cfg(target_os = "linux")]
+#[test]
+fn terminal_double_and_triple_clicks_select_a_word_and_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = App::new(config(dir.path()), None);
+    a.dispatch(Command::Terminal(terminal::Command::New));
+    settle(&mut a, |a| a.session.state().terminal().active().is_some_and(|t| t.running() && t.frame().is_some()));
+    a.dispatch(Command::Terminal(terminal::Command::Text("printf '\\rSELECT_ME now\\n'\r".into())));
+    let row = |a: &App| {
+        let frame = a.session.state().terminal().active()?.frame()?;
+        frame.cells.chunks(frame.columns).position(|row| row.iter().take(9).map(|c| c.text.as_str()).collect::<String>() == "SELECT_ME")
+    };
+    settle(&mut a, |a| row(a).is_some());
+    let selected = |a: &App| a.session.state().terminal().active().and_then(|t| t.frame()).map_or(0, |f| f.cells.iter().filter(|c| c.selected).count());
+    let press = |a: &mut App, done: &dyn Fn(usize) -> bool| {
+        draw(a, 100, 30);
+        let (cells, y) = (a.layout.terminal.cells, row(a).unwrap() as u16);
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            a.handle(Event::Mouse(MouseEvent { kind, column: cells.x + 4, row: cells.y + y, modifiers: KeyModifiers::NONE }));
+        }
+        settle(a, |a| done(selected(a)));
+    };
+    press(&mut a, &|n| n == 1);
+    press(&mut a, &|n| n == 9);
+    // The line: past "SELECT_ME now" to the row's end.
+    press(&mut a, &|n| n >= 13 && n != 9);
+}

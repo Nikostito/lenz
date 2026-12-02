@@ -62,7 +62,7 @@ impl Process {
 /// finding and signalling the processes of its session, and waiting on the descriptors.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    use super::super::{encode_key, encode_paste, model::Model, quote_paths};
+    use super::super::{encode_key, encode_paste, model::{Mods, Model}, quote_paths};
     use super::*;
     use alacritty_terminal::term::TermMode;
     use filedescriptor::FileDescriptor;
@@ -692,7 +692,8 @@ mod unix {
                                 ctrl,
                                 alt,
                                 shift,
-                            } => reply = model.mouse(row, column, kind, ctrl, alt, shift),
+                                clicks,
+                            } => reply = model.mouse(row, column, kind, Mods { ctrl, alt, shift }, clicks),
                             Command::Focus(focused) => {
                                 if TermMode::from_bits_retain(model.modes())
                                     .contains(TermMode::FOCUS_IN_OUT)
