@@ -2929,15 +2929,19 @@ fn open_perf() {
     }
 }
 
-/// As [`open_perf`], for RSpec files, whose parse also lists their tests: `cargo test --release -p code-core --
-/// --ignored --nocapture open_perf_ruby`.
+/// As [`open_perf`], for the same RSpec text in an ordinary Ruby file (`rb-*`: no test walk) and in a test file
+/// (`spec/*_spec.rb`: its parse also lists the tests): `cargo test --release -p code-core -- --ignored --nocapture
+/// open_perf_ruby`.
 #[test]
 #[ignore = "timing: run in release, alone"]
 fn open_perf_ruby() {
     let d = tempfile::tempdir().unwrap();
     let unit = "  describe '#call' do\n    context 'with a user' do\n      let(:user) { create(:user, name: 'x') }\n\n      it 'returns the user as JSON' do\n        get \"/users/#{user.id}\"\n        expect(response.parsed_body).to eq('id' => user.id, 'name' => 'x')\n      end\n    end\n  end\n\n";
-    for (name, copies) in [("spec-56k", 180), ("spec-1mib", 3300)] {
-        open_trials(d.path(), name, "rb", &format!("RSpec.describe Api::Users do\n{}end\n", unit.repeat(copies)));
+    std::fs::create_dir(d.path().join("spec")).unwrap();
+    for (size, copies) in [("56k", 180), ("1mib", 3300)] {
+        let text = format!("RSpec.describe Api::Users do\n{}end\n", unit.repeat(copies));
+        open_trials(d.path(), &format!("rb-{size}"), "rb", &text);
+        open_trials(d.path(), &format!("spec/spec-{size}_spec"), "rb", &text);
     }
 }
 
@@ -2959,6 +2963,8 @@ fn open_trials(dir: &Path, name: &str, ext: &str, source: &str) {
         }
         let syntax = started.elapsed();
         assert_eq!(s.state().current_source().unwrap().line_count(), lines);
+        let tab = s.state().active().unwrap().id();
+        assert_eq!(s.state().has_test_controls(tab), name.ends_with("_spec"), "only the test file lists its tests");
         if trial > 0 {
             shown.push(text.as_secs_f64() * 1000.0);
             highlighted.push(syntax.as_secs_f64() * 1000.0);
