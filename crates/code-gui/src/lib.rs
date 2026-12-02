@@ -60,9 +60,31 @@ fn line_h() -> f32 { 20.0 * font_size() / 13.0 }
 fn fold_w() -> f32 { 12.0 * font_size() / 13.0 }
 fn num_w() -> f32 { 56.0 * font_size() / 13.0 + fold_w() }
 /// The Ruby test run controls' column, left of the gutter, in a pane whose tab has tests ([`PaneGeom::run`]).
-fn run_w() -> f32 { 18.0 * font_size() / 13.0 }
+fn run_w() -> f32 { 22.0 * font_size() / 13.0 }
+
+/// A test run mark drawn as a shape filling most of a line (font glyphs such as ▶ and ✓ draw small and vary by font):
+/// ▶ a triangle, ● a dot, ✓ a check, ✗ a cross, ○ a ring; centred on (`x`, `y`).
+fn paint_run_mark(window: &mut Window, x: f32, y: f32, line_h: f32, glyph: char, color: u32) {
+    let r = (line_h * 0.36).max(3.0);
+    let color = gpui::Hsla::from(gpui::rgb(color));
+    let at = |dx: f32, dy: f32| gpui::point(px(x + dx * r), px(y + dy * r));
+    let stroke = px((line_h / 7.0).max(1.5));
+    let path = match glyph {
+        '▶' => { let mut p = gpui::PathBuilder::fill(); p.move_to(at(-0.75, -1.0)); p.line_to(at(1.0, 0.0)); p.line_to(at(-0.75, 1.0)); p.close(); p }
+        '✓' => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.95, 0.05)); p.line_to(at(-0.3, 0.7)); p.line_to(at(0.95, -0.75)); p }
+        '✗' => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.75, -0.75)); p.line_to(at(0.75, 0.75)); p.move_to(at(0.75, -0.75)); p.line_to(at(-0.75, 0.75)); p }
+        _ => {
+            // ● and ○: a filled or outlined circle.
+            let d = if glyph == '●' { r * 1.5 } else { r * 1.7 };
+            let bounds = Bounds { origin: gpui::point(px(x - d / 2.0), px(y - d / 2.0)), size: gpui::size(px(d), px(d)) };
+            let (bg, border) = if glyph == '●' { (color, px(0.0)) } else { (gpui::transparent_black(), stroke) };
+            window.paint_quad(gpui::quad(bounds, px(d / 2.0), bg, border, color, Default::default()));
+            return;
+        }
+    };
+    if let Ok(path) = path.build() { window.paint_path(path, color); }
+}
 /// Run marks draw this much larger than the text, centred in their row: they are click targets, not text.
-const RUN_MARK_SCALE: f32 = 1.3;
 /// A scrollbar's shortest thumb, and its track's mark cells: one per 3 px.
 const THUMB_MIN: f32 = 16.0;
 fn track_cells(len: f32) -> usize { (len / 3.0).floor().max(0.0) as usize }
@@ -2078,8 +2100,9 @@ impl ReaderView {
             ("tab", true, false) => self.run(CommandId::NextTab, window, cx),
             ("tab", true, true) => self.run(CommandId::PreviousTab, window, cx),
             ("k", true, true) => self.run(CommandId::PinTab, window, cx),
-            // Ctrl+1 / Ctrl+2 focus a pane; Ctrl+` opens Git Branches.
-            ("`", true, true) | ("~", true, _) => self.run(CommandId::GitBranches, window, cx),
+            // Ctrl+1 / Ctrl+2 focus a pane; Ctrl+` opens Git Branches (Ctrl+Shift+`, Ctrl+~, is the keymap's New
+            // Terminal).
+            ("`", true, false) => self.run(CommandId::GitBranches, window, cx),
             // Linux reports Ctrl+Shift+digit as the shifted symbol (US layout) with Shift cleared, macOS as the digit.
             (d, true, true) if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => self.dispatch(Command::SetMnemonic(d.chars().next().unwrap_or('0')), cx),
             (s, true, _) if s.len() == 1 && ")!@#$%^&*(".contains(s) => self.dispatch(Command::SetMnemonic(char::from(b'0' + ")!@#$%^&*(".find(s).unwrap_or(0) as u8)), cx),
@@ -7229,12 +7252,10 @@ impl Render for ReaderView {
                                 // The test run controls' column, left of the blame column (when shown) and the gutter.
                                 let rx = tx - g.ann - g.run;
                                 let column = Bounds { origin: gpui::point(px(rx), px(ty)), size: gpui::size(px(g.run), text.size.height) };
-                                let big = lenz_gpui::Metrics { font_size: m.font_size * RUN_MARK_SCALE, ..m };
-                                let gx = rx + ((g.run - lenz_gpui::cell_w(big.font_size)) / 2.0).max(0.0);
+                                let cx_ = rx + g.run / 2.0;
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
                                     for &(row, _, glyph, color) in &f.runs {
-                                        let mut buf = [0u8; 4];
-                                        lenz_gpui::text(window, cx, big, gx, ty + row * m.line_h, glyph.encode_utf8(&mut buf), color);
+                                        paint_run_mark(window, cx_, ty + (row + 0.5) * m.line_h, m.line_h, glyph, color);
                                     }
                                 });
                             }

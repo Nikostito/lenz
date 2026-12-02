@@ -17,8 +17,9 @@ control on the first line of each test it finds in its syntax tree:
 | ✗ | Failed or raised |
 | ○ | Pending or skipped |
 
-The marks are drawn larger than the text and in colour: green to run or passed, orange while running, red on
-failure. A dimmed mark is **stale**: the file changed on disk after that result. A group (`describe`, `context`, a
+The desktop draws the marks as shapes filling most of a line (a triangle, a dot, a check, a cross, a ring) and in
+colour: green to run or passed, orange while running, red on failure; the terminal editor shows them as coloured
+characters, one cell each. A dimmed mark is **stale**: the file changed on disk after that result. A group (`describe`, `context`, a
 test class) shows what its tests add up to. Clicking a control runs that test, or every test of that group: a group
 holding every test of the file runs the whole file, and Rails runs the lines of the group's tests
 (`bin/rails test path:4:8`), because Rails selects a test only by a line inside its own method.
@@ -83,7 +84,10 @@ Lenz adds a small reporter to the run through `RUBYOPT` (`-r<Lenz's cache>/lenz-
 `LENZ_TEST_REPORT=<private file>`. It never changes what the run prints, which formatter prints it, or its exit
 status; it loads no gem or library into the tests; and it does nothing in processes the tests start themselves.
 It records each test's outcome, message, the project frames of its backtrace (at most 50), and, when an RSpec
-matcher or `assert_equal` compared two values, both values.
+matcher or `assert_equal` compared two values, both values. A project helper that replaces Minitest's `diff` on its
+test class (one that opens an external diff tool through `DIFF_COMMAND`, say) still runs; the values come from the
+failed `assert_equal` itself. Lenz Diff opens when you choose **Show Test Difference**, or by itself once per run
+with the setting **Open Lenz Diff on Test Value Mismatch**; an external tool such a helper starts opens as well.
 
 **Show Test Difference** writes the expected and actual values to a private folder (removed when Lenz exits) and
 opens Lenz Diff on them, the window app from the desktop editor and the terminal app from the terminal editor.

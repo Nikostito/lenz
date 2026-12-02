@@ -21,7 +21,7 @@ its *initial* directory. The shell comes from `SHELL`, with `/bin/sh` as the fal
 | Action | Default shortcut |
 | --- | --- |
 | Show / hide terminal | Ctrl+Alt+T |
-| New terminal session | Ctrl+Alt+N |
+| New terminal session | Ctrl+Alt+N or Ctrl+~ (Ctrl+Shift+\`) |
 | Focus editor | Ctrl+Alt+0 |
 | Paste selected source into the active terminal | Ctrl+Alt+Enter |
 | Previous / next terminal tab | Ctrl+Alt+PageUp / PageDown |
@@ -34,6 +34,11 @@ its *initial* directory. The shell comes from `SHELL`, with `/bin/sh` as the fal
 The commands remain in the menus if the host terminal cannot deliver a shortcut.
 Dragging selects text; a double click selects a word and a triple click its line, unless the program in the
 tab takes the mouse (then Shift with the click selects instead).
+
+Shell prompts from oh-my-zsh, Powerlevel10k or Starship use Nerd Font and Powerline symbols. The desktop draws
+the Powerline separators (the arrows between prompt segments) itself and takes other symbols, such as the branch
+icon, from an installed Nerd Font or Powerline font (MesloLGS NF, a `… Nerd Font`, `Symbols Nerd Font`); without
+one they show as boxes. The terminal editor shows what the host terminal's font has.
 
 The panel starts at a third of the window's height. Drag its top edge (in the terminal editor, the free space in
 its tab row, past the tabs and buttons) to make it taller or shorter, or choose **Make Terminal Taller / Shorter**

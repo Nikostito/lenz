@@ -774,6 +774,20 @@ if !defined?(::LenzTestReporter) && !ENV.fetch("LENZ_TEST_REPORT", "").empty?
         LenzTestReporter.clean(e)
         raise
       end
+
+      # The values again from the failed assertion itself, whose whole message pairs them with the failure: a
+      # project helper that replaces `diff` on its test class (to open an external diff tool, say) never reaches
+      # the hook above.
+      def assert_equal(exp, act, msg = nil)
+        super
+      rescue ::Minitest::Assertion => e
+        LenzTestReporter.note_minitest_diff(exp, act, e.message)
+        LenzTestReporter.clean(e)
+        raise
+      rescue Exception => e # rubocop:disable Lint/RescueException
+        LenzTestReporter.clean(e)
+        raise
+      end
     end
 
     # `RSpec::Expectations.fail_with` builds its message from these before it raises.

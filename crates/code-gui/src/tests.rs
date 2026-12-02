@@ -458,7 +458,7 @@ fn draft_workspace_changes_use_real_folder_branch_and_new_branch_controls(cx: &m
         position
     );
     for new_branch in [false, true] {
-        v.simulate_keystrokes("ctrl-shift-`");
+        v.simulate_keystrokes("ctrl-`");
         settle(cx, &f, |v| {
             v.session.state().branches().is_some_and(|b| !b.loading)
         });
@@ -494,7 +494,7 @@ fn draft_workspace_changes_use_real_folder_branch_and_new_branch_controls(cx: &m
         );
         assert_eq!(std::fs::read(&path).unwrap(), b"main\n");
     }
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle(cx, &f, |v| {
         v.session.state().branches().is_some_and(|b| !b.loading)
     });
@@ -6980,7 +6980,7 @@ fn gui_a_rows_menu_makes_a_branch_from_it_and_the_revision_prompt_checks_out(cx:
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
     type_text(&mut v, "v1");
@@ -7064,7 +7064,7 @@ fn gui_a_worktree_opens_here_or_in_a_new_window(cx: &mut TestAppContext) {
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
     type_text(&mut v, "second");
@@ -7074,7 +7074,7 @@ fn gui_a_worktree_opens_here_or_in_a_new_window(cx: &mut TestAppContext) {
     v.simulate_keystrokes("down enter");
     let second = std::fs::canonicalize(wt.path().join("second")).unwrap();
     assert_eq!(f.view.read_with(&v, |r, _| r.opened_windows.iter().map(|p| std::fs::canonicalize(p).unwrap()).collect::<Vec<_>>()), [second]);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     type_text(&mut v, "second");
     v.simulate_keystrokes("enter");
@@ -7173,7 +7173,7 @@ fn gui_rows_compare_with_the_working_tree_and_since_branching(cx: &mut TestAppCo
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     type_text(&mut v, "other");
     v.simulate_keystrokes("alt-enter");
@@ -7182,7 +7182,7 @@ fn gui_rows_compare_with_the_working_tree_and_since_branching(cx: &mut TestAppCo
     v.simulate_keystrokes("down down enter");
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().branches().is_none()));
     assert_eq!(launched_args(&mut v, &f), [vec!["refs/heads/other".to_string()]]);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     type_text(&mut v, "other");
     v.simulate_keystrokes("alt-enter down down down enter");

@@ -730,7 +730,7 @@ takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, 
 the second one, or press Space on each; marked entries show a ✓. Escape in the explorer, or a plain click, forgets
 them.
 
-**Git Branches…** (Git menu, Ctrl+Shift+\`, or a click on the branch in the top bar) lists **New Branch…**,
+**Git Branches…** (Git menu, Ctrl+\`, or a click on the branch in the top bar) lists **New Branch…**,
 **Checkout Tag or Revision…**, then separate **Recent branches**, **Local branches**, **Remote branches**, **Tags**
 and (with more than one) **Worktrees** sections, each heading with its size; typing filters, and shows every match.
 Each row is one line: a mark (`●` the current branch or worktree, `★` a favorite, `⎇` a branch, `◆` a tag, `⧉` a

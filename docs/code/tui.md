@@ -1,7 +1,8 @@
 # Terminal editor
 
 The [integrated terminal panel](terminal.md) supports multiple shell sessions inside
-the terminal editor too: Ctrl+Alt+T shows it, Ctrl+Alt+N creates another tab and
+the terminal editor too: Ctrl+Alt+T shows it, Ctrl+Alt+N or Ctrl+~ (where the host terminal reports it) creates
+another tab and
 Ctrl+Alt+0 returns to the source editor. Ctrl+F searches the focused terminal’s
 scrollback; Enter / Shift+Enter step matches and Escape returns to the shell.
 Native file dragging depends on the host

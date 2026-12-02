@@ -10,7 +10,7 @@ fn gui_branch_sections_are_visible_inert_and_keep_action_navigation(cx: &mut Tes
         f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
         v.simulate_resize(size(px(900.0), px(650.0)));
         draw(&mut v);
-        v.simulate_keystrokes("ctrl-shift-`");
+        v.simulate_keystrokes("ctrl-`");
         settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading && b.refs.remote.iter().any(|r| r == "origin/main")));
         draw(&mut v);
         let headings = f.view.read_with(&v, |r, _| r.modal_lines().into_iter().filter(|r| r.0 == usize::MAX).map(|r| r.1).collect::<Vec<_>>());
@@ -47,7 +47,7 @@ fn gui_branch_picker_rows_stay_one_line_and_show_more_opens_a_section_by_key_and
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(520.0), px(700.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading && b.refs.local.len() > 10));
     draw(&mut v);
     // Every row is one line: no row's text spills onto a second line, long names keep both ends. (The test window
@@ -66,7 +66,7 @@ fn gui_branch_picker_rows_stay_one_line_and_show_more_opens_a_section_by_key_and
     assert!(!rows.iter().any(|r| r.target == code_core::branches::BranchTarget::More("Local")));
     assert_eq!(rows[at].section, "Local");
     // Reopened, it is short again; a click on Show more opens it as Enter does.
-    v.simulate_keystrokes("escape ctrl-shift-`");
+    v.simulate_keystrokes("escape ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
     let click = f.view.read_with(&v, |r, _| {
@@ -90,7 +90,7 @@ fn gui_branch_folders_open_by_key_and_a_star_from_the_menu_keeps_the_picker(cx: 
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(700.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading && b.refs.local.iter().any(|l| l == "team/a")));
     let rows = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().branch_rows(""));
     let folder = rows(&v).iter().position(|r| matches!(&r.target, BranchTarget::Folder("Local", n) if n == "team")).expect("a team folder");
@@ -121,7 +121,7 @@ fn gui_narrow_branch_picker_keeps_a_visible_clickable_result(cx: &mut TestAppCon
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(260.0), px(200.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     type_text(&mut v, "oth");
     draw(&mut v);
@@ -146,7 +146,7 @@ fn gui_cached_branch_refresh_keeps_the_target_and_rejects_old_pointer_rows(cx: &
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(650.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
     let selected = f.view.read_with(&v, |r, _| r.session().state().branch_rows("").iter().position(|row| row.section == "Local" && row.target == BranchTarget::Branch("other".into())).unwrap());
@@ -197,7 +197,7 @@ fn gui_branch_filter_edits_reject_pointer_rows_until_repaint(cx: &mut TestAppCon
         let mut v = visual(cx, &f);
         v.simulate_resize(size(px(900.0), px(650.0)));
         draw(&mut v);
-        v.simulate_keystrokes("ctrl-shift-`");
+        v.simulate_keystrokes("ctrl-`");
         settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
         draw(&mut v);
         // This old command row will overlap a branch after filtering, so reusing its coordinates is unsafe.
@@ -246,7 +246,7 @@ fn gui_ignored_stale_branch_completion_keeps_painted_choices_clickable(cx: &mut 
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(650.0)));
     draw(&mut v);
-    v.simulate_keystrokes("ctrl-shift-`");
+    v.simulate_keystrokes("ctrl-`");
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
     let result = f.view.read_with(&v, |r, _| {

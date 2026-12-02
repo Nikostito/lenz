@@ -627,3 +627,33 @@ fn gui_terminal_top_edge_drags_its_height_and_menu_steps_it(cx: &mut TestAppCont
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && source_text(r) == "keep\n"));
     assert_eq!(std::fs::read(f.dir.path().join("keep.txt")).unwrap(), b"keep\n");
 }
+
+/// Ctrl+~ (Ctrl+Shift+`) opens a new terminal tab, from the editor and from a focused terminal, as both the US
+/// layout's shifted key and Linux's `~` arrive; the menus show it; Ctrl+` still opens Git Branches.
+#[gpui::test]
+fn gui_ctrl_tilde_opens_a_new_terminal_tab(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("keep.txt", b"keep\n")));
+    settle(cx, &f, active_is("keep.txt"));
+    let mut v = visual(cx, &f); draw(&mut v);
+    let tabs = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().terminal().tabs().len());
+    v.simulate_keystrokes("ctrl-shift-`");
+    assert_eq!(tabs(&v), 1);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().focused()), "the new tab has the keys");
+    v.simulate_keystrokes("ctrl-~");
+    assert_eq!(tabs(&v), 2, "a terminal with the keys passes the chord to Lenz");
+    assert!(f.view.read_with(&v, |r, _| r.session().key_hint(CommandId::NewTerminal).is_some_and(|h| h.contains("Ctrl+Alt+N"))));
+    v.simulate_keystrokes("ctrl-alt-0 ctrl-`");
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Branches { .. }))) || f.view.read_with(&v, |r, _| r.session().disabled(CommandId::GitBranches).is_some()));
+    assert_eq!(tabs(&v), 2);
+    assert_eq!(std::fs::read(f.dir.path().join("keep.txt")).unwrap(), b"keep\n");
+}
+
+/// The terminal backs its font with installed Nerd Font and Powerline families (prompt symbols): the symbols-only
+/// font first, patched fonts next, other fonts never.
+#[test]
+fn terminal_symbol_fallbacks_pick_nerd_and_powerline_fonts() {
+    let installed = ["JetBrains Mono", "MesloLGS NF", "Arial", "Hack Nerd Font", "Symbols Nerd Font Mono", "PowerlineSymbols", "Fira Code", "MesloLGS NF"];
+    let picked = crate::terminal::symbol_families(installed.iter().map(|s| s.to_string()).collect());
+    assert_eq!(picked, ["Symbols Nerd Font Mono", "Hack Nerd Font", "MesloLGS NF", "PowerlineSymbols"]);
+    assert!(crate::terminal::symbol_families(vec!["Menlo".into(), "Monaco".into()]).is_empty());
+}

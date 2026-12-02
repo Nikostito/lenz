@@ -571,6 +571,40 @@ class SampleTest < Minitest::Test
 end
 "#;
 
+    /// A project helper in the style of a `DIFF_COMMAND` hook: it replaces `diff` on its test class (as one that
+    /// launches an external diff tool does) and never calls Minitest's.
+    const OWN_DIFF: &str = r#"require "minitest/autorun"
+
+class OwnDiffTest < Minitest::Test
+  def diff(exp, act)
+    "Opened elsewhere"
+  end
+
+  def test_json_hashes
+    assert_equal({"a" => 1}, {"a" => 2})
+  end
+end
+"#;
+
+    #[test]
+    fn test_report_minitest_values_survive_a_project_diff_override() {
+        if !have("ruby", &["-rminitest", "-e", "exit 0"]) {
+            return;
+        }
+        let project = Project::new(&[("test/own_diff_test.rb", OWN_DIFF)]);
+        let argv = &["ruby", "-Itest", "test/own_diff_test.rb", "--seed", "3"][..];
+        let plain = project.plain(argv);
+        let (reported, events) = project.reported(argv, &project.load());
+        assert_same_output(&plain, &reported);
+        assert!(stable(&plain.stdout).contains("Opened elsewhere"), "the project's own diff still runs");
+        let failed = named(&events, "OwnDiffTest#test_json_hashes");
+        assert_eq!((failed.status, failed.kind), (Status::Failed, Some(ValueKind::Json)));
+        assert_eq!((failed.expected.as_deref(), failed.actual.as_deref()), (Some("{\n  \"a\": 1\n}"), Some("{\n  \"a\": 2\n}")));
+        let test = project.root.join("test/own_diff_test.rb");
+        let frames: Vec<_> = failed.backtrace.iter().map(|f| (f.file.as_path(), f.line)).collect();
+        assert_eq!(frames, vec![(test.as_path(), 9)], "no reporter frames");
+    }
+
     #[test]
     fn test_report_minitest_reports_tests_without_changing_the_run() {
         if !have("ruby", &["-rminitest", "-e", "exit 0"]) {

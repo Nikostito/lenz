@@ -2337,7 +2337,7 @@ fn gui_and_terminal_git_comparisons_start_the_same_lenz_diff(cx: &mut TestAppCon
     assert_eq!(gui_args(&mut visual), local);
     assert_eq!(local.map(|l| l.0), Some(vec!["HEAD".to_string()]));
     // Compare with Working Tree from tag v1's row menu.
-    visual.simulate_keystrokes("ctrl-shift-`");
+    visual.simulate_keystrokes("ctrl-`");
     tui.run(CommandId::GitBranches);
     settle(&mut visual, &mut tui, &|s| s.state().branches().is_some_and(|b| !b.loading));
     visual.simulate_keystrokes("v 1 alt-enter down down enter");

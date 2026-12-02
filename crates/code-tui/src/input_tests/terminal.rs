@@ -431,3 +431,26 @@ fn terminal_heading_drags_its_height_and_menu_steps_it() {
     for (w, h) in [(1, 1), (20, 5), (100, 30)] { draw(&mut a, w, h); }
     assert_eq!(std::fs::read(path).unwrap(), b"keep\n");
 }
+
+/// Ctrl+~ (Ctrl+Shift+`, as terminals that report it send either) opens a new terminal tab, also from a focused
+/// terminal; Ctrl+` stays Git Branches.
+#[test]
+fn ctrl_tilde_opens_a_new_terminal_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keep.txt");
+    std::fs::write(&path, b"keep\n").unwrap();
+    let mut a = App::new(config(dir.path()), Some(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some());
+    draw(&mut a, 100, 30);
+    key(&mut a, KeyCode::Char('~'), KeyModifiers::CONTROL);
+    assert_eq!(a.session.state().terminal().tabs().len(), 1);
+    assert!(a.session.state().terminal().focused());
+    key(&mut a, KeyCode::Char('`'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    assert_eq!(a.session.state().terminal().tabs().len(), 2, "a terminal with the keys passes the chord to Lenz");
+    assert!(a.session.key_hint(CommandId::NewTerminal).is_some_and(|h| h.contains("Ctrl+Alt+N")));
+    a.run(CommandId::FocusEditor);
+    key(&mut a, KeyCode::Char('`'), KeyModifiers::CONTROL);
+    assert_eq!(a.session.state().terminal().tabs().len(), 2, "Ctrl+` is not New Terminal");
+    draw(&mut a, 100, 30);
+    assert_eq!(std::fs::read(path).unwrap(), b"keep\n");
+}

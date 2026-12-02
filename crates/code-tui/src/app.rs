@@ -2923,7 +2923,7 @@ impl App {
                 return;
             }
             (KeyCode::Char('b'), true, false, false) => Some(CommandId::ToggleExplorer),
-            (KeyCode::Char('`' | '~'), true, _, _) => Some(CommandId::GitBranches),
+            (KeyCode::Char('`'), true, false, _) => Some(CommandId::GitBranches),
             (KeyCode::Char('k' | 'K'), true, true, _) => Some(CommandId::PinTab),
             (KeyCode::Char('1'), true, _, _) => {
                 self.dispatch(Command::FocusPane(0));

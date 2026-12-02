@@ -351,6 +351,43 @@ impl ReaderView {
     }
 }
 
+/// Installed Nerd Font and Powerline families, for the glyphs shell prompts use; read once, when a terminal first
+/// paints. `None` when none is installed.
+fn symbol_fallbacks(cx: &App) -> Option<gpui::FontFallbacks> {
+    static FALLBACKS: std::sync::OnceLock<Option<gpui::FontFallbacks>> = std::sync::OnceLock::new();
+    FALLBACKS.get_or_init(|| {
+        let names = symbol_families(cx.text_system().all_font_names());
+        (!names.is_empty()).then(|| gpui::FontFallbacks::from_fonts(names))
+    }).clone()
+}
+
+/// The families among `installed` that carry prompt symbols: the symbols-only Nerd Font first, then patched fonts,
+/// at most four.
+pub(super) fn symbol_families(mut installed: Vec<String>) -> Vec<String> {
+    let symbols = |n: &str| n.contains("Nerd Font") || n.ends_with(" NF") || n.ends_with(" NFM") || n.ends_with(" NFP") || n.contains("Powerline");
+    installed.retain(|n| symbols(n));
+    installed.sort_by_key(|n| (!n.starts_with("Symbols Nerd Font"), !n.contains("Mono"), n.clone()));
+    installed.dedup();
+    installed.truncate(4);
+    installed
+}
+
+/// Paints a Powerline separator (U+E0B0–U+E0B3: solid and thin right and left arrows) filling its cell, as terminals
+/// with built-in Powerline glyphs do, so prompts join their segments without a patched font. False for other text.
+fn powerline_separator(window: &mut Window, c: char, x: f32, y: f32, w: f32, h: f32, color: u32) -> bool {
+    if !('\u{E0B0}'..='\u{E0B3}').contains(&c) { return false; }
+    let color = gpui::Hsla::from(gpui::rgb(color));
+    let (left, right, mid) = (x, x + w, y + h / 2.0);
+    let (tip, base) = if matches!(c, '\u{E0B0}' | '\u{E0B1}') { (right, left) } else { (left, right) };
+    let mut path = if matches!(c, '\u{E0B0}' | '\u{E0B2}') { gpui::PathBuilder::fill() } else { gpui::PathBuilder::stroke(px(1.0)) };
+    path.move_to(point(px(base), px(y)));
+    path.line_to(point(px(tip), px(mid)));
+    path.line_to(point(px(base), px(y + h)));
+    if matches!(c, '\u{E0B0}' | '\u{E0B2}') { path.close(); }
+    if let Ok(path) = path.build() { window.paint_path(path, color); }
+    true
+}
+
 fn mouse_button(button: MouseButton) -> Option<u8> {
     match button { MouseButton::Left => Some(0),MouseButton::Middle => Some(1),MouseButton::Right => Some(2),_ => None }
 }
@@ -426,6 +463,9 @@ impl Paint {
             window.with_content_mask(Some(gpui::ContentMask { bounds:grid }),|window| {
                 let (x,y) = (f32::from(grid.left()),f32::from(grid.top()));
                 if let Some(frame) = &self.frame {
+                    // Prompts (oh-my-zsh, Powerlevel10k, Starship) use Nerd Font and Powerline glyphs the editor font
+                    // lacks: installed fonts that have them back it up.
+                    let cell_font = Font { fallbacks: symbol_fallbacks(cx), ..m.font.clone() };
                     let rows = frame.rows.min((f32::from(grid.size.height)/line_h()).ceil() as usize);
                     let columns = frame.columns.min((f32::from(grid.size.width)/self.char_w).ceil() as usize);
                     for row in 0..rows {
@@ -451,8 +491,10 @@ impl Paint {
                             let bg = if cell.search_match && self.find.as_ref().is_some_and(|(query,_)| frame.search.as_ref().is_some_and(|(q,result)| q == query && result == &Some(true))) {palette.found_bg} else if cell.selected {palette.selected_bg} else {cell.bg.unwrap_or(palette.bg)};
                             let (tx,ty,tw) = (x+start as f32*self.char_w,y+row as f32*line_h(),(column-start) as f32*self.char_w);
                             if bg != palette.bg {lenz_gpui::fill(window,tx,ty,tw,line_h(),bg);}
-                            let font = Font { weight:if cell.bold {gpui::FontWeight::BOLD} else {m.font.weight},style:if cell.italic {gpui::FontStyle::Italic} else {m.font.style},..m.font.clone() };
-                            if !text.trim().is_empty() {lenz_gpui::text(window,cx,Metrics {font:&font,..m},tx,ty,&text,fg);}
+                            let font = Font { weight:if cell.bold {gpui::FontWeight::BOLD} else {m.font.weight},style:if cell.italic {gpui::FontStyle::Italic} else {m.font.style},..cell_font.clone() };
+                            let mut chars = text.chars();
+                            let drawn = matches!((chars.next(), chars.next()), (Some(c), None) if powerline_separator(window,c,tx,ty,self.char_w,line_h(),fg));
+                            if !drawn && !text.trim().is_empty() {lenz_gpui::text(window,cx,Metrics {font:&font,..m},tx,ty,&text,fg);}
                             if cell.underline {lenz_gpui::fill(window,tx,ty+line_h()-2.0,tw,1.0,fg);}
                             if cell.strikeout {lenz_gpui::fill(window,tx,ty+line_h()*0.5,tw,1.0,fg);}
                         }

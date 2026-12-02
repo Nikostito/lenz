@@ -307,7 +307,7 @@ fn draft_workspace_changes_use_real_folder_branch_and_new_branch_controls() {
         key(
             &mut a,
             KeyCode::Char('`'),
-            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL,
         );
         settle(&mut a, |a| {
             a.session.state().branches().is_some_and(|b| !b.loading)
@@ -331,7 +331,7 @@ fn draft_workspace_changes_use_real_folder_branch_and_new_branch_controls() {
     key(
         &mut a,
         KeyCode::Char('`'),
-        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        KeyModifiers::CONTROL,
     );
     settle(&mut a, |a| {
         a.session.state().branches().is_some_and(|b| !b.loading)
