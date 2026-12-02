@@ -52,6 +52,9 @@ mod markdown;
 mod json;
 mod xml;
 mod yaml_erb;
+mod ruby_tests;
+
+pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
 
 /// YAML holding ERB tags (Rails' `config/*.yml`) as a YAML language server should read it: the same text with each
 /// tag masked so it parses as YAML, every offset and character position unchanged; `None` without tags.
@@ -62,9 +65,6 @@ pub fn yaml_erb_tags(text: &str) -> Vec<Range<usize>> {
     if !text.contains("<%") { return Vec::new(); }
     yaml_erb::tags(text).into_iter().map(|t| t.range).collect()
 }
-mod ruby_tests;
-
-pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
 
 const HIGHLIGHT_CHUNK: usize = 256;
 

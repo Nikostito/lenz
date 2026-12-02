@@ -338,6 +338,6 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     for _ in 0..index - rows[..index].iter().filter(|r| r.0 == "—").count() { v.simulate_keystrokes("down"); }
     v.simulate_keystrokes("enter");
     drop(v);
-    settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).unwrap().lines().count() == 2);
+    settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
 }

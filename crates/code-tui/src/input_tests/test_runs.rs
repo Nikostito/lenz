@@ -357,6 +357,6 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     assert_eq!(choices[index].disabled, None);
     for _ in 0..index { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).unwrap().lines().count() == 2);
+    settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
     assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
 }
