@@ -1547,5 +1547,9 @@ to line bounds in both adapters; document bounds and Shift selection share core 
   against a real Rails 8.1 app. Marks are larger and green / orange / red. Right-click Run entries in the text, tab
   and explorer menus (`RunExplorerTests`). Terminal double / triple click selects a word / line, and Command+C copies
   a terminal selection in the desktop.
+- **Added (2026-12-02):** the terminal panel resizes: its top edge (the TUI: its tab row's free space) drags, and
+  Make Terminal Taller / Shorter step it; the share is `Layout::terminal_permille`, remembered and shared by both
+  adapters, like the results panel's. Neither editor has a Stretch key for it: with the terminal focused, keys
+  belong to its program.
 - **Not yet:** seed-aware rerun, coverage, run on save, debugging.
 - **Unverified:** Ruby other than 3.3, Minitest 6, native macOS, Spring, `parallel_tests`.

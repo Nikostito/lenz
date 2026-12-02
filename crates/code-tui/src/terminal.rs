@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct Geometry {
+    /// The room the terminal shares with the files (below the toolbar); its share of the height is of this.
+    pub room: Rect,
     pub area: Rect,
     pub cells: Rect,
     pub tabs: Vec<(terminal::Id, Rect)>,

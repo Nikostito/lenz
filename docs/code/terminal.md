@@ -34,6 +34,11 @@ its *initial* directory. The shell comes from `SHELL`, with `/bin/sh` as the fal
 The commands remain in the menus if the host terminal cannot deliver a shortcut.
 Dragging selects text; a double click selects a word and a triple click its line, unless the program in the
 tab takes the mouse (then Shift with the click selects instead).
+
+The panel starts at a third of the window's height. Drag its top edge (in the terminal editor, the free space in
+its tab row, past the tabs and buttons) to make it taller or shorter, or choose **Make Terminal Taller / Shorter**
+from the Terminal or View menu, a twentieth of the height per step. The files keep at least three rows. The size is
+remembered in `settings.json` and shared by both editors; the program in the tab sees the new size as a resize.
 While the panel has focus, Enter, Tab, Escape, Ctrl+C, Ctrl+D, Ctrl+S, Ctrl+Q,
 Ctrl+V and Ctrl+Z go to the terminal program. **Ctrl+Alt+0** returns the keyboard to the editor.
 Lenz dialogs take input before the terminal and the documents beneath them.

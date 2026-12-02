@@ -582,3 +582,48 @@ fn gui_terminal_wheel_scrolls_history_during_find(cx: &mut TestAppContext) {
     settle(cx,&f,|r| !terminal_text(r).contains("LINE_200"));
     assert!(f.view.read_with(cx,|r,_| r.session.state().terminal().find().is_some()), "Find stays open");
 }
+
+/// The terminal's top edge drags its height (a resize cursor over it), remembered in the shared layout; Make
+/// Terminal Taller / Shorter step it a twentieth; the files keep their rows and the shell's grid follows the size.
+#[gpui::test]
+fn gui_terminal_top_edge_drags_its_height_and_menu_steps_it(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("keep.txt", b"keep\n")));
+    settle(cx, &f, active_is("keep.txt"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(600.0)));
+    draw(&mut v);
+    for id in [CommandId::TallerTerminal, CommandId::ShorterTerminal] {
+        assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(id)), Some("The terminal is hidden"));
+    }
+    v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
+    let (top, x, before) = f.view.read_with(&v, |r, _| {
+        let b = r.terminal_layout().unwrap().bounds;
+        (f32::from(b.top()), f32::from(b.left()) + 300.0, r.terminal_height())
+    });
+    v.simulate_mouse_move(point(px(x), px(top + 1.0)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.hover_divider), Some(Drag::Terminal), "the edge shows a resize cursor");
+    drag(&mut v, (x, top + 1.0), (x, top - 120.0));
+    draw(&mut v);
+    let (after, share, saved, dragging) = f.view.read_with(&v, |r, _| (r.terminal_height(), r.layout.terminal_permille, r.session().state().layout().terminal_permille, r.drag.is_some()));
+    assert!(!dragging);
+    assert!(after >= before + 100.0, "{before} -> {after}");
+    assert!(share.is_some() && share == saved, "remembered in the shared layout: {share:?} {saved:?}");
+    // Dragging far up keeps three rows of the files; far down keeps two terminal rows.
+    let top = f.view.read_with(&v, |r, _| f32::from(r.terminal_layout().unwrap().bounds.top()));
+    drag(&mut v, (x, top + 1.0), (x, 0.0)); draw(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let (_, available) = r.terminal_room();
+        assert!(r.terminal_height() <= available - 3.0 * line_h() + 0.5);
+        assert!(r.body_bottom() - (toolbar_h() + line_h()) >= 3.0 * line_h() - 0.5);
+    });
+    let top = f.view.read_with(&v, |r, _| f32::from(r.terminal_layout().unwrap().bounds.top()));
+    drag(&mut v, (x, top + 1.0), (x, 599.0)); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.terminal_height()) >= 2.0 * line_h());
+    // The menu steps: two taller, one shorter, 50 thousandths each.
+    let start = f.view.read_with(&v, |r, _| r.layout.terminal_permille.unwrap());
+    for id in [CommandId::TallerTerminal, CommandId::TallerTerminal, CommandId::ShorterTerminal] { choose_menu_command(&mut v, &f, id); }
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().layout().terminal_permille), Some(start + 50));
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && source_text(r) == "keep\n"));
+    assert_eq!(std::fs::read(f.dir.path().join("keep.txt")).unwrap(), b"keep\n");
+}

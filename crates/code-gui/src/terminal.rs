@@ -25,13 +25,32 @@ pub(super) struct TerminalLayout {
 }
 
 impl ReaderView {
+    /// The terminal panel's height: a third of the room below the toolbar, or the share dragged or remembered
+    /// (shared with the terminal editor), in whole rows; the files keep three rows.
     pub(super) fn terminal_height(&self) -> f32 {
         if !self.session.state().terminal().shown() { return 0.0; }
-        let bottom = (self.height - self.status_h() - self.activity_height()).max(0.0);
-        let available = (bottom - toolbar_h() - line_h()).max(0.0);
-        if available >= line_h() * 6.0 { (available / 3.0 / line_h()).floor().max(2.0) * line_h() }
+        let (bottom, available) = self.terminal_room();
+        if available >= line_h() * 6.0 {
+            let share = self.layout.terminal_permille.map_or(1.0 / 3.0, |k| k as f32 / 1000.0);
+            let most = (available / line_h()).floor() - 3.0;
+            (available * share / line_h()).floor().clamp(2.0, most.max(2.0)) * line_h()
+        }
         else if self.session.state().terminal().focused() { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
         else { 0.0 }
+    }
+
+    /// The bottom of the room the terminal shares with the files, and that room's height below the toolbar.
+    pub(super) fn terminal_room(&self) -> (f32, f32) {
+        let bottom = (self.height - self.status_h() - self.activity_height()).max(0.0);
+        (bottom, (bottom - toolbar_h() - line_h()).max(0.0))
+    }
+
+    /// Whether `at` is on the terminal panel's top edge, which drags its height.
+    pub(super) fn on_terminal_edge(&self, at: gpui::Point<Pixels>) -> bool {
+        self.terminal_layout().is_some_and(|l| {
+            let (x, y, top) = (f32::from(at.x), f32::from(at.y), f32::from(l.bounds.top()));
+            (y - top).abs() <= 3.0 && x >= f32::from(l.bounds.left()) && x < f32::from(l.bounds.right())
+        })
     }
 
     pub(super) fn terminal_layout(&self) -> Option<TerminalLayout> {
@@ -231,6 +250,11 @@ impl ReaderView {
     pub(super) fn terminal_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(layout) = self.terminal_layout().filter(|l| l.bounds.contains(&ev.position)) else { return false };
         if self.modal.is_some() { return true; }
+        // The top edge drags the panel's height, until the button is released.
+        if ev.button == MouseButton::Left && self.on_terminal_edge(ev.position) {
+            self.drag = Some(super::Drag::Terminal);
+            cx.stop_propagation(); return true;
+        }
         self.cancel_input(true,cx);
         self.dispatch(Command::Terminal(TerminalCommand::Focus(true)),cx);
         if let Some((_,id,_)) = layout.buttons.iter().find(|(b,_,_)| b.size.width > px(0.0) && b.contains(&ev.position)) {
@@ -281,7 +305,11 @@ impl ReaderView {
             if cell.is_some() && cell != self.terminal_ui.hover {self.terminal_mouse(ev.position,terminal::MouseKind::Move(3),ev.modifiers,false,cx);}
             self.terminal_ui.hover = cell;
         }
-        captured || self.terminal_layout().is_some_and(|layout| layout.bounds.contains(&ev.position))
+        let inside = captured || self.terminal_layout().is_some_and(|layout| layout.bounds.contains(&ev.position));
+        // The panel's top edge shows the resize cursor, as the editor's dividers do.
+        let edge = (inside && !captured && self.on_terminal_edge(ev.position)).then_some(super::Drag::Terminal);
+        if inside && edge != self.hover_divider { self.hover_divider = edge; cx.notify(); }
+        inside
     }
 
     pub(super) fn terminal_drag_end(&mut self, ev: &gpui::MouseUpEvent, cx: &mut Context<Self>) -> bool {

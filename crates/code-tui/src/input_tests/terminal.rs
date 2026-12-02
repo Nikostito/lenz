@@ -384,3 +384,50 @@ fn terminal_double_and_triple_clicks_select_a_word_and_a_line() {
     // The line: past "SELECT_ME now" to the row's end.
     press(&mut a, &|n| n >= 13 && n != 9);
 }
+
+/// The terminal heading's free space drags the panel's height, remembered in the shared layout; tabs and buttons
+/// keep their clicks; Make Terminal Taller / Shorter step it a twentieth; the files keep three rows.
+#[test]
+fn terminal_heading_drags_its_height_and_menu_steps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keep.txt");
+    std::fs::write(&path, b"keep\n").unwrap();
+    let mut a = App::new(config(dir.path()), Some(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some());
+    for id in [CommandId::TallerTerminal, CommandId::ShorterTerminal] { assert_eq!(a.session.disabled(id), Some("The terminal is hidden")); }
+    a.dispatch(Command::Terminal(terminal::Command::New));
+    draw(&mut a, 100, 30);
+    let (area, before) = (a.layout.terminal.area, a.layout.terminal.area.height);
+    let free = a.layout.terminal.tabs.iter().map(|(_, r)| r.right()).max().unwrap_or(area.x) + 2;
+    assert!(!a.layout.controls.iter().any(|(_, r)| r.contains(ratatui::layout::Position::new(free, area.y))));
+    let drag_to = |a: &mut App, from: u16, to: u16| {
+        mouse(a, MouseButton::Left, free, from);
+        for (kind, row) in [(MouseEventKind::Drag(MouseButton::Left), to), (MouseEventKind::Up(MouseButton::Left), to)] {
+            a.handle(Event::Mouse(MouseEvent { kind, column: free, row, modifiers: KeyModifiers::NONE }));
+        }
+        draw(a, 100, 30);
+    };
+    drag_to(&mut a, area.y, area.y - 6);
+    assert_eq!(a.layout.terminal.area.height, before + 6);
+    assert!(a.terminal_resize.is_none() && a.drag.is_none());
+    let share = a.session.state().layout().terminal_permille;
+    assert!(share.is_some(), "remembered in the shared layout");
+    // Far up keeps three rows of the room for the files; far down keeps three terminal rows.
+    let top = a.layout.terminal.area.y;
+    drag_to(&mut a, top, 0);
+    let room = a.layout.terminal.room;
+    assert_eq!(a.layout.terminal.area.height, room.height - 3);
+    let top = a.layout.terminal.area.y;
+    drag_to(&mut a, top, 29);
+    assert_eq!(a.layout.terminal.area.height, 3);
+    // A tab click still activates rather than dragging.
+    let (_, tab) = a.layout.terminal.tabs[0];
+    mouse(&mut a, MouseButton::Left, tab.x, tab.y);
+    assert!(a.terminal_resize.is_none());
+    // The menu steps: two taller, one shorter, 50 thousandths each.
+    let start = a.session.state().layout().terminal_permille.unwrap();
+    for id in [CommandId::TallerTerminal, CommandId::TallerTerminal, CommandId::ShorterTerminal] { a.run(id); }
+    assert_eq!(a.session.state().layout().terminal_permille, Some(start + 50));
+    for (w, h) in [(1, 1), (20, 5), (100, 30)] { draw(&mut a, w, h); }
+    assert_eq!(std::fs::read(path).unwrap(), b"keep\n");
+}

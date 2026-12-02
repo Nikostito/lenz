@@ -1026,7 +1026,7 @@ pub enum CommandId {
     FocusOtherPane,
     MoveTabToOtherPane,
     /// Resize a panel by one step from the keys or a menu, as dragging its edge does (each adapter's unit).
-    WidenExplorer, NarrowExplorer, TallerResults, ShorterResults, EnlargeFirstPane, EnlargeSecondPane,
+    WidenExplorer, NarrowExplorer, TallerResults, ShorterResults, TallerTerminal, ShorterTerminal, EnlargeFirstPane, EnlargeSecondPane,
     SearchEverywhere,
     FindSymbol,
     FindAction,
@@ -1089,6 +1089,8 @@ pub struct Layout {
     pub results_permille: Option<u32>,
     /// The first pane's share of the split file panel, in thousandths.
     pub split_permille: Option<u32>,
+    /// The terminal panel's share of the height below the toolbar, in thousandths.
+    pub terminal_permille: Option<u32>,
 }
 
 impl Layout {
@@ -1096,7 +1098,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 290] = [
+    pub const ALL: [CommandId; 292] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1325,7 +1327,7 @@ impl CommandId {
         Self::SplitRight,
         Self::SplitDown,
         Self::Unsplit,
-        Self::WidenExplorer, Self::NarrowExplorer, Self::TallerResults, Self::ShorterResults, Self::EnlargeFirstPane, Self::EnlargeSecondPane,
+        Self::WidenExplorer, Self::NarrowExplorer, Self::TallerResults, Self::ShorterResults, Self::TallerTerminal, Self::ShorterTerminal, Self::EnlargeFirstPane, Self::EnlargeSecondPane,
         Self::FocusOtherPane,
         Self::MoveTabToOtherPane,
         Self::SearchEverywhere,
@@ -1647,6 +1649,8 @@ impl CommandId {
             Self::NarrowExplorer => "Narrow Explorer",
             Self::TallerResults => "Make Results Taller",
             Self::ShorterResults => "Make Results Shorter",
+            Self::TallerTerminal => "Make Terminal Taller",
+            Self::ShorterTerminal => "Make Terminal Shorter",
             Self::EnlargeFirstPane => "Enlarge Left / Top Pane",
             Self::EnlargeSecondPane => "Enlarge Right / Bottom Pane",
             Self::FocusOtherPane => "Focus Other Pane",
@@ -3885,6 +3889,7 @@ impl Session {
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
             CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.has_tree()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().shown()).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
                 (None, _) => Some("The file panel is not split"),
                 (_, None) => Some("No tab is open"),

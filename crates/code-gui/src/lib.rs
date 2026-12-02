@@ -780,6 +780,8 @@ pub struct PaneGeom {
 pub enum Drag {
     Explorer,
     Results,
+    /// The terminal panel's top edge.
+    Terminal,
     Split,
     Annotations { pane: u8, tab: TabId, key: code_core::text::SnapshotKey },
     Tab { id: TabId, x: f32, y: f32, moved: bool },
@@ -1038,6 +1040,11 @@ impl ReaderView {
                 self.layout.results_permille = step(self.layout.results_permille.unwrap_or(shown), 50, 950);
             }
             Panel::FirstPane => self.layout.split_permille = step(self.layout.split_permille.unwrap_or(500), 100, 900),
+            Panel::Terminal => {
+                let available = self.terminal_room().1.max(1.0);
+                let shown = (self.terminal_height() / available * 1000.0).round() as u32;
+                self.layout.terminal_permille = step(self.layout.terminal_permille.unwrap_or(shown), 50, 950);
+            }
         }
         self.dispatch(Command::SetLayout(self.layout), cx);
     }
@@ -4627,7 +4634,7 @@ impl ReaderView {
         match self.drag.or(self.hover_divider) {
             Some(Drag::Explorer | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split) if self.session.state().split() == Some(Split::Columns) => Some(gpui::CursorStyle::ResizeLeftRight),
-            Some(Drag::Split | Drag::Results) => Some(gpui::CursorStyle::ResizeUpDown),
+            Some(Drag::Split | Drag::Results | Drag::Terminal) => Some(gpui::CursorStyle::ResizeUpDown),
             None if self.link.is_some() || self.run_hovered().is_some() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover => Some(gpui::CursorStyle::PointingHand),
             None if self.text_hover && self.modal.is_none() => Some(gpui::CursorStyle::IBeam),
             _ => None,
@@ -4837,6 +4844,9 @@ impl ReaderView {
             }
         }
         let below_toolbar = y >= toolbar_h() + line_h() && y < self.panel_top.min(self.body_bottom());
+        if self.on_terminal_edge(gpui::point(px(x), px(y))) {
+            return Some(Drag::Terminal);
+        }
         if self.panel_top < f32::MAX && near(y, self.panel_top) {
             return Some(Drag::Results);
         }
@@ -4871,6 +4881,11 @@ impl ReaderView {
             Drag::Results => {
                 let bottom = self.body_bottom();
                 self.layout.results_permille = permille(((bottom - y) / (bottom - top).max(1.0)).clamp(0.05, 0.95));
+            }
+            Drag::Terminal => {
+                if !self.session.state().terminal().shown() { self.drag = None; return; }
+                let (bottom, available) = self.terminal_room();
+                self.layout.terminal_permille = permille(((bottom - y) / available.max(1.0)).clamp(0.05, 0.95));
             }
             Drag::Split => {
                 let k = match self.session.state().split() {
@@ -4924,7 +4939,7 @@ impl ReaderView {
                 }
             }
             Some(Drag::Tab { .. } | Drag::Scrollbar { .. } | Drag::Tree { .. }) | None => {}
-            Some(Drag::Explorer | Drag::Results | Drag::Split) => self.dispatch(Command::SetLayout(self.layout), cx),
+            Some(Drag::Explorer | Drag::Results | Drag::Split | Drag::Terminal) => self.dispatch(Command::SetLayout(self.layout), cx),
         }
         self.tab_drop = None;
         cx.notify();

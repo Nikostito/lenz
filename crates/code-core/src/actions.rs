@@ -21,6 +21,8 @@ pub enum Panel {
     Results,
     /// The first (left or top) of the split file panes.
     FirstPane,
+    /// The terminal panel below the files.
+    Terminal,
 }
 
 /// Interface requests whose inputs and layout belong to the frontend.
@@ -441,6 +443,7 @@ impl Session {
             CommandId::Unsplit => Command::Unsplit,
             CommandId::WidenExplorer | CommandId::NarrowExplorer => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Explorer, grow: id == CommandId::WidenExplorer }),
             CommandId::TallerResults | CommandId::ShorterResults => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Results, grow: id == CommandId::TallerResults }),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Terminal, grow: id == CommandId::TallerTerminal }),
             CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::FirstPane, grow: id == CommandId::EnlargeFirstPane }),
             CommandId::FocusOtherPane => Command::FocusPane(1 - state.focused_pane()),
             CommandId::MoveTabToOtherPane => match state.active() {
@@ -641,7 +644,7 @@ impl CommandId {
     pub fn group(self) -> CommandGroup {
         use CommandGroup as G;
         match self {
-            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal => return G::Terminal,
+            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::TallerTerminal | Self::ShorterTerminal => return G::Terminal,
             Self::RecoverDrafts | Self::RecheckSave | Self::ConfirmRecheckedSave | Self::SaveWithoutFormatting | Self::ResolveExternalChange => return G::Recovery,
             Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp => return G::FileLocation,
             Self::NewWindow => return G::New,
@@ -690,7 +693,7 @@ impl CommandId {
             | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RunExplorerTests
             | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted
             | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile | Self::AnnotateBlame | Self::InlineBlame | Self::CloseAnnotations | Self::NarrowAnnotations | Self::WidenAnnotations | Self::ShowCommit | Self::ShowCommitDiff | Self::CopyRevision | Self::SplitRight | Self::SplitDown | Self::Unsplit
-            | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane => G::View,
+            | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::TallerTerminal | Self::ShorterTerminal | Self::EnlargeFirstPane | Self::EnlargeSecondPane => G::View,
             Self::GitBranches | Self::NewBranch | Self::CheckoutRevision | Self::ShowLocalChanges | Self::CompareWithRevision | Self::CompareWithBase
             | Self::ShowBranchChanges | Self::CompareWithWorktree | Self::ResolveConflicts => G::Git,
             Self::GoToLine | Self::GoToTest | Self::CreateTest | Self::FocusBreadcrumbs | Self::Back | Self::Forward | Self::ToggleBookmark
