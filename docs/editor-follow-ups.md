@@ -1536,7 +1536,7 @@ to line bounds in both adapters; document bounds and Shift selection share core 
 - **Added:** run controls next to RSpec and Minitest tests, found in Lenz's own syntax tree (no language server),
   and a **Run** menu: Run Test at Caret, Run Tests in File, Rerun Last / Failed, Stop, Show Test Difference, Show
   Test Results, Next / Previous Test Failure, Run Tests for Local / Branch Changes, and the setting Open Lenz Diff on
-  Test Value Mismatch (off). Runs start their program directly in a reusable **Tests** terminal tab; a bundled
+  Test Value Mismatch (on by default). Runs start their program directly in a reusable **Tests** terminal tab; a bundled
   reporter loaded through `RUBYOPT` writes results to a private file without changing the run's output. See
   [testing](code/testing.md).
 - **Design:** behaviour, availability, result marks and the Lenz Diff handoff are in the core

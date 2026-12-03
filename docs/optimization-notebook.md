@@ -2890,7 +2890,8 @@ probes alternating baseline/change on one 4-CPU Linux container; medians of each
   The core lookup covers only visible rows. **Unsuccessful:** shaping each distinct mark once per frame and painting
   it on every row was within noise of the current code (spec 344/322/318 against 557/279/306 µs; the ordinary file,
   identical in both, also moved by ~30 µs), so it was reverted.
-- **Pending user agreement:** the test-file parse and frame costs above are deliberate tradeoffs of the feature.
+- **Accepted (2026-12-03):** the maintainer agreed to the test-file parse and frame costs above as deliberate
+  tradeoffs of the feature.
 - **Not measured:** TUI draw cost with controls; TUI settled memory was bimodal on both sides earlier (44 vs 53
   MiB) and stays inconclusive; native macOS, Wayland, a hardware GPU.
 
