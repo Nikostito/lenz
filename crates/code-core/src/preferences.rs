@@ -246,7 +246,7 @@ impl Formatter {
     }
 }
 
-fn runnable(file: &Path) -> bool {
+pub(crate) fn runnable(file: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(file) else { return false };
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt; meta.is_file() && meta.permissions().mode() & 0o111 != 0 }

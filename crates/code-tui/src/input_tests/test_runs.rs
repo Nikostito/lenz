@@ -16,15 +16,7 @@ fn fake_rspec(root: &Path) {
         format!(r#"{{"event":"example","file":"{}","line":8,"name":"Api passes","status":"passed"}}"#, file.display()),
         r#"{"event":"finish","examples":2,"failures":1}"#.to_owned(),
     ];
-    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\n");
-    for line in report {
-        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
-    }
-    script.push_str("echo '2 examples, 1 failure'\nexit 1\n");
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    std::fs::write(root.join("bin/rspec"), script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    code_core::test_run::fake_rspec(root, &report, false, "2 examples, 1 failure");
 }
 
 fn controls(state: &State) -> Vec<(usize, char)> {
@@ -99,7 +91,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
 
     // With the caret on a control's line (and nothing more specific to say), the status bar names what it runs.
     a.dispatch(Command::Select(Selection { anchor: SPEC.find("  it \"matches\"").unwrap(), head: SPEC.find("  it \"matches\"").unwrap() }));
-    assert_eq!(a.caret_test_tooltip().as_deref(), Some("Run “Api matches”"));
+    assert_eq!(a.session.caret_test_tooltip().as_deref(), Some("Run “Api matches”"));
     assert!(draw_screen(&mut a, 100, 30).contains("Run “Api matches”"));
 
     // A click under an open dialog runs nothing.

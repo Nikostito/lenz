@@ -32,6 +32,16 @@ impl Framework {
             TestStyle::Spec => Framework::RSpec,
         }
     }
+
+    /// The runner of project-relative `rel` by its name and place alone, when that names a test file: `_spec.rb`
+    /// as [`Framework::of`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
+    /// `test_helper.rb`) and other files are not tests: `None`.
+    pub fn of_file(rel: &str) -> Option<Framework> {
+        let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
+        let stem = name.strip_suffix(".rb")?;
+        if stem.ends_with("_spec") { return Some(Framework::of(TestStyle::Spec, rel)); }
+        (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(Framework::Minitest)
+    }
 }
 
 /// The tests of one tab's text.
@@ -147,10 +157,6 @@ impl TabTests {
         }).collect();
         TabTests { items: self.items.clone(), lines, version: next.key().version }
     }
-
-    pub fn bytes(&self) -> usize {
-        self.lines.len() * size_of::<(u32, u32)>()
-    }
 }
 
 /// A test's name for status text and terminal titles: its own description, or the file for a whole-file run.
@@ -182,11 +188,25 @@ mod tests {
     }
 
     #[test]
+    fn test_files_are_known_by_name_and_helpers_are_not_tests() {
+        assert_eq!(Framework::of_file("spec/models/post_spec.rb"), Some(Framework::RSpec));
+        assert_eq!(Framework::of_file("test/models/post_spec.rb"), Some(Framework::Minitest), "spec syntax in a test folder");
+        assert_eq!(Framework::of_file("test/models/post_test.rb"), Some(Framework::Minitest));
+        assert_eq!(Framework::of_file("test/test_post.rb"), Some(Framework::Minitest));
+        for not_a_test in ["test/test_helper.rb", "spec/spec_helper.rb", "spec/rails_helper.rb", "app/models/post.rb", "spec/post_spec.txt"] {
+            assert_eq!(Framework::of_file(not_a_test), None, "{not_a_test}");
+        }
+    }
+
+    #[test]
     fn lookups_use_the_current_lines() {
         let t = parsed("describe 'a' do\n  it 'b' do\n    x\n  end\n\n  it 'c' do; end\nend\n", 1);
         assert_eq!(t.starting(0).map(|t| t.item.name.as_str()), Some("a"));
         assert_eq!(t.at(2).map(|t| t.item.name.as_str()), Some("a b"));
+        assert_eq!(t.starting(1).map(|t| t.item.name.as_str()), Some("a b"));
+        assert!(t.starting(2).is_none());
         assert_eq!(t.at(4).map(|t| t.item.name.as_str()), Some("a"));
+        assert_eq!(t.at(5).map(|t| t.item.name.as_str()), Some("a c"));
         assert_eq!(t.starting_in(1..6).map(|t| t.first_line).collect::<Vec<_>>(), [1, 5]);
         assert!(t.at(9).is_none());
     }

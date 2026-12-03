@@ -59,26 +59,6 @@ pub struct TestItems {
     pub syntax_errors: bool,
 }
 
-impl TestItems {
-    pub fn bytes(&self) -> usize {
-        self.items.capacity() * size_of::<TestItem>() + self.items.iter().map(|t| t.name.capacity() + t.method.as_ref().map_or(0, String::capacity)).sum::<usize>()
-    }
-
-    /// The outermost item whose run control is on `line`.
-    pub fn starting(&self, line: usize) -> Option<&TestItem> {
-        let i = self.items.partition_point(|t| (t.first_line as usize) < line);
-        self.items.get(i).filter(|t| t.first_line as usize == line)
-    }
-
-    /// The innermost item spanning `line`: what "run the test at the caret" runs.
-    pub fn at(&self, line: usize) -> Option<&TestItem> {
-        // Source order puts a group before its contents, so the last item starting at or before `line` that spans
-        // it is the innermost.
-        let end = self.items.partition_point(|t| (t.first_line as usize) <= line);
-        self.items[..end].iter().rev().find(|t| t.last_line as usize >= line)
-    }
-}
-
 /// RSpec's (and Minitest spec's) group methods; `x` and `f` prefixes skip and focus.
 const GROUPS: &[&str] = &["describe", "context", "feature", "example_group", "xdescribe", "xcontext", "xfeature", "fdescribe", "fcontext", "ffeature"];
 /// Example methods.
@@ -238,7 +218,7 @@ fn call<'t>(g: &Grammar, node: Node<'t>, src: &[u8], scope: Scope, out: &TestIte
     let body = block.and_then(|b| b.child_by_field_id(g.body));
     let first_arg = node.child_by_field_id(g.arguments).and_then(|a| a.named_child(0));
     if SHARED.contains(&method) { return if block.is_some() { Visit::Shared } else { Visit::Plain }; }
-    let (first_line, last_line) = lines(node);
+    let (first_line, last_line) = super::lines_of(node);
     if GROUPS.contains(&method) && block.is_some() {
         let own = first_arg.map(|a| description(a, src)).unwrap_or_default();
         let name = joined(scope.group.map(|g| out.items[g as usize].name.as_str()), &own);
@@ -271,7 +251,7 @@ fn unit_class(g: &Grammar, node: Node, src: &[u8], scope: Scope) -> Option<TestI
     let own = name.rsplit("::").next().unwrap_or(name);
     let is_case = ["Test", "TestCase", "Spec"].iter().any(|s| base.ends_with(s)) || own.ends_with("Test");
     if !is_case { return None; }
-    let (first_line, last_line) = lines(node);
+    let (first_line, last_line) = super::lines_of(node);
     Some(TestItem { style: TestStyle::Unit, kind: TestKind::Group, first_line, last_line, name: bounded(name.to_owned()), method: None, parent: scope.group })
 }
 
@@ -280,17 +260,9 @@ fn test_method(g: &Grammar, node: Node, src: &[u8], scope: Scope, out: &TestItem
     let unit = scope.unit?;
     let method = node.child_by_field_id(g.name)?.utf8_text(src).ok()?;
     if !method.starts_with("test_") { return None; }
-    let (first_line, last_line) = lines(node);
+    let (first_line, last_line) = super::lines_of(node);
     let name = bounded(format!("{}#{method}", out.items[unit as usize].name));
     Some(TestItem { style: TestStyle::Unit, kind: TestKind::Example, first_line, last_line, name, method: Some(method.to_owned()), parent: Some(unit) })
-}
-
-/// A node's first and last line; a node ending at a line's start ends on the line before.
-fn lines(node: Node) -> (u32, u32) {
-    let first = node.start_position().row as u32;
-    let end = node.end_position();
-    let last = if end.column == 0 && end.row > 0 { end.row - 1 } else { end.row } as u32;
-    (first, last.max(first))
 }
 
 /// How a group or example argument reads in a test's name: a string's text without its quotes (interpolation
@@ -500,19 +472,6 @@ end
             ('g', 10, 12, "OuterTest within", None, Some(4)),
             ('e', 11, 11, "OuterTest within works", None, Some(5)),
         ]);
-    }
-
-    #[test]
-    fn lookup_finds_the_control_line_and_the_innermost_test_at_a_line() {
-        let src = "describe 'a' do\n  it 'b' do\n    x\n  end\n\n  it 'c' do; end\nend\n";
-        let items = find_in(src);
-        assert_eq!(items.starting(0).map(|t| t.name.as_str()), Some("a"));
-        assert_eq!(items.starting(1).map(|t| t.name.as_str()), Some("a b"));
-        assert_eq!(items.starting(2), None);
-        assert_eq!(items.at(2).map(|t| t.name.as_str()), Some("a b"));
-        assert_eq!(items.at(4).map(|t| t.name.as_str()), Some("a"));
-        assert_eq!(items.at(5).map(|t| t.name.as_str()), Some("a c"));
-        assert_eq!(items.at(7), None);
     }
 
     #[test]

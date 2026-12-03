@@ -24,6 +24,13 @@ pub struct Target {
     pub lines: Vec<u32>,
 }
 
+impl Target {
+    /// All of `file`'s tests.
+    pub fn whole(file: PathBuf, framework: Framework) -> Target {
+        Target { file, line: None, framework, selector: None, lines: Vec::new() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selector {
     /// `def test_saves` or Rails' `test "saves"` (as `test_saves`).
@@ -59,15 +66,12 @@ impl Runners {
     /// open folder), else the folder holding its `spec`/`test` folder, else its own folder.
     pub fn of(file: &Path, stop: Option<&Path>) -> Runners {
         let within = |dir: &Path| stop.is_none_or(|s| dir.starts_with(s));
-        let gemfile = file.ancestors().skip(1).take_while(|d| within(d)).find(|d| d.join("Gemfile").is_file() || d.join("gems.rb").is_file());
+        let gemfile = file.ancestors().skip(1).take_while(|d| within(d)).find(|d| crate::semantics::provider::gemfile_in(d).is_some());
         let root = gemfile.map(Path::to_path_buf).or_else(|| {
             file.ancestors().skip(1).find(|d| d.file_name().is_some_and(|n| n == "spec" || n == "test")).and_then(Path::parent).map(Path::to_path_buf)
         }).or_else(|| file.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let executable = |p: PathBuf| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        };
-        Runners { gemfile: gemfile.is_some(), bin_rspec: executable(root.join("bin/rspec")), bin_rails: executable(root.join("bin/rails")), root }
+        let executable = |rel: &str| crate::preferences::runnable(&root.join(rel));
+        Runners { gemfile: gemfile.is_some(), bin_rspec: executable("bin/rspec"), bin_rails: executable("bin/rails"), root }
     }
 
     fn relative(&self, file: &Path) -> String {
@@ -163,6 +167,23 @@ fn regex_escape(text: &str) -> String {
         }
     }
     out
+}
+
+/// A stand-in `bin/rspec` under `root`, for tests: it appends its arguments (with `cwd`, also `cwd=` its folder) to
+/// `root/args`, writes the `report` lines where Lenz's reporter would, prints `output` and exits failing.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fake_rspec(root: &Path, report: &[String], cwd: bool, output: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\n");
+    if cwd { script.push_str("printf 'cwd=%s\\n' \"$PWD\" >> \"$(dirname \"$0\")/../args\"\n"); }
+    for line in report {
+        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
+    }
+    if !output.is_empty() { script.push_str(&format!("echo '{output}'\n")); }
+    script.push_str("exit 1\n");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), script).unwrap();
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[cfg(test)]

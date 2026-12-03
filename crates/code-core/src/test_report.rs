@@ -23,12 +23,8 @@ const CHUNK: usize = 64 << 10;
 /// path containing whitespace is refused (`InvalidInput`) rather than handed to a run it would break.
 pub(crate) fn install(cache_dir: &Path) -> std::io::Result<PathBuf> {
     use sha2::{Digest, Sha256};
-    use std::fmt::Write;
     let digest = Sha256::digest(REPORTER.as_bytes());
-    let mut short = String::with_capacity(12);
-    for byte in digest.iter().take(6) {
-        let _ = write!(short, "{byte:02x}");
-    }
+    let short = crate::index_cache::hex(digest.get(..6).unwrap_or_default());
     let path = cache_dir.join(format!("lenz-test-reporter-{short}.rb"));
     if path.as_os_str().as_encoded_bytes().iter().any(u8::is_ascii_whitespace) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "RUBYOPT cannot name a path with whitespace"));
@@ -141,11 +137,15 @@ impl Reader {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(events),
             Err(e) => return Err(e),
         };
-        if file.metadata()?.len() < self.offset {
+        let len = file.metadata()?.len();
+        if len < self.offset {
             // Replaced or truncated: a new report starts.
             self.offset = 0;
             self.partial.clear();
             self.skipping = false;
+        }
+        if len == self.offset {
+            return Ok(events);
         }
         file.seek(SeekFrom::Start(self.offset))?;
         let mut chunk = vec![0; CHUNK];

@@ -80,8 +80,8 @@ pub enum InterfaceAction {
     CompareWithBase,
     /// Start Lenz Diff on the two explorer entries marked (with the highlighted one).
     CompareSelected,
-    /// Create Test's path prompt, filled with [`crate::session::Session::create_test_proposal`]; Enter sends
-    /// `Command::CreateTestAt`.
+    /// Create Test's path prompt, filled with [`crate::session::Session::create_test_proposal`] (the catalog sends
+    /// `Command::CreateTest` instead when there is none); Enter sends `Command::CreateTestAt`.
     CreateTest,
     /// Lenz Diff on the failed test comparison: the adapter launches [`crate::session::Session::test_difference_launch`].
     ShowTestDifference,
@@ -393,6 +393,8 @@ impl Session {
             CommandId::CopyPathLine => Command::CopyPath { line: true },
             CommandId::CopyReference => Command::CopyReference,
             CommandId::GoToTest => Command::GoToTest,
+            // Without a proposal there is nothing to edit: the command says why.
+            CommandId::CreateTest if self.create_test_proposal().is_err() => Command::CreateTest,
             CommandId::CreateTest => return CatalogAction::Interface(InterfaceAction::CreateTest),
             CommandId::RunTestAtCaret => Command::RunTests(crate::session::RunScope::Caret),
             CommandId::RunTestsInFile => Command::RunTests(crate::session::RunScope::File),
@@ -674,9 +676,6 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
-            Self::RunTestAtCaret | Self::RunTestsInFile | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
-            | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
-            | Self::OpenDiffOnMismatch => return G::Run,
             _ => {}
         }
         match self {

@@ -900,7 +900,7 @@ impl App {
         );
         let message = self.session.status_message();
         // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
-        let message = if message.is_empty() { self.caret_test_tooltip().unwrap_or(message) } else { message };
+        let message = if message.is_empty() { self.session.caret_test_tooltip().unwrap_or(message) } else { message };
         line(
             frame.buffer_mut(),
             message_rect,
@@ -911,16 +911,6 @@ impl App {
         if !message.is_empty() {
             geometry.controls.push((CommandId::StatusDetails, message_rect));
         }
-    }
-
-    /// What the caret line's test run control runs and its last result (`None`: no control there).
-    pub(crate) fn caret_test_tooltip(&self) -> Option<String> {
-        let state = self.session.state();
-        let tab = state.active()?;
-        let view = state.view(tab.id())?;
-        if !view.tests().is_some_and(|t| !t.is_empty()) { return None; }
-        let line = view.snapshot().line_of(tab.selection()?.head);
-        state.test_control_tooltip(tab.id(), line)
     }
 
     fn draw_tree(&mut self, frame: &mut ratatui::Frame, area: Rect, p: &Palette) {
@@ -2028,9 +2018,10 @@ fn marker_cells(state: &State, pane: u8) -> u16 {
 /// file, so its gutter is unchanged), and none when it would leave the text fewer than 8 columns: the glyphs go first.
 fn run_cells(state: &State, pane: u8, width: u16) -> u16 {
     if marker_cells(state, pane) == 0 { return 0; }
-    let Some(view) = state.shown(pane).and_then(|t| state.view(t.id())) else { return 0 };
+    let Some(tab) = state.shown(pane) else { return 0 };
+    let Some(view) = state.view(tab.id()) else { return 0 };
     let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS;
-    u16::from(width >= gutter + 1 + 8 && view.tests().is_some_and(|t| !t.is_empty()))
+    u16::from(width >= gutter + 1 + 8 && state.has_test_controls(tab.id()))
 }
 
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
@@ -2610,8 +2601,7 @@ fn draw_pane(
         geometry.hits.retain(|h| h.y != y);
         geometry.rows.retain(|(cy, ..)| *cy != y);
         geometry.runs.retain(|(cy, _)| *cy != y);
-        let pinned_controls = if run > 0 { state.test_controls(tab.id(), r.line..r.line + 1) } else { Vec::new() };
-        let control = pinned_controls.first().filter(|c| c.line == r.line && r.index == 0);
+        let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
         if control.is_some() { geometry.runs.push((y, r.line)); }
         // The pinned line covers the whole row: nothing of the scrolled line beneath shows past its end.
         let row = Rect::new(area.x, y, geometry.text.right().saturating_sub(area.x), 1);
@@ -2627,7 +2617,7 @@ fn draw_pane(
             y,
             area.x,
             true,
-            (run, control),
+            (run, control.as_ref()),
             &mut geometry.hits,
             p,
         );

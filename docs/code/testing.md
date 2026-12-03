@@ -61,9 +61,14 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 Tests run from the saved file. A file with unsaved edits is refused with “Save the file first” rather than being
 saved for you. One run happens at a time.
 
+A whole file runs by its name when no open tab has parsed it: `_spec.rb` is RSpec (Minitest's spec syntax under
+`test/`), `_test.rb` and `test_*.rb` are Minitest. Test support such as `spec_helper.rb`, `rails_helper.rb` and
+`test_helper.rb` is not a test: Run Tests refuses it, and the changes commands skip it. Changed file names may hold
+any characters.
+
 ## How a run starts
 
-The run's folder is the nearest folder above the test holding a `Gemfile` (inside the open folder); without one,
+The run's folder is the nearest folder above the test holding a `Gemfile` or `gems.rb` (inside the open folder); without one,
 the folder holding `spec/` or `test/`. Lenz starts the program directly in a terminal tab named **Tests** (no
 shell, so nothing is quoted or expanded), and the keyboard stays in the editor:
 

@@ -62,29 +62,28 @@ fn num_w() -> f32 { 56.0 * font_size() / 13.0 + fold_w() }
 /// The Ruby test run controls' column, left of the gutter, in a pane whose tab has tests ([`PaneGeom::run`]).
 fn run_w() -> f32 { 22.0 * font_size() / 13.0 }
 
-/// A test run mark drawn as a shape filling most of a line (font glyphs such as ▶ and ✓ draw small and vary by font):
-/// ▶ a triangle, ● a dot, ✓ a check, ✗ a cross, ○ a ring; centred on (`x`, `y`).
-fn paint_run_mark(window: &mut Window, x: f32, y: f32, line_h: f32, glyph: char, color: u32) {
+/// A test run mark drawn as a shape filling most of a line, larger than the text (font glyphs such as ▶ and ✓ draw
+/// small and vary by font): not run a triangle, running a dot, passed a check, failed a cross, skipped a ring;
+/// centred on (`x`, `y`).
+fn paint_run_mark(window: &mut Window, x: f32, y: f32, line_h: f32, mark: code_core::test_results::Mark, color: u32) {
+    use code_core::test_results::{Mark, Outcome};
     let r = (line_h * 0.36).max(3.0);
-    let color = gpui::Hsla::from(gpui::rgb(color));
+    let color = lenz_gpui::color(color);
     let at = |dx: f32, dy: f32| gpui::point(px(x + dx * r), px(y + dy * r));
     let stroke = px((line_h / 7.0).max(1.5));
-    let path = match glyph {
-        '▶' => { let mut p = gpui::PathBuilder::fill(); p.move_to(at(-0.75, -1.0)); p.line_to(at(1.0, 0.0)); p.line_to(at(-0.75, 1.0)); p.close(); p }
-        '✓' => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.95, 0.05)); p.line_to(at(-0.3, 0.7)); p.line_to(at(0.95, -0.75)); p }
-        '✗' => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.75, -0.75)); p.line_to(at(0.75, 0.75)); p.move_to(at(0.75, -0.75)); p.line_to(at(-0.75, 0.75)); p }
-        _ => {
-            // ● and ○: a filled or outlined circle.
-            let d = if glyph == '●' { r * 1.5 } else { r * 1.7 };
-            let bounds = Bounds { origin: gpui::point(px(x - d / 2.0), px(y - d / 2.0)), size: gpui::size(px(d), px(d)) };
-            let (bg, border) = if glyph == '●' { (color, px(0.0)) } else { (gpui::transparent_black(), stroke) };
-            window.paint_quad(gpui::quad(bounds, px(d / 2.0), bg, border, color, Default::default()));
-            return;
-        }
+    let circle = |window: &mut Window, d: f32, bg: gpui::Hsla, border: Pixels| {
+        let bounds = Bounds { origin: gpui::point(px(x - d / 2.0), px(y - d / 2.0)), size: gpui::size(px(d), px(d)) };
+        window.paint_quad(gpui::quad(bounds, px(d / 2.0), bg, border, color, Default::default()));
+    };
+    let path = match mark {
+        Mark::NotRun => { let mut p = gpui::PathBuilder::fill(); p.move_to(at(-0.75, -1.0)); p.line_to(at(1.0, 0.0)); p.line_to(at(-0.75, 1.0)); p.close(); p }
+        Mark::Ended(Outcome::Passed) => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.95, 0.05)); p.line_to(at(-0.3, 0.7)); p.line_to(at(0.95, -0.75)); p }
+        Mark::Ended(Outcome::Failed | Outcome::Error) => { let mut p = gpui::PathBuilder::stroke(stroke); p.move_to(at(-0.75, -0.75)); p.line_to(at(0.75, 0.75)); p.move_to(at(0.75, -0.75)); p.line_to(at(-0.75, 0.75)); p }
+        Mark::Running => return circle(window, r * 1.5, color, px(0.0)),
+        Mark::Ended(Outcome::Skipped) => return circle(window, r * 1.7, gpui::transparent_black(), stroke),
     };
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }
-/// Run marks draw this much larger than the text, centred in their row: they are click targets, not text.
 /// A scrollbar's shortest thumb, and its track's mark cells: one per 3 px.
 const THUMB_MIN: f32 = 16.0;
 fn track_cells(len: f32) -> usize { (len / 3.0).floor().max(0.0) as usize }
@@ -1453,13 +1452,11 @@ impl ReaderView {
                         self.modal = Some(Modal::RenameTerminal { id, input: tab.label().into(), selected: true, error: None });
                     }
                 }
-                InterfaceAction::CreateTest => match self.session.create_test_proposal() {
-                    Ok((input, _)) => {
-                        self.modal_scroll.set(0);
-                        self.modal = Some(Modal::CreateTest { input, selected: false, error: None });
-                    }
-                    Err(_) => self.dispatch(Command::CreateTest, cx),
-                },
+                InterfaceAction::CreateTest => {
+                    let input = self.session.create_test_proposal().map(|(path, _)| path).unwrap_or_default();
+                    self.modal_scroll.set(0);
+                    self.modal = Some(Modal::CreateTest { input, selected: false, error: None });
+                }
                 InterfaceAction::PasteTerminalPath => {
                     let answer = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: true, multiple: true, prompt: Some("Insert Path into Terminal".into()) });
                     let terminal = self.session.state().terminal().active().map(|t| t.id());
@@ -3751,8 +3748,7 @@ impl ReaderView {
                 rows.get(row).filter(|r| r.index == 0)?.line
             }
         };
-        let control = state.test_controls(tab.id(), line..line + 1).into_iter().next()?;
-        Some((g.pane, control))
+        Some((g.pane, state.test_control(tab.id(), line)?))
     }
 
     fn current_source_geometry(&self, tab: &Tab) -> bool {
@@ -6791,20 +6787,26 @@ impl Render for ReaderView {
             let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
                 .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
             // Test run controls (viewport only): beside each test's first line below the band, and beside the sticky
-            // lines over it. Row, 0-based line, glyph and colour.
-            let runs: Vec<(f32, usize, char, u32)> = match tab {
+            // lines over it. Row, 0-based line, mark and colour.
+            let runs: Vec<(f32, usize, code_core::test_results::Mark, u32)> = match tab {
                 Some(t) if g.run > 0.0 && !transient => {
-                    let shown = |r: &&TextRow| r.number > 0 && r.y >= band;
-                    let (lo, hi) = rows.iter().filter(shown).fold((usize::MAX, 0), |(lo, hi), r| (lo.min(r.number as usize - 1), hi.max(r.number as usize)));
-                    let below = if lo < hi { state.test_controls(t.id(), lo..hi) } else { Vec::new() };
-                    let below = below.into_iter().filter_map(|c| rows.iter().filter(shown).find(|r| r.number as usize == c.line + 1).map(|r| (r.y, c)));
-                    let pinned = sticky.iter().filter_map(|(line, row)| state.test_controls(t.id(), *line..*line + 1).into_iter().next().map(|c| (row.y, c)));
-                    pinned.chain(below).map(|(y, c)| (y, c.line, c.mark.glyph(), c.color(&palette, palette.bg))).collect()
+                    // Each shown line's first row, in line order.
+                    let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
+                    let below = match (starts.first(), starts.last()) {
+                        (Some(&(lo, _)), Some(&(hi, _))) => state.test_controls(t.id(), lo..hi + 1),
+                        _ => Vec::new(),
+                    };
+                    let below = below.into_iter().filter_map(|c| {
+                        let at = starts.partition_point(|&(line, _)| line < c.line);
+                        starts.get(at).filter(|&&(line, _)| line == c.line).map(|&(_, y)| (y, c))
+                    });
+                    let pinned = sticky.iter().filter_map(|(line, row)| state.test_control(t.id(), *line).map(|c| (row.y, c)));
+                    pinned.chain(below).map(|(y, c)| (y, c.line, c.mark, c.color(&palette, palette.bg))).collect()
                 }
                 _ => Vec::new(),
             };
             #[cfg(feature = "test-support")]
-            painted_runs.extend(runs.iter().map(|&(_, line, glyph, color)| (g.pane, line, glyph, color)));
+            painted_runs.extend(runs.iter().map(|&(_, line, mark, color)| (g.pane, line, mark.glyph(), color)));
             let hovered = self.ann_hovered().and_then(|(_, t, line)| Some(self.session.annotation(t, line)?.commit.sha.clone()));
             let ann: Vec<(f32, String, Option<f32>, bool)> = match tab {
                 Some(t) if g.ann > 0.0 && !transient => rows.iter().filter(|r| r.number > 0 && r.y >= band).filter_map(|r| {
@@ -6968,10 +6970,8 @@ impl Render for ReaderView {
             let state = self.session.state();
             let tooltip = state.test_control_tooltip(state.shown(pane)?.id(), control.line)?;
             let fits = ((self.width - 24.0) / self.char_w).floor().max(1.0) as usize;
-            let label = if tooltip.chars().count() > fits {
-                tooltip.chars().take(fits.saturating_sub(1)).chain(std::iter::once('…')).collect()
-            } else { tooltip };
-            let w = label.chars().count() as f32 * self.char_w + 16.0;
+            let label = code_core::chrome::ellipsize(&tooltip, fits);
+            let w = lenz_content::wrap::width(&label) as f32 * self.char_w + 16.0;
             let x = (f32::from(at.x) + 12.0).min(self.width - w - 4.0).max(0.0);
             Some((x, f32::from(at.y) + 16.0, w, label))
         });
@@ -7254,8 +7254,8 @@ impl Render for ReaderView {
                                 let column = Bounds { origin: gpui::point(px(rx), px(ty)), size: gpui::size(px(g.run), text.size.height) };
                                 let cx_ = rx + g.run / 2.0;
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
-                                    for &(row, _, glyph, color) in &f.runs {
-                                        paint_run_mark(window, cx_, ty + (row + 0.5) * m.line_h, m.line_h, glyph, color);
+                                    for &(row, _, mark, color) in &f.runs {
+                                        paint_run_mark(window, cx_, ty + (row + 0.5) * m.line_h, m.line_h, mark, color);
                                     }
                                 });
                             }
@@ -7760,7 +7760,7 @@ struct PaneFrame {
     /// The same on the sticky lines pinned over them.
     sticky_change: Vec<(f32, char, u32)>,
     /// Test run controls: row (in lines from the top, sticky lines included), 0-based line, glyph and colour.
-    runs: Vec<(f32, usize, char, u32)>,
+    runs: Vec<(f32, usize, code_core::test_results::Mark, u32)>,
     /// The linked identifier's row and display range.
     link: Option<(f32, std::ops::Range<usize>)>,
     /// Underlines (mutable) and strikethroughs (deprecated): row, display range, colour, modifier bits.

@@ -183,6 +183,10 @@ pub struct Tab {
     pub(crate) exit: Option<Exit>,
 }
 impl Tab {
+    /// A new tab that has not started: a shell unless a program is set.
+    pub(crate) fn new(id: Id, label: String, cwd: PathBuf) -> Self {
+        Tab { id, generation: 0, label, cwd, running: false, starting: false, status: String::new(), error: None, frame: None, program: None, reuse: None, exit: None }
+    }
     pub fn id(&self) -> Id {
         self.id
     }

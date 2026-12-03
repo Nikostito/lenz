@@ -13,15 +13,7 @@ fn fake_rspec(root: &Path) {
         format!(r#"{{"event":"example","file":"{0}/spec/api_spec.rb","line":8,"name":"Api passes","status":"passed"}}"#, root.display()),
         r#"{"event":"finish","examples":2,"failures":1}"#.to_owned(),
     ];
-    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\nprintf 'cwd=%s\\n' \"$PWD\" >> \"$(dirname \"$0\")/../args\"\n");
-    for line in report {
-        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
-    }
-    script.push_str("echo '2 examples, 1 failure'\nexit 1\n");
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    std::fs::write(root.join("bin/rspec"), script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_run::fake_rspec(root, &report, true, "2 examples, 1 failure");
 }
 
 fn marks(s: &Session) -> Vec<(usize, char)> {
@@ -199,18 +191,38 @@ fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
     std::fs::create_dir_all(&root).unwrap();
     fake_rspec(&root);
     let other = "RSpec.describe \"Other\" do\n  it \"works\" do\n  end\nend\n";
-    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC), ("spec/other_spec.rb", other), ("lib/api.rb", "class Api; end\n"), ("README.md", "x\n")], "README.md");
+    let files = [("spec/api_spec.rb", SPEC), ("spec/other_spec.rb", other), ("spec/café_spec.rb", other), ("spec/spec_helper.rb", "\n"), ("lib/api.rb", "class Api; end\n"), ("README.md", "x\n")];
+    let mut s = project_with(&root, &files, "README.md");
     let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success(), "{args:?}");
     git(&["init", "-q"]);
     git(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
     git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
     std::fs::write(root.join("lib/api.rb"), "class Api; def x; end; end\n").unwrap();
     std::fs::write(root.join("README.md"), "changed\n").unwrap();
+    // A helper is no test to run; a name git would quote still runs.
+    std::fs::write(root.join("spec/spec_helper.rb"), "# changed\n").unwrap();
+    std::fs::write(root.join("spec/café_spec.rb"), format!("{other}\n")).unwrap();
     s.dispatch(Command::RunChangedTests { branch: false });
     settle(&mut s, |s| s.state().test_results().running());
     settle(&mut s, |s| !s.state().test_results().running());
     let args = std::fs::read_to_string(root.join("args")).unwrap();
-    assert!(args.starts_with("spec/api_spec.rb\ncwd="), "only the changed source's test: {args}");
+    assert!(args.starts_with("spec/api_spec.rb\nspec/café_spec.rb\ncwd="), "the changed source's test and the changed test: {args}");
+}
+
+/// A runner that cannot start ends its run (with no results) without any more input to the terminal.
+#[test]
+fn a_runner_that_cannot_start_ends_the_run() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/rspec"), "#!/no/such/interpreter\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut s = project_with(&root, &[("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    s.dispatch(Command::RunTests(RunScope::File));
+    assert!(s.state().test_results().running(), "{:?}", s.state().messages);
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(s.state().messages.iter().any(|m| m.contains("no results reported")), "{:?}", s.state().messages);
 }
 
 #[test]

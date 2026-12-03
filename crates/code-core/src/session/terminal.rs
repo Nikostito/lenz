@@ -154,8 +154,8 @@ impl Session {
             Some("Terminal names cannot contain control characters".into())
         } else if label.trim().is_empty() {
             Some("Enter a terminal name".into())
-        } else if label.trim().chars().count() > 128 {
-            Some("Terminal names are limited to 128 characters".into())
+        } else if label.trim().chars().count() > MAX_LABEL {
+            Some(format!("Terminal names are limited to {MAX_LABEL} characters"))
         } else {
             None
         }
@@ -230,20 +230,8 @@ impl Session {
                 self.cancel_close();
                 self.terminals.next += 1;
                 let id = Id(self.terminals.next);
-                self.state.terminal.tabs.push(terminal::Tab {
-                    id,
-                    generation: 0,
-                    label,
-                    cwd: program.cwd.clone(),
-                    running: false,
-                    starting: false,
-                    status: String::new(),
-                    error: None,
-                    frame: None,
-                    program: Some(program),
-                    reuse: (!reuse.is_empty()).then(|| reuse.to_owned()),
-                    exit: None,
-                });
+                let tab = terminal::Tab::new(id, label, program.cwd.clone());
+                self.state.terminal.tabs.push(terminal::Tab { program: Some(program), reuse: (!reuse.is_empty()).then(|| reuse.to_owned()), ..tab });
                 id
             }
         };
@@ -364,20 +352,7 @@ impl Session {
                     .unwrap_or_else(|| {
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
                     });
-                self.state.terminal.tabs.push(terminal::Tab {
-                    id,
-                    generation: 0,
-                    label: format!("Terminal {}", id.0),
-                    cwd,
-                    running: false,
-                    starting: false,
-                    status: String::new(),
-                    error: None,
-                    frame: None,
-                    program: None,
-                    reuse: None,
-                    exit: None,
-                });
+                self.state.terminal.tabs.push(terminal::Tab::new(id, format!("Terminal {}", id.0), cwd));
                 self.state.terminal.active = Some(id);
                 self.state.terminal.shown = true;
                 self.state.terminal.focused = true;
@@ -696,9 +671,7 @@ impl Session {
         };
         tab.running = update.running;
         tab.status = update.status;
-        if update.exit.is_some() {
-            tab.exit = update.exit;
-        }
+        tab.exit = update.exit.or(tab.exit);
         if let Some(frame) = update.frame {
             tab.frame = Some(frame);
         }
@@ -825,15 +798,9 @@ impl Session {
         }
     }
     fn record_terminal_exit(&mut self, id: Id, generation: u64, exit: Option<terminal::Exit>) {
-        if let Some(tab) = self
-            .state
-            .terminal
-            .tabs
-            .iter_mut()
-            .find(|t| t.id == id && t.generation == generation)
-            && exit.is_some()
-        {
-            tab.exit = exit;
+        let Some(exit) = exit else { return };
+        if let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == id && t.generation == generation) {
+            tab.exit = Some(exit);
         }
     }
     pub(super) fn terminal_begin_close_stop(&mut self, ticket: u64) {
@@ -896,11 +863,14 @@ impl Session {
     }
 }
 
-/// A program tab's label, held to the rules Rename applies: one line of at most 128 characters.
+/// The most characters a terminal tab's name may have.
+const MAX_LABEL: usize = 128;
+
+/// A program tab's label, held to the rules Rename applies: one line of at most [`MAX_LABEL`] characters.
 fn program_label(program: &terminal::Program) -> String {
     let line = |text: &str| -> String {
         let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        text.trim().chars().take(128).collect()
+        text.trim().chars().take(MAX_LABEL).collect()
     };
     let label = line(&program.label);
     if !label.is_empty() {

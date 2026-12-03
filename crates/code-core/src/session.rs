@@ -2818,11 +2818,11 @@ impl State {
     pub fn annotation_cols(&self, tab: &Tab) -> usize {
         if tab.annotation_cols() == 0 { 0 } else { self.layout().annotation_cols() }
     }
-    /// Syntax spans for the active document's version, when ready.
     /// The active view's Ruby tests ([`View::tests`]).
     pub fn tests(&self) -> Option<&crate::test_items::TabTests> {
         self.view(self.active?)?.tests()
     }
+    /// Syntax spans for the active document's version, when ready.
     pub fn highlights(&self) -> Option<&Parsed> {
         self.view(self.active?)?.highlights()
     }
@@ -3501,20 +3501,21 @@ const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, o
 /// runs straight from `target/release`, it keeps its build name `lenz` (`lenz-tui`). Only there: installed, `lenz` is
 /// the launcher.
 pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> {
-    let program = exe.with_file_name(if terminal { "lenz-diff-tui" } else { "lenz-diff" });
+    // The build name is also the Cargo package's.
+    let (installed, built) = if terminal { ("lenz-diff-tui", "lenz-tui") } else { ("lenz-diff", "lenz") };
+    let program = exe.with_file_name(installed);
     if program.is_file() {
         return Ok(program.to_string_lossy().into_owned());
     }
     let cargo = exe.parent().and_then(Path::parent).is_some_and(|target| target.join("CACHEDIR.TAG").is_file());
-    let built = exe.with_file_name(if terminal { "lenz-tui" } else { "lenz" });
-    if cargo && built.is_file() {
-        return Ok(built.to_string_lossy().into_owned());
+    if !cargo {
+        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()));
     }
-    if cargo {
-        let package = if terminal { "lenz-tui" } else { "lenz" };
-        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); build it with `cargo build --release -p {package}`", built.display()));
+    let program = exe.with_file_name(built);
+    if !program.is_file() {
+        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); build it with `cargo build --release -p {built}`", program.display()));
     }
-    Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()))
+    Ok(program.to_string_lossy().into_owned())
 }
 
 impl Session {
@@ -4650,7 +4651,7 @@ impl Session {
         // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
         if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
             let mut run = Vec::new();
-            if tab.and_then(|t| self.tests_of(t)).is_some_and(|t| !t.is_empty()) { run.push(C(CommandId::RunTestAtCaret)); }
+            if tab.and_then(Tab::runnable_tests).is_some() { run.push(C(CommandId::RunTestAtCaret)); }
             run.extend([C(CommandId::RunTestsInFile), Separator]);
             entries.splice(0..0, run);
         }
@@ -4929,16 +4930,21 @@ impl Session {
     /// Lenz Diff comparing `left` with `right` (two files or two folders), started from `exe`'s folder: the window
     /// app, or the terminal app when `terminal`.
     pub fn compare_launch(&self, left: &Path, right: &Path, exe: &Path, terminal: bool) -> Result<lenz_content::open::Launch, String> {
-        let right = std::path::absolute(right).map_err(|e| format!("Compare With: {e}"))?;
-        let metadata = |p: &Path| std::fs::metadata(p).map_err(|_| format!("Compare With: no such file or folder: {}", p.display()));
+        self.compare_launch_as("Compare With", left, right, exe, terminal)
+    }
+
+    /// [`Session::compare_launch`] for the command `what`, which its messages name.
+    pub(super) fn compare_launch_as(&self, what: &str, left: &Path, right: &Path, exe: &Path, terminal: bool) -> Result<lenz_content::open::Launch, String> {
+        let right = std::path::absolute(right).map_err(|e| format!("{what}: {e}"))?;
+        let metadata = |p: &Path| std::fs::metadata(p).map_err(|_| format!("{what}: no such file or folder: {}", p.display()));
         let (l, r) = (metadata(left)?, metadata(&right)?);
         if l.is_dir() != r.is_dir() {
-            return Err("Compare With: pick a file to compare with a file, or a folder with a folder".into());
+            return Err(format!("{what}: pick a file to compare with a file, or a folder with a folder"));
         }
         if std::fs::canonicalize(left).ok() == std::fs::canonicalize(&right).ok() {
-            return Err("Compare With: pick a different file or folder".into());
+            return Err(format!("{what}: pick a different file or folder"));
         }
-        let program = lenz_diff(exe, terminal, "Compare With")?;
+        let program = lenz_diff(exe, terminal, what)?;
         // ponytail: non-UTF-8 paths go lossy, as in lenz_content::open
         let args = ["--no-index".into(), left.to_string_lossy().into_owned(), right.to_string_lossy().into_owned()];
         let cwd = self.state.project.as_ref().map(|p| p.root().to_path_buf());
@@ -5280,9 +5286,10 @@ impl Session {
             Command::ToggleCurrentWorkspaceFile => self.toggle_current_workspace_file(),
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
             Command::Terminal(command) => {
+                let watched = self.test_run_tab();
                 let mut effect = self.terminal_command(command);
                 // Closing or restarting the Tests tab ends its run even when no more output wakes it.
-                if let Some(id) = self.test_run_terminal() { effect.repaint |= self.test_run_wake(id).repaint; }
+                if let Some((id, _)) = watched && self.test_run_tab() != watched { effect.repaint |= self.test_run_wake(id).repaint; }
                 effect
             }
             Command::Csv(command) => self.csv_command(command),
@@ -7644,7 +7651,12 @@ impl Session {
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
             Completion::ArchiveRechecked(reply) => self.archive_rechecked(*reply),
             Completion::ArchiveRecovered { ticket, result } => self.restore_archive_loaded(ticket, result),
-            Completion::TerminalStarted { id, generation, result } => self.terminal_started(id, generation, result),
+            Completion::TerminalStarted { id, generation, result } => {
+                let mut effect = self.terminal_started(id, generation, result);
+                // A run whose program could not start ends here.
+                effect.repaint |= self.test_run_wake(id).repaint;
+                effect
+            }
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);

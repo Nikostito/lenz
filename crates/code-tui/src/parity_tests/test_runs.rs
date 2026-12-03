@@ -13,15 +13,7 @@ fn fake_rspec(root: &Path) {
         format!(r#"{{"event":"example","file":"{}","line":6,"name":"Api passes","status":"passed"}}"#, file.display()),
         r#"{"event":"finish","examples":2,"failures":1}"#.to_owned(),
     ];
-    let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\n");
-    for line in report {
-        script.push_str(&format!("printf '%s\\n' '{}' >> \"$LENZ_TEST_REPORT\"\n", line.replace('\'', "'\\''")));
-    }
-    script.push_str("exit 1\n");
-    std::fs::create_dir_all(root.join("bin")).unwrap();
-    std::fs::write(root.join("bin/rspec"), script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(root.join("bin/rspec"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    code_core::test_run::fake_rspec(root, &report, false, "");
 }
 
 fn marks(s: &Session) -> Vec<(usize, char, bool)> {

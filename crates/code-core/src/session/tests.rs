@@ -4384,7 +4384,7 @@ fn dropping_a_split_session_cancels_its_other_panes_running_parser() {
         let first = std::sync::atomic::AtomicBool::new(true);
         let wait = std::sync::Mutex::new(wait);
         let parsed = highlight::parse_with(Language::Rust, "fn cancelled() { let value = 1; }\n".repeat(2_000).into(),
-            highlight::Want { folds: true, declarations: true, tests: false }, move || {
+            highlight::Want { folds: true, declarations: true, ..highlight::Want::default() }, move || {
                 if first.swap(false, Ordering::Relaxed) {
                     started.send(()).unwrap();
                     if wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).is_err() { return false; }

@@ -175,7 +175,7 @@ impl Controls {
 }
 
 /// The modifier keys held during a mouse event.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Mods {
     pub(super) ctrl: bool,
     pub(super) alt: bool,
@@ -869,17 +869,17 @@ mod tests {
         let mut model = Model::new((0xffffff, 0));
         model.resize(40, 4);
         model.advance(b"expected: {\"id\" => 1}\r\nnext line");
-        assert!(model.mouse(0, 2, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 2).is_empty());
-        model.mouse(0, 2, MouseKind::Release(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        assert!(model.mouse(0, 2, MouseKind::Press(0), Mods::default(), 2).is_empty());
+        model.mouse(0, 2, MouseKind::Release(0), Mods::default(), 1);
         assert_eq!(model.copy().as_deref(), Some("expected"));
-        model.mouse(0, 2, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 3);
-        model.mouse(0, 2, MouseKind::Release(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        model.mouse(0, 2, MouseKind::Press(0), Mods::default(), 3);
+        model.mouse(0, 2, MouseKind::Release(0), Mods::default(), 1);
         assert_eq!(model.copy().as_deref(), Some("expected: {\"id\" => 1}\n"));
-        model.mouse(1, 0, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 1);
-        model.mouse(1, 3, MouseKind::Move(0), Mods { ctrl: false, alt: false, shift: false }, 1);
+        model.mouse(1, 0, MouseKind::Press(0), Mods::default(), 1);
+        model.mouse(1, 3, MouseKind::Move(0), Mods::default(), 1);
         assert_eq!(model.copy().as_deref(), Some("next"));
         model.advance(b"\x1b[?1000h\x1b[?1006h");
-        assert_eq!(model.mouse(1, 0, MouseKind::Press(0), Mods { ctrl: false, alt: false, shift: false }, 2), b"\x1b[<0;1;2M");
+        assert_eq!(model.mouse(1, 0, MouseKind::Press(0), Mods::default(), 2), b"\x1b[<0;1;2M");
     }
 
     #[test]
@@ -899,16 +899,16 @@ mod tests {
             b"\x1b[<16;4;3M"
         );
         assert_eq!(
-            model.mouse(2, 3, MouseKind::Release(0), Mods { ctrl: false, alt: false, shift: false }, 1),
+            model.mouse(2, 3, MouseKind::Release(0), Mods::default(), 1),
             b"\x1b[<0;4;3m"
         );
         assert_eq!(
-            model.mouse(2, 3, MouseKind::Press(64), Mods { ctrl: false, alt: false, shift: false }, 1),
+            model.mouse(2, 3, MouseKind::Press(64), Mods::default(), 1),
             b"\x1b[<64;4;3M"
         );
         assert!(
             model
-                .mouse(2, 3, MouseKind::Move(3), Mods { ctrl: false, alt: false, shift: false }, 1)
+                .mouse(2, 3, MouseKind::Move(3), Mods::default(), 1)
                 .is_empty()
         );
         assert!(
@@ -946,7 +946,7 @@ mod tests {
         assert_eq!((frame.columns, frame.rows), (512, 256));
         model.advance(b"\x1b[?1049h\x1b[?1007h\x1b[?1h");
         assert_eq!(
-            model.mouse(0, 0, MouseKind::Press(64), Mods { ctrl: false, alt: false, shift: false }, 1),
+            model.mouse(0, 0, MouseKind::Press(64), Mods::default(), 1),
             b"\x1bOA"
         );
         assert!(

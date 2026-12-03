@@ -100,7 +100,7 @@ impl Session {
             Ok((target, _)) => self.create_test_at(&target),
             Err(why) => {
                 self.state.messages.push(format!("Create Test: {why}"));
-                Effect { repaint: true, copy: None, ..Effect::default() }
+                repaint_effect()
             }
         }
     }
@@ -120,19 +120,16 @@ impl Session {
         }
         // The Ruby project: the nearest folder above the file holding a Gemfile, else the open folder.
         let gemfiles: std::collections::HashSet<&str> = paths.iter().filter_map(|p| {
-            if &**p == "Gemfile" { Some("") } else { p.strip_suffix("/Gemfile") }
+            let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
+            crate::semantics::provider::GEMFILES.contains(&name).then_some(dir)
         }).collect();
-        let mut prefix = "";
-        let mut dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
-        loop {
-            if gemfiles.contains(dir) { prefix = dir; break; }
-            match dir.rsplit_once('/') { Some((up, _)) => dir = up, None if !dir.is_empty() => dir = "", None => break }
+        // A relative path's ancestors end at "", the open folder.
+        let prefix = Path::new(&*rel).ancestors().skip(1).filter_map(Path::to_str).find(|d| gemfiles.contains(d)).unwrap_or("");
+        fn inner<'a>(prefix: &str, p: &'a str) -> Option<&'a str> {
+            if prefix.is_empty() { Some(p) } else { p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) }
         }
-        let inner = |p: &'_ str| -> Option<String> {
-            if prefix.is_empty() { Some(p.to_owned()) } else { p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')).map(str::to_owned) }
-        };
-        let layout = crate::test_scaffold::Layout::of(paths.iter().filter_map(|p| inner(p)).collect::<Vec<_>>().iter().map(String::as_str));
-        let new = inner(&rel).and_then(|r| crate::test_scaffold::new_test(&r, layout)).ok_or("no test can be proposed for this file")?;
+        let layout = crate::test_scaffold::Layout::of(paths.iter().filter_map(|p| inner(prefix, p)));
+        let new = inner(prefix, &rel).and_then(|r| crate::test_scaffold::new_test(r, layout)).ok_or("no test can be proposed for this file")?;
         let target = if prefix.is_empty() { new.path } else { format!("{prefix}/{}", new.path) };
         Ok((target, new.text))
     }
@@ -141,8 +138,8 @@ impl Session {
     pub fn create_test_refusal(&self, target: &str) -> Option<String> {
         let target = target.trim().trim_start_matches("./");
         if target.is_empty() { return Some("Enter the test's path".into()); }
-        let inside = !target.starts_with('/') && Path::new(target).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        if !inside { return Some(format!("{target} is not a path inside the project")); }
+        if !crate::create::is_relative(target) { return Some(format!("{target} is not a path inside the project")); }
+        if let Some(why) = target.split('/').find_map(crate::create::name_refusal) { return Some(why); }
         if !target.ends_with(".rb") { return Some("A Ruby test's name ends with .rb".into()); }
         let root = self.state.project.as_ref()?.root();
         if std::fs::symlink_metadata(root.join(target)).is_ok() { return Some(format!("{target} already exists")); }
@@ -152,7 +149,6 @@ impl Session {
     /// Create Test at `target` (project-relative, as proposed or edited): the proposed text, at that path. It must be
     /// a new `.rb` file inside the project.
     pub(super) fn create_test_at(&mut self, target: &str) -> Effect {
-        let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         let refuse = |s: &mut Self, why: String| { s.state.messages.push(format!("Create Test: {why}")); repaint_effect() };
         let text = match self.create_test_proposal() {
             Ok((_, text)) => text,
@@ -171,7 +167,7 @@ impl Session {
             WriteOutcome::Rejected(why) => return refuse(self, format!("{why}. Nothing was created.")),
             WriteOutcome::Uncertain(why) => {
                 self.state.messages.push(format!("Create Test: the outcome is uncertain: {why}. Inspect {} before using it.", path.display()));
-                return repaint;
+                return repaint_effect();
             }
         }
         if let Some(p) = &mut self.state.project { p.add_file(target.clone()); }

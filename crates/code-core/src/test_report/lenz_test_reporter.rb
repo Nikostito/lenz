@@ -10,8 +10,8 @@
 # what the code under test sees. It never changes what the run prints, which formatter prints it, or the exit status:
 # - RSpec gets a reporter listener, never a formatter (a formatter registered early replaces the default one);
 # - Minitest gets one more reporter in its composite, whose `passed?` is always true;
-# - the wrappers it prepends are off the stack when an assertion fails, and an exception that passes through
-#   one has the wrapper's frames removed from its backtrace, so printed backtraces stay the same.
+# - an exception that passes through a wrapper it prepends (`assert_equal`'s among them) has the wrapper's frames
+#   removed from its backtrace, so printed backtraces stay the same.
 if !defined?(::LenzTestReporter) && !ENV.fetch("LENZ_TEST_REPORT", "").empty?
   module LenzTestReporter
     REPORT = ENV.fetch("LENZ_TEST_REPORT").dup.freeze
@@ -156,11 +156,12 @@ if !defined?(::LenzTestReporter) && !ENV.fetch("LENZ_TEST_REPORT", "").empty?
       def note_read(name)
         state = example_state
         return unless state && state[:tracking]
+        reads = state[:reads]
+        return unless reads.size < READ_LIMIT
         path = name.respond_to?(:to_path) ? name.to_path : name
         return unless path.is_a?(String)
         path = project_path(File.expand_path(path))
-        reads = state[:reads]
-        reads << path if path && reads.size < READ_LIMIT && !reads.include?(path)
+        reads << path if path && !reads.include?(path)
       rescue StandardError
         nil
       end
@@ -176,15 +177,19 @@ if !defined?(::LenzTestReporter) && !ENV.fetch("LENZ_TEST_REPORT", "").empty?
         diff = state[:diff]
         state[:diff] = nil
         return unless diff && diff[0].equal?(source) && message.is_a?(String)
-        captures = state[:captures]
-        captures << [message, diff[1], diff[2]] if captures.size < CAPTURE_LIMIT
+        capture(state, message, diff[1], diff[2])
       end
 
       def note_minitest_diff(expected, actual, output)
         state = example_state
         return unless state && output.is_a?(String)
+        capture(state, output, expected, actual)
+      end
+
+      # Keeps a failure message with the values compared, for the failure that ends with that message.
+      def capture(state, message, expected, actual)
         captures = state[:captures]
-        captures << [output, expected, actual] if captures.size < CAPTURE_LIMIT
+        captures << [message, expected, actual] if captures.size < CAPTURE_LIMIT
       end
 
       # --- run events -----------------------------------------------------------------------------------------
@@ -686,7 +691,7 @@ if !defined?(::LenzTestReporter) && !ENV.fetch("LENZ_TEST_REPORT", "").empty?
       end
     end
 
-    # --- prepended wrappers: thin, and never on the stack when an assertion raises ---------------------------
+    # --- prepended wrappers: thin, and cleaned from any backtrace that passes through them --------------------
 
     # File reads during an example, for the fixture that holds the expected value.
     module FileReads
@@ -709,12 +714,8 @@ if !defined?(::LenzTestReporter) && !ENV.fetch("LENZ_TEST_REPORT", "").empty?
       end
 
       def open(*args, **options)
-        if equal?(::IO) || !reading?(args[1], options)
-          super
-        else
-          LenzTestReporter.note_read(args[0])
-          super
-        end
+        LenzTestReporter.note_read(args[0]) unless equal?(::IO) || !reading?(args[1], options)
+        super
       rescue Exception => e # rubocop:disable Lint/RescueException
         LenzTestReporter.clean(e)
         raise

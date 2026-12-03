@@ -163,6 +163,21 @@ pub struct Summary {
     pub skipped: usize,
 }
 
+impl Summary {
+    /// Counts one test's outcome.
+    pub fn add(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Passed => self.passed += 1,
+            Outcome::Failed | Outcome::Error => self.failed += 1,
+            Outcome::Skipped => self.skipped += 1,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.passed + self.failed + self.skipped
+    }
+}
+
 impl std::fmt::Display for Summary {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} passed, {} failed", self.passed, self.failed)?;
@@ -218,9 +233,11 @@ impl TestResults {
         if entry.outcome.failed() && entry.run == self.last {
             self.failures.push((file.clone(), entry.name.clone()));
         }
-        let results = self.files.entry(file).or_default();
-        results.entries.retain(|e| e.name != entry.name);
-        results.entries.push(entry);
+        let entries = &mut self.files.entry(file).or_default().entries;
+        match entries.iter_mut().find(|e| e.name == entry.name) {
+            Some(old) => *old = entry,
+            None => entries.push(entry),
+        }
         self.revision += 1;
     }
 
@@ -265,28 +282,32 @@ impl TestResults {
     /// The result of `test` in `file`: its own entry (by name, else by the line it ran on when the reporter's name
     /// differs), or for a group what its tests add up to.
     pub fn entry(&self, file: &Path, test: &Test<'_>) -> Option<&Entry> {
-        let entries = self.entries(file);
-        entries.iter().find(|e| e.name == test.item.name)
-            .or_else(|| (!test.is_group()).then(|| entries.iter().find(|e| e.line as usize == test.first_line + 1)).flatten())
+        entry_in(self.entries(file), test)
     }
 
     /// The mark of `test` in `file`.
     pub fn mark(&self, file: &Path, test: &Test<'_>) -> Mark {
+        self.mark_in(file, self.entries(file), test)
+    }
+
+    /// [`TestResults::mark`] of `test` with `file`'s `entries`, looked up once for all a view's controls.
+    fn mark_in(&self, file: &Path, entries: &[Entry], test: &Test<'_>) -> Mark {
         let name = test.item.name.as_str();
+        let entry = entry_in(entries, test);
         if let Some(running) = &self.running {
             let targeted = running.targets.iter().any(|(f, target)| f == file && target.as_deref().is_none_or(|t| within(name, t) || (test.is_group() && within(t, name))));
-            let done = self.entry(file, test).is_some_and(|e| e.run == running.run);
+            let done = entry.is_some_and(|e| e.run == running.run);
             if targeted && (!done || test.is_group()) {
                 return Mark::Running;
             }
         }
-        if let Some(e) = self.entry(file, test) {
+        if let Some(e) = entry {
             return Mark::Ended(e.outcome);
         }
         if !test.is_group() { return Mark::NotRun; }
         let mut any = false;
         let mut outcome = Outcome::Passed;
-        for e in self.entries(file).iter().filter(|e| within(&e.name, name)) {
+        for e in entries.iter().filter(|e| within(&e.name, name)) {
             any = true;
             match e.outcome {
                 Outcome::Failed | Outcome::Error => return Mark::Ended(Outcome::Failed),
@@ -299,12 +320,12 @@ impl TestResults {
 
     /// The run controls on lines `rows` of a tab showing `file` with `tests`.
     pub fn controls(&self, file: &Path, tests: &TabTests, rows: std::ops::Range<usize>) -> Vec<Control> {
-        let stale = self.stale(file);
+        let (stale, entries) = (self.stale(file), self.entries(file));
         let mut out: Vec<Control> = Vec::new();
         for test in tests.starting_in(rows) {
             // One control per line: the outermost test's.
             if out.last().is_some_and(|c| c.line == test.first_line) { continue; }
-            out.push(Control { line: test.first_line, group: test.is_group(), mark: self.mark(file, &test), stale });
+            out.push(Control { line: test.first_line, group: test.is_group(), mark: self.mark_in(file, entries, &test), stale });
         }
         out
     }
@@ -322,6 +343,13 @@ impl TestResults {
         };
         Some(format!("{what} “{}”{state}", crate::test_items::short_name(&test)))
     }
+}
+
+/// A test's own entry among its file's `entries`: by name, else by the line it ran on when the reporter's name
+/// differs (a group has no line of its own).
+fn entry_in<'e>(entries: &'e [Entry], test: &Test<'_>) -> Option<&'e Entry> {
+    entries.iter().find(|e| e.name == test.item.name)
+        .or_else(|| (!test.is_group()).then(|| entries.iter().find(|e| e.line as usize == test.first_line + 1)).flatten())
 }
 
 #[cfg(test)]

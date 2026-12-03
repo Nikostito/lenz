@@ -125,10 +125,7 @@ impl App {
         // The host terminal reports no click count: presses on one cell within 400 ms count up to a line (3).
         let mut clicks = 1;
         if kind == terminal::MouseKind::Press(0) {
-            let now = std::time::Instant::now();
-            let cell = (event.row, event.column);
-            clicks = self.terminal_clicks.filter(|(t, c, _)| *c == cell && now.duration_since(*t) < std::time::Duration::from_millis(400)).map_or(1, |(_, _, n)| n % 3 + 1);
-            self.terminal_clicks = Some((now, cell, clicks));
+            clicks = crate::app::count_click(&mut self.terminal_clicks, (event.row, event.column));
         }
         self.terminal_command(T::Mouse { row, column, kind,
             ctrl: event.modifiers.contains(KeyModifiers::CONTROL),

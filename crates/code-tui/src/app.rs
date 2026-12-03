@@ -876,6 +876,12 @@ impl App {
     }
     /// One key or menu step of a panel's size, within the limits its drag keeps: two explorer columns, or a
     /// twentieth of the height (results) or the panel (split). A hidden explorer is shown first.
+    /// The terminal panel's share of its room, in thousandths: as remembered, else as laid out now.
+    fn terminal_share(&self) -> u32 {
+        let terminal = &self.layout.terminal;
+        self.session.state().layout().terminal_permille.unwrap_or(u32::from(terminal.area.height) * 1000 / u32::from(terminal.room.height.max(1)))
+    }
+
     fn resize_panel(&mut self, panel: code_core::actions::Panel, grow: bool) {
         use code_core::actions::Panel;
         let mut layout = self.session.state().layout();
@@ -891,9 +897,7 @@ impl App {
             }
             Panel::FirstPane => layout.split_permille = Some(step(layout.split_permille.unwrap_or(500), 50, 100, 900)),
             Panel::Terminal => {
-                let room = self.layout.terminal.room;
-                let now = layout.terminal_permille.unwrap_or(u32::from(self.layout.terminal.area.height) * 1000 / u32::from(room.height.max(1)));
-                layout.terminal_permille = Some(step(now, 50, 50, 950));
+                layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
             }
         }
         self.dispatch(Command::SetLayout(layout));
@@ -907,10 +911,7 @@ impl App {
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
-            InterfaceAction::CreateTest => {
-                if self.session.create_test_proposal().is_err() { return self.dispatch(Command::CreateTest); }
-                Prompt::CreateTest
-            }
+            InterfaceAction::CreateTest => Prompt::CreateTest,
             InterfaceAction::NewScratch => Prompt::NewScratch,
             InterfaceAction::ScratchFiles => {
                 match self.session.scratch_files() {
@@ -3458,9 +3459,9 @@ impl App {
             && y == terminal.area.y && terminal.area.contains(point) && terminal.area.height > 0 && terminal.room.height >= 6
             && !terminal.tabs.iter().any(|(_, r)| r.contains(point)) && !self.layout.controls.iter().any(|(_, r)| r.contains(point))
         {
-            let now = u32::from(terminal.area.height) * 1000 / u32::from(terminal.room.height.max(1));
-            self.terminal_resize = Some(self.session.state().layout().terminal_permille.unwrap_or(now));
-            self.divider_from = self.terminal_resize.unwrap_or(now);
+            let share = self.terminal_share();
+            self.terminal_resize = Some(share);
+            self.divider_from = share;
             self.drag = None;
             return;
         }
@@ -3877,7 +3878,7 @@ impl App {
                     && pane.run_x == Some(x)
                     && let Some(&(_, line)) = pane.runs.iter().find(|(row, _)| *row == y)
                     && let Some(tab) = self.session.state().shown(pane.pane).map(|t| t.id())
-                    && self.session.state().test_controls(tab, line..line + 1).first().is_some_and(|c| c.line == line)
+                    && self.session.state().test_control(tab, line).is_some()
                 {
                     let pane = pane.pane;
                     self.dispatch(Command::FocusPane(pane));
@@ -3979,13 +3980,7 @@ impl App {
                     let offset = (source_line.start + byte).min(view.snapshot().len_bytes());
                     if !drag && !event.modifiers.contains(KeyModifiers::CONTROL) {
                         // Clicks on one cell within 400 ms count up: caret, word, group, then caret again.
-                        let now = Instant::now();
-                        let at = (pane_id, id, offset);
-                        let count = self
-                            .clicks
-                            .filter(|(t, a, _)| *a == at && now.duration_since(*t) < Duration::from_millis(400))
-                            .map_or(1, |(_, _, n)| n % 3 + 1);
-                        self.clicks = Some((now, at, count));
+                        let count = count_click(&mut self.clicks, (pane_id, id, offset));
                         if count > 1 {
                             self.dispatch(Command::FocusPane(pane_id));
                             self.dispatch(Command::ClickSelect { at: offset, clicks: count });
@@ -4388,4 +4383,12 @@ impl Drop for App {
     fn drop(&mut self) {
         self.remember_explorer();
     }
+}
+
+/// Clicks on one place `at` within 400 ms count up 1, 2, 3, then 1 again: the host terminal reports no click count.
+pub(crate) fn count_click<K: PartialEq + Copy>(last: &mut Option<(Instant, K, u8)>, at: K) -> u8 {
+    let now = Instant::now();
+    let count = last.filter(|(t, a, _)| *a == at && now.duration_since(*t) < Duration::from_millis(400)).map_or(1, |(_, _, n)| n % 3 + 1);
+    *last = Some((now, at, count));
+    count
 }
