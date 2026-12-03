@@ -204,7 +204,7 @@ mod tests {
 
     #[test]
     fn yaml_with_erb_parses_without_errors_and_paints_the_tags() {
-        let syntax = super::super::parse_with(super::super::Language::Yaml, DATABASE.into(), Want { folds: true, declarations: false }, || true).unwrap();
+        let syntax = super::super::parse_with(super::super::Language::Yaml, DATABASE.into(), Want { folds: true, declarations: false, ..Want::default() }, || true).unwrap();
         assert_eq!(syntax.errors.as_deref(), Some(&[][..]), "the tags are not YAML errors");
         let lines = syntax.parsed.spans(0..12);
         let line = |n: usize| DATABASE.lines().nth(n).unwrap();

@@ -93,10 +93,100 @@ impl Session {
         }
     }
 
+    /// Create Test: write the active Ruby file's missing test where Rails' and RSpec's generators would put it, with
+    /// their boilerplate (see [`crate::test_scaffold`]), then show and open it. Never replaces an existing file.
+    pub(super) fn create_test(&mut self) -> Effect {
+        match self.create_test_proposal() {
+            Ok((target, _)) => self.create_test_at(&target),
+            Err(why) => {
+                self.state.messages.push(format!("Create Test: {why}"));
+                repaint_effect()
+            }
+        }
+    }
+
+    /// The test Create Test proposes for the active file: its project-relative path and its text. `Err` says why
+    /// there is none (the file already has a test, or is not a Ruby source).
+    pub fn create_test_proposal(&self) -> Result<(String, String), String> {
+        if let Some(why) = self.disabled(CommandId::CreateTest) { return Err(why.to_owned()); }
+        let (rel, paths) = self.state.active().and_then(|t| {
+            let project = self.state.project.as_ref()?;
+            Some((project.relative(&t.source)?, project.paths()))
+        }).ok_or("Open the file's project folder first")?;
+        if let Ok(found) = crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p)) && !found.test
+            && let Some(existing) = found.candidates.first()
+        {
+            return Err(format!("this file already has a test, {existing} (Go to Test or Subject opens it). Nothing was created."));
+        }
+        // The Ruby project: the nearest folder above the file holding a Gemfile, else the open folder.
+        let gemfiles: std::collections::HashSet<&str> = paths.iter().filter_map(|p| {
+            let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
+            crate::semantics::provider::GEMFILES.contains(&name).then_some(dir)
+        }).collect();
+        // A relative path's ancestors end at "", the open folder.
+        let prefix = Path::new(&*rel).ancestors().skip(1).filter_map(Path::to_str).find(|d| gemfiles.contains(d)).unwrap_or("");
+        fn inner<'a>(prefix: &str, p: &'a str) -> Option<&'a str> {
+            if prefix.is_empty() { Some(p) } else { p.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) }
+        }
+        let layout = crate::test_scaffold::Layout::of(paths.iter().filter_map(|p| inner(prefix, p)));
+        let new = inner(prefix, &rel).and_then(|r| crate::test_scaffold::new_test(r, layout)).ok_or("no test can be proposed for this file")?;
+        let target = if prefix.is_empty() { new.path } else { format!("{prefix}/{}", new.path) };
+        Ok((target, new.text))
+    }
+
+    /// Why Create Test would not write at `target` (project-relative), for the prompt to say before it closes.
+    pub fn create_test_refusal(&self, target: &str) -> Option<String> {
+        let target = target.trim().trim_start_matches("./");
+        if target.is_empty() { return Some("Enter the test's path".into()); }
+        if !crate::create::is_relative(target) { return Some(format!("{target} is not a path inside the project")); }
+        if let Some(why) = target.split('/').find_map(crate::create::name_refusal) { return Some(why); }
+        if !target.ends_with(".rb") { return Some("A Ruby test's name ends with .rb".into()); }
+        let root = self.state.project.as_ref()?.root();
+        if std::fs::symlink_metadata(root.join(target)).is_ok() { return Some(format!("{target} already exists")); }
+        None
+    }
+
+    /// Create Test at `target` (project-relative, as proposed or edited): the proposed text, at that path. It must be
+    /// a new `.rb` file inside the project.
+    pub(super) fn create_test_at(&mut self, target: &str) -> Effect {
+        let refuse = |s: &mut Self, why: String| { s.state.messages.push(format!("Create Test: {why}")); repaint_effect() };
+        let text = match self.create_test_proposal() {
+            Ok((_, text)) => text,
+            Err(why) => return refuse(self, why),
+        };
+        if let Some(why) = self.create_test_refusal(target) { return refuse(self, format!("{why}. Nothing was created.")); }
+        let target = target.trim().trim_start_matches("./");
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };
+        let target: Arc<str> = target.into();
+        let path = root.join(&*target);
+        if let Some(folder) = path.parent() && let Err(e) = std::fs::create_dir_all(folder) {
+            return refuse(self, format!("{e}. Nothing was created."));
+        }
+        match lenz_content::write::create_exact(&path, "UTF-8", false, &text) {
+            WriteOutcome::Saved { .. } => {}
+            WriteOutcome::Rejected(why) => return refuse(self, format!("{why}. Nothing was created.")),
+            WriteOutcome::Uncertain(why) => {
+                self.state.messages.push(format!("Create Test: the outcome is uncertain: {why}. Inspect {} before using it.", path.display()));
+                return repaint_effect();
+            }
+        }
+        if let Some(p) = &mut self.state.project { p.add_file(target.clone()); }
+        self.state.tree_revision += 1;
+        self.show_created(target.clone());
+        let effect = self.navigate(path, true, None, true);
+        // After opening: showing another file clears the messages.
+        self.state.messages.push(format!("Created test {target}"));
+        effect
+    }
+
     /// Ask both adapters to show and select `rel`, which is what the user just created.
     pub(super) fn show_created(&mut self, rel: Arc<str>) {
         self.state.explorer.selected = Some(rel.to_string());
         let ticket = self.state.tree_reveal.as_ref().map_or(1, |(_, t)| t + 1);
         self.state.tree_reveal = Some((rel, ticket));
     }
+}
+
+fn repaint_effect() -> Effect {
+    Effect { repaint: true, copy: None, ..Effect::default() }
 }

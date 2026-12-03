@@ -70,6 +70,8 @@ pub struct Tab {
     pub(crate) folds: Option<Arc<lenz_content::highlight::Folds>>,
     /// Declarations of its document's version, from the same parse, while sticky scroll or breadcrumbs is on.
     pub(crate) declarations: Option<Arc<lenz_content::highlight::Declarations>>,
+    /// Ruby tests, from the same parse; kept and moved through edits until the next parse (see [`crate::test_items`]).
+    pub(crate) tests: Option<crate::test_items::TabTests>,
     /// Inlay hints of a document version (shown only while it is the document's).
     pub(crate) hints: Option<(u64, Arc<crate::decor::Hints>)>,
     pub(crate) decor_source: Option<crate::session::SemanticSource>,
@@ -249,6 +251,7 @@ impl Tab {
             parsed_source: None,
             folds: None,
             declarations: None,
+            tests: None,
             hints: None,
             decor_source: None,
             tokens: None,
@@ -366,6 +369,7 @@ impl Tab {
             parsed_source: self.parsed_source.clone(),
             folds: self.folds.clone(),
             declarations: self.declarations.clone(),
+            tests: self.tests.clone(),
             hints: self.hints.clone(),
             decor_source: self.decor_source.clone(),
             tokens: self.tokens.clone(),

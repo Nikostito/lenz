@@ -307,6 +307,32 @@ fn gui_terminal_cell_selection_copy_and_rejection_are_visible(cx: &mut TestAppCo
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(),Some("SELECT_ME"));
+    // A double click selects the word, as in other terminals; Cmd+C (Super+C here) copies it.
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("before".into())));
+    let mut v = visual(cx,&f); draw(&mut v);
+    let word = f.view.read_with(&v,|r,_| {
+        let grid = r.terminal_layout().unwrap().grid;
+        point(grid.left()+px(r.char_w*4.5),grid.top()+px((row(r).unwrap() as f32+0.5)*line_h()))
+    });
+    let selected = |r: &ReaderView| r.session.state().terminal().active().and_then(|t| t.frame()).map_or(0, |f| f.cells.iter().filter(|c| c.selected).count());
+    for clicks in 1..=2 {
+        v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: word, modifiers: Modifiers::default(), click_count: clicks, first_mouse: false });
+        v.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: word, modifiers: Modifiers::default(), click_count: clicks });
+        drop(v);
+        // The first click replaces the dragged selection with its one cell; the second takes the word.
+        settle(cx,&f,move |r| selected(r) == if clicks == 1 { 1 } else { 9 });
+        v = visual(cx,&f); draw(&mut v);
+    }
+    drop(v);
+    let mut v = visual(cx,&f); draw(&mut v);
+    v.simulate_keystrokes("cmd-c");
+    drop(v);
+    for _ in 0..100 {
+        cx.run_until_parked(); f.view.update(cx,|r,cx| r.poll(cx));
+        if cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref() == Some("SELECT_ME") { break; }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(),Some("SELECT_ME"), "Cmd+C copies the double-clicked word");
     f.view.update(cx,|r,cx| r.dispatch(Command::Terminal(code_core::terminal::Command::Paste("invalid\u{1b}paste".into())),cx));
     let mut v = visual(cx,&f); draw(&mut v);
     f.view.read_with(&v,|r,_| {
@@ -555,4 +581,79 @@ fn gui_terminal_wheel_scrolls_history_during_find(cx: &mut TestAppContext) {
     drop(v);
     settle(cx,&f,|r| !terminal_text(r).contains("LINE_200"));
     assert!(f.view.read_with(cx,|r,_| r.session.state().terminal().find().is_some()), "Find stays open");
+}
+
+/// The terminal's top edge drags its height (a resize cursor over it), remembered in the shared layout; Make
+/// Terminal Taller / Shorter step it a twentieth; the files keep their rows and the shell's grid follows the size.
+#[gpui::test]
+fn gui_terminal_top_edge_drags_its_height_and_menu_steps_it(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("keep.txt", b"keep\n")));
+    settle(cx, &f, active_is("keep.txt"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(600.0)));
+    draw(&mut v);
+    for id in [CommandId::TallerTerminal, CommandId::ShorterTerminal] {
+        assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(id)), Some("The terminal is hidden"));
+    }
+    v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
+    let (top, x, before) = f.view.read_with(&v, |r, _| {
+        let b = r.terminal_layout().unwrap().bounds;
+        (f32::from(b.top()), f32::from(b.left()) + 300.0, r.terminal_height())
+    });
+    v.simulate_mouse_move(point(px(x), px(top + 1.0)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.hover_divider), Some(Drag::Terminal), "the edge shows a resize cursor");
+    drag(&mut v, (x, top + 1.0), (x, top - 120.0));
+    draw(&mut v);
+    let (after, share, saved, dragging) = f.view.read_with(&v, |r, _| (r.terminal_height(), r.layout.terminal_permille, r.session().state().layout().terminal_permille, r.drag.is_some()));
+    assert!(!dragging);
+    assert!(after >= before + 100.0, "{before} -> {after}");
+    assert!(share.is_some() && share == saved, "remembered in the shared layout: {share:?} {saved:?}");
+    // Dragging far up keeps three rows of the files; far down keeps two terminal rows.
+    let top = f.view.read_with(&v, |r, _| f32::from(r.terminal_layout().unwrap().bounds.top()));
+    drag(&mut v, (x, top + 1.0), (x, 0.0)); draw(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let (_, available) = r.terminal_room();
+        assert!(r.terminal_height() <= available - 3.0 * line_h() + 0.5);
+        assert!(r.body_bottom() - (toolbar_h() + line_h()) >= 3.0 * line_h() - 0.5);
+    });
+    let top = f.view.read_with(&v, |r, _| f32::from(r.terminal_layout().unwrap().bounds.top()));
+    drag(&mut v, (x, top + 1.0), (x, 599.0)); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.terminal_height()) >= 2.0 * line_h());
+    // The menu steps: two taller, one shorter, 50 thousandths each.
+    let start = f.view.read_with(&v, |r, _| r.layout.terminal_permille.unwrap());
+    for id in [CommandId::TallerTerminal, CommandId::TallerTerminal, CommandId::ShorterTerminal] { choose_menu_command(&mut v, &f, id); }
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().layout().terminal_permille), Some(start + 50));
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && source_text(r) == "keep\n"));
+    assert_eq!(std::fs::read(f.dir.path().join("keep.txt")).unwrap(), b"keep\n");
+}
+
+/// Ctrl+~ (Ctrl+Shift+`) opens a new terminal tab, from the editor and from a focused terminal, as both the US
+/// layout's shifted key and Linux's `~` arrive; the menus show it; Ctrl+` still opens Git Branches.
+#[gpui::test]
+fn gui_ctrl_tilde_opens_a_new_terminal_tab(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("keep.txt", b"keep\n")));
+    settle(cx, &f, active_is("keep.txt"));
+    let mut v = visual(cx, &f); draw(&mut v);
+    let tabs = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().terminal().tabs().len());
+    v.simulate_keystrokes("ctrl-shift-`");
+    assert_eq!(tabs(&v), 1);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().focused()), "the new tab has the keys");
+    v.simulate_keystrokes("ctrl-~");
+    assert_eq!(tabs(&v), 2, "a terminal with the keys passes the chord to Lenz");
+    assert!(f.view.read_with(&v, |r, _| r.session().key_hint(CommandId::NewTerminal).is_some_and(|h| h.contains("Ctrl+Alt+N"))));
+    v.simulate_keystrokes("ctrl-alt-0 ctrl-`");
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Branches { .. }))) || f.view.read_with(&v, |r, _| r.session().disabled(CommandId::GitBranches).is_some()));
+    assert_eq!(tabs(&v), 2);
+    assert_eq!(std::fs::read(f.dir.path().join("keep.txt")).unwrap(), b"keep\n");
+}
+
+/// The terminal backs its font with installed Nerd Font and Powerline families (prompt symbols): the symbols-only
+/// font first, patched fonts next, other fonts never.
+#[test]
+fn terminal_symbol_fallbacks_pick_nerd_and_powerline_fonts() {
+    let installed = ["JetBrains Mono", "MesloLGS NF", "Arial", "Hack Nerd Font", "Symbols Nerd Font Mono", "PowerlineSymbols", "Fira Code", "MesloLGS NF"];
+    let picked = crate::terminal::symbol_families(installed.iter().map(|s| s.to_string()).collect());
+    assert_eq!(picked, ["Symbols Nerd Font Mono", "Hack Nerd Font", "MesloLGS NF", "PowerlineSymbols"]);
+    assert!(crate::terminal::symbol_families(vec!["Menlo".into(), "Monaco".into()]).is_empty());
 }

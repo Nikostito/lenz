@@ -64,6 +64,9 @@ mod archive_work;
 mod scratch_work;
 #[path = "session/create.rs"]
 mod create_work;
+#[path = "session/test_runs.rs"]
+mod test_runs;
+pub use test_runs::RunScope;
 #[path = "session/relocate.rs"]
 mod relocate_work;
 #[path = "session/explorer.rs"]
@@ -565,6 +568,22 @@ pub enum Command {
     CopyReference,
     /// Open the active file's test, or the file the active test tests (see [`crate::relevant`]).
     GoToTest,
+    /// Write the active Ruby file's missing test, as Rails' and RSpec's generators would, and open it.
+    CreateTest,
+    /// Create Test at an edited project-relative path, with the text Create Test proposes.
+    CreateTestAt { path: String },
+    /// Run Ruby tests in the Tests terminal tab: the test at the caret, the test on a line (its run control), or the file.
+    RunTests(RunScope),
+    /// Run the last run's tests again, or only those that failed.
+    RerunTests { failed: bool },
+    StopTestRun,
+    ShowTestResults,
+    /// Open the next (or previous) failure of the last test run.
+    StepTestFailure { forward: bool },
+    /// Run the tests of the files changed in the worktree (and, with `branch`, on the branch).
+    RunChangedTests { branch: bool },
+    /// Open Lenz Diff by itself for a test run's first value mismatch (remembered).
+    SetOpenDiffOnMismatch(bool),
     /// A message from the adapter (a launch it could not start), shown with the core's own.
     Notice(String),
     /// Mark the occurrences of the name at the caret (asked in the background; never cancels another request).
@@ -914,6 +933,22 @@ pub enum CommandId {
     CopyReference,
     /// Switch between the active file and its test (RubyMine's Navigate › Test).
     GoToTest,
+    /// Write the active Ruby file's missing test and open it.
+    CreateTest,
+    RunTestAtCaret,
+    RunTestsInFile,
+    /// The explorer's highlighted Ruby file: a test file whole, or a source file's test.
+    RunExplorerTests,
+    RerunTests,
+    RerunFailedTests,
+    StopTestRun,
+    ShowTestDifference,
+    ShowTestResults,
+    NextTestFailure,
+    PreviousTestFailure,
+    RunLocalChangesTests,
+    RunBranchChangesTests,
+    OpenDiffOnMismatch,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -991,7 +1026,7 @@ pub enum CommandId {
     FocusOtherPane,
     MoveTabToOtherPane,
     /// Resize a panel by one step from the keys or a menu, as dragging its edge does (each adapter's unit).
-    WidenExplorer, NarrowExplorer, TallerResults, ShorterResults, EnlargeFirstPane, EnlargeSecondPane,
+    WidenExplorer, NarrowExplorer, TallerResults, ShorterResults, TallerTerminal, ShorterTerminal, EnlargeFirstPane, EnlargeSecondPane,
     SearchEverywhere,
     FindSymbol,
     FindAction,
@@ -1054,6 +1089,8 @@ pub struct Layout {
     pub results_permille: Option<u32>,
     /// The first pane's share of the split file panel, in thousandths.
     pub split_permille: Option<u32>,
+    /// The terminal panel's share of the height below the toolbar, in thousandths.
+    pub terminal_permille: Option<u32>,
 }
 
 impl Layout {
@@ -1061,7 +1098,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 276] = [
+    pub const ALL: [CommandId; 292] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1161,6 +1198,20 @@ impl CommandId {
         Self::CopyPathLine,
         Self::CopyReference,
         Self::GoToTest,
+        Self::CreateTest,
+        Self::RunTestAtCaret,
+        Self::RunTestsInFile,
+        Self::RunExplorerTests,
+        Self::RerunTests,
+        Self::RerunFailedTests,
+        Self::StopTestRun,
+        Self::ShowTestDifference,
+        Self::ShowTestResults,
+        Self::NextTestFailure,
+        Self::PreviousTestFailure,
+        Self::RunLocalChangesTests,
+        Self::RunBranchChangesTests,
+        Self::OpenDiffOnMismatch,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1276,7 +1327,7 @@ impl CommandId {
         Self::SplitRight,
         Self::SplitDown,
         Self::Unsplit,
-        Self::WidenExplorer, Self::NarrowExplorer, Self::TallerResults, Self::ShorterResults, Self::EnlargeFirstPane, Self::EnlargeSecondPane,
+        Self::WidenExplorer, Self::NarrowExplorer, Self::TallerResults, Self::ShorterResults, Self::TallerTerminal, Self::ShorterTerminal, Self::EnlargeFirstPane, Self::EnlargeSecondPane,
         Self::FocusOtherPane,
         Self::MoveTabToOtherPane,
         Self::SearchEverywhere,
@@ -1537,6 +1588,20 @@ impl CommandId {
             Self::CopyPathLine => "Copy Path:Line",
             Self::CopyReference => "Copy Reference",
             Self::GoToTest => "Go to Test or Subject",
+            Self::CreateTest => "Create Test",
+            Self::RunTestAtCaret => "Run Test at Caret",
+            Self::RunTestsInFile => "Run Tests in File",
+            Self::RunExplorerTests => "Run Tests",
+            Self::RerunTests => "Rerun Last Test Run",
+            Self::RerunFailedTests => "Rerun Failed Tests",
+            Self::StopTestRun => "Stop Test Run…",
+            Self::ShowTestDifference => "Show Test Difference",
+            Self::ShowTestResults => "Show Test Results",
+            Self::NextTestFailure => "Next Test Failure",
+            Self::PreviousTestFailure => "Previous Test Failure",
+            Self::RunLocalChangesTests => "Run Tests for Local Changes",
+            Self::RunBranchChangesTests => "Run Tests for Branch Changes",
+            Self::OpenDiffOnMismatch => "Open Lenz Diff on Test Value Mismatch",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -1584,6 +1649,8 @@ impl CommandId {
             Self::NarrowExplorer => "Narrow Explorer",
             Self::TallerResults => "Make Results Taller",
             Self::ShorterResults => "Make Results Shorter",
+            Self::TallerTerminal => "Make Terminal Taller",
+            Self::ShorterTerminal => "Make Terminal Shorter",
             Self::EnlargeFirstPane => "Enlarge Left / Top Pane",
             Self::EnlargeSecondPane => "Enlarge Right / Bottom Pane",
             Self::FocusOtherPane => "Focus Other Pane",
@@ -1679,6 +1746,8 @@ pub enum Completion {
     RecentBranches(Vec<(PathBuf, Option<String>)>),
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
+    /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
+    ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<Vec<String>, String> },
     ExplorerCopied { request: u64, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
     ClipboardTextReady { ticket: ClipboardTicket, text: String },
@@ -1722,7 +1791,7 @@ pub enum Completion {
     /// A read and decoded source, with its resolved identity where the platform has one.
     Loaded { request: u64, tab: TabId, path: PathBuf, result: Result<Loaded, String> },
     /// A version's syntax spans, fold regions and (while asked for) declarations, from one parse.
-    Highlighted { version: u64, parsed: Option<Parsed>, folds: Option<Folds>, declarations: Option<highlight::Declarations>, problems: Option<Arc<crate::semantics::diagnostics::FileDiagnostics>> },
+    Highlighted { version: u64, parsed: Option<Parsed>, folds: Option<Folds>, declarations: Option<highlight::Declarations>, tests: Option<highlight::TestItems>, problems: Option<Arc<crate::semantics::diagnostics::FileDiagnostics>> },
     /// A version's decoded inlay hints or semantic tokens, made under its kind's setting generation `generation`.
     Decorated { session: u64, version: u64, generation: u64, request: i64, data: crate::decor::Decorated },
     /// A tab's find matches for one request and document version (or why the query cannot be matched).
@@ -1907,6 +1976,7 @@ impl Input {
                 Completion::CommitLoaded { .. } => "commit loaded",
                 Completion::Repo { .. } => "repository",
                 Completion::GitStatus { .. } => "file status",
+                Completion::ChangedFiles { .. } => "changed-tests",
                 Completion::CheckedOut { .. } => "checked out",
                 Completion::Head { .. } => "head",
                 Completion::Branches { .. } => "branches",
@@ -1966,6 +2036,7 @@ pub struct State {
     /// The git branch of each recent project, as last read off the UI thread.
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
+    test_results: crate::test_results::TestResults,
     presentation: Option<Box<presentation::Presentation>>,
     comparison: Option<SavedComparison>,
     sources: Sources,
@@ -2336,6 +2407,10 @@ impl<'a> View<'a> {
     pub fn highlights(&self) -> Option<&'a Parsed> {
         self.tab.parsed_source.as_ref().filter(|source| source.matches(self.snapshot))?;
         self.tab.highlights.as_deref()
+    }
+    /// Ruby tests on this view's current text, for run controls: from the last parse, moved through later edits.
+    pub fn tests(&self) -> Option<&'a crate::test_items::TabTests> {
+        self.tab.tests.as_ref().filter(|tests| tests.version() == self.snapshot.key().version)
     }
     pub fn declarations(&self) -> Option<&'a lenz_content::highlight::Declarations> {
         self.tab.parsed_source.as_ref().filter(|source| source.matches(self.snapshot))?;
@@ -2743,6 +2818,10 @@ impl State {
     pub fn annotation_cols(&self, tab: &Tab) -> usize {
         if tab.annotation_cols() == 0 { 0 } else { self.layout().annotation_cols() }
     }
+    /// The active view's Ruby tests ([`View::tests`]).
+    pub fn tests(&self) -> Option<&crate::test_items::TabTests> {
+        self.view(self.active?)?.tests()
+    }
     /// Syntax spans for the active document's version, when ready.
     pub fn highlights(&self) -> Option<&Parsed> {
         self.view(self.active?)?.highlights()
@@ -2959,6 +3038,7 @@ impl State {
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
+            CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -3173,6 +3253,7 @@ pub struct Session {
     /// Each tab's file and caret position as the status bar last drew them, kept while its text reloads.
     pub(crate) shown_position: std::cell::RefCell<std::collections::HashMap<TabId, (PathBuf, String)>>,
     terminals: terminal_work::Terminals,
+    test_runs: test_runs::TestRuns,
     text_input_enabled: bool,
     vim_group_edit: bool,
     comparison_seq: u64,
@@ -3415,11 +3496,24 @@ pub struct Session {
 /// Why Compare Selected cannot run yet, in words for both frontends.
 const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
 
-/// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`.
+/// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`. Installed, it is
+/// `lenz-diff`; in a Cargo build folder (marked by Cargo's `CACHEDIR.TAG` above the profile folder), where `lenz-code`
+/// runs straight from `target/release`, it keeps its build name `lenz` (`lenz-tui`). Only there: installed, `lenz` is
+/// the launcher.
 pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> {
-    let program = exe.with_file_name(if terminal { "lenz-diff-tui" } else { "lenz-diff" });
-    if !program.is_file() {
+    // The build name is also the Cargo package's.
+    let (installed, built) = if terminal { ("lenz-diff-tui", "lenz-tui") } else { ("lenz-diff", "lenz") };
+    let program = exe.with_file_name(installed);
+    if program.is_file() {
+        return Ok(program.to_string_lossy().into_owned());
+    }
+    let cargo = exe.parent().and_then(Path::parent).is_some_and(|target| target.join("CACHEDIR.TAG").is_file());
+    if !cargo {
         return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()));
+    }
+    let program = exe.with_file_name(built);
+    if !program.is_file() {
+        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); build it with `cargo build --release -p {built}`", program.display()));
     }
     Ok(program.to_string_lossy().into_owned())
 }
@@ -3473,6 +3567,7 @@ impl Session {
             maven_files: Default::default(),
             maven_sources: Default::default(),
             terminals: terminal_work::Terminals::default(),
+            test_runs: Default::default(),
             text_input_enabled,
             vim_group_edit: false,
             comparison_seq: 0,
@@ -3481,6 +3576,7 @@ impl Session {
                 start_selected: 0,
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
+                test_results: Default::default(),
                 presentation: None,
                 comparison: None,
                 sources: Sources::default(),
@@ -3806,6 +3902,7 @@ impl Session {
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
             CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.has_tree()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().shown()).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
                 (None, _) => Some("The file panel is not split"),
                 (_, None) => Some("No tab is open"),
@@ -3958,6 +4055,21 @@ impl Session {
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) if self.state.project.as_ref().and_then(|p| p.relative(&t.source)).is_none() => Some("Open the file's project folder first"),
                 Some(_) => None,
+            },
+            CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
+            | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
+            | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
+            CommandId::OpenDiffOnMismatch => None,
+            // Path checks only: whether a test already exists is found when the command runs.
+            CommandId::CreateTest => match self.state.active() {
+                None => Some("No file is open"),
+                Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
+                Some(t) => match self.state.project.as_ref().and_then(|p| p.relative(&t.source)) {
+                    None => Some("Open the file's project folder first"),
+                    Some(rel) if !rel.ends_with(".rb") => Some("Not a Ruby file"),
+                    Some(rel) if crate::test_scaffold::is_test_path(&rel) => Some("This file is a test"),
+                    Some(_) => None,
+                },
             },
             CommandId::CopyPathLine | CommandId::CopyReference => match self.state.active() {
                 None => Some("No file is open"),
@@ -4536,6 +4648,13 @@ impl Session {
             }
         }
         entries.push(C(CommandId::LocateFile));
+        // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
+        if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
+            let mut run = Vec::new();
+            if tab.and_then(Tab::runnable_tests).is_some() { run.push(C(CommandId::RunTestAtCaret)); }
+            run.extend([C(CommandId::RunTestsInFile), Separator]);
+            entries.splice(0..0, run);
+        }
         if text {
             match tab.is_some_and(|t| t.annotating()) {
                 true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations)]),
@@ -4560,6 +4679,7 @@ impl Session {
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
             C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
             C(CommandId::CopyExplorerEntry), C(CommandId::PasteExplorerEntry), C(CommandId::CancelExplorerCopy), Separator,
+            C(CommandId::RunExplorerTests), Separator,
             C(CommandId::RenameExplorerEntry), C(CommandId::MoveExplorerEntry), Separator,
             C(CommandId::DeleteExplorerEntry), C(CommandId::DeleteExplorerPermanently), C(CommandId::RestoreDeleted), Separator,
             C(CommandId::ExplorerHistory)]
@@ -4810,16 +4930,21 @@ impl Session {
     /// Lenz Diff comparing `left` with `right` (two files or two folders), started from `exe`'s folder: the window
     /// app, or the terminal app when `terminal`.
     pub fn compare_launch(&self, left: &Path, right: &Path, exe: &Path, terminal: bool) -> Result<lenz_content::open::Launch, String> {
-        let right = std::path::absolute(right).map_err(|e| format!("Compare With: {e}"))?;
-        let metadata = |p: &Path| std::fs::metadata(p).map_err(|_| format!("Compare With: no such file or folder: {}", p.display()));
+        self.compare_launch_as("Compare With", left, right, exe, terminal)
+    }
+
+    /// [`Session::compare_launch`] for the command `what`, which its messages name.
+    pub(super) fn compare_launch_as(&self, what: &str, left: &Path, right: &Path, exe: &Path, terminal: bool) -> Result<lenz_content::open::Launch, String> {
+        let right = std::path::absolute(right).map_err(|e| format!("{what}: {e}"))?;
+        let metadata = |p: &Path| std::fs::metadata(p).map_err(|_| format!("{what}: no such file or folder: {}", p.display()));
         let (l, r) = (metadata(left)?, metadata(&right)?);
         if l.is_dir() != r.is_dir() {
-            return Err("Compare With: pick a file to compare with a file, or a folder with a folder".into());
+            return Err(format!("{what}: pick a file to compare with a file, or a folder with a folder"));
         }
         if std::fs::canonicalize(left).ok() == std::fs::canonicalize(&right).ok() {
-            return Err("Compare With: pick a different file or folder".into());
+            return Err(format!("{what}: pick a different file or folder"));
         }
-        let program = lenz_diff(exe, terminal, "Compare With")?;
+        let program = lenz_diff(exe, terminal, what)?;
         // ponytail: non-UTF-8 paths go lossy, as in lenz_content::open
         let args = ["--no-index".into(), left.to_string_lossy().into_owned(), right.to_string_lossy().into_owned()];
         let cwd = self.state.project.as_ref().map(|p| p.root().to_path_buf());
@@ -5060,6 +5185,7 @@ impl Session {
             tab.held = held;
             tab.held_highlights = held_highlights;
             tab.held_tokens = held_tokens;
+            tab.tests = tab.tests.take().filter(|t| t.version() == previous.key().version).map(|t| t.edited(&previous, &next, transform));
             tab.edit_selections(transform, (tab.id == edited).then_some(Selection { anchor: top, head: top }));
             tab.set_top(next.line_of(transform(top)), tab.top_row());
             if let Some(restore) = &mut tab.restore { restore.edited(&previous, &next, edits); }
@@ -5159,7 +5285,13 @@ impl Session {
             Command::MoveWorkspaceFile(by) => self.move_workspace_file(by),
             Command::ToggleCurrentWorkspaceFile => self.toggle_current_workspace_file(),
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
-            Command::Terminal(command) => self.terminal_command(command),
+            Command::Terminal(command) => {
+                let watched = self.test_run_tab();
+                let mut effect = self.terminal_command(command);
+                // Closing or restarting the Tests tab ends its run even when no more output wakes it.
+                if let Some((id, _)) = watched && self.test_run_tab() != watched { effect.repaint |= self.test_run_wake(id).repaint; }
+                effect
+            }
             Command::Csv(command) => self.csv_command(command),
             Command::PresentText { tab, base, base_selection, edit, selected } => self.present_text(tab, base, base_selection, edit, selected),
             Command::ClearPresentation => Effect { repaint: self.state.presentation.take().is_some(), ..Effect::default() },
@@ -5406,7 +5538,7 @@ impl Session {
                 None => Effect::default(),
             },
             Command::ColourResults(wanted) => {
-                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax)) { return Effect::default(); }
+                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests)) { return Effect::default(); }
                 let Some(r) = self.state.results.as_mut() else { return Effect::default() };
                 if r.spans_asked.len() > search::SPANS_KEPT {
                     r.spans.clear();
@@ -5569,6 +5701,8 @@ impl Session {
             }
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
+                Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
+                Some((ResultsKind::Counterparts, _, _)) => Effect::default(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),
                 Some((ResultsKind::Text, query, scope)) => {
                     let pattern = self.state.results.as_ref().map(|r| r.pattern.clone()).unwrap_or_default();
@@ -6139,16 +6273,43 @@ impl Session {
                     let project = self.state.project.as_ref()?;
                     let rel = project.relative(&t.source)?;
                     let paths = project.paths();
-                    Some((project.root().to_owned(), rel.clone(), crate::relevant::counterpart(&rel, paths.iter().map(|p| &**p))))
+                    Some((project.root().to_owned(), rel.clone(), crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p))))
                 }) else { return Effect::default() };
                 match found {
-                    Ok(other) => self.command(Command::Open(root.join(other))),
+                    Ok(found) => {
+                        // Equally good candidates: the first by path opens, and the others are named.
+                        let others = found.candidates.iter().take(found.best).skip(1).map(String::as_str).collect::<Vec<_>>().join(", ");
+                        let Some(other) = found.candidates.first() else { return Effect::default() };
+                        let effect = self.command(Command::Open(root.join(other)));
+                        // After opening: showing another file clears the messages.
+                        if !others.is_empty() {
+                            self.state.messages.push(format!("Go to Test: also {others}"));
+                            // The tied candidates, to choose another in the results panel.
+                            let tied: Vec<String> = found.candidates.iter().take(found.best).cloned().collect();
+                            self.show_counterparts(&rel, &tied);
+                        }
+                        effect
+                    }
                     Err(why) => {
                         let name = rel.rsplit('/').next().unwrap_or(&rel).to_owned();
-                        self.state.messages.push(format!("Go to Test: {why}: {name}"));
+                        let create = if self.disabled(CommandId::CreateTest).is_none() { "; Create Test makes one" } else { "" };
+                        self.state.messages.push(format!("Go to Test: {why}: {name}{create}"));
                         Effect { repaint: true, ..Effect::default() }
                     }
                 }
+            }
+            Command::CreateTest => self.create_test(),
+            Command::CreateTestAt { path } => self.create_test_at(&path),
+            Command::RunTests(scope) => self.run_tests(scope),
+            Command::RerunTests { failed } => self.rerun_tests(failed),
+            Command::StopTestRun => self.stop_tests(),
+            Command::ShowTestResults => self.show_test_results(),
+            Command::StepTestFailure { forward } => self.step_failure(forward),
+            Command::RunChangedTests { branch } => self.run_changed_tests(branch),
+            Command::SetOpenDiffOnMismatch(on) => {
+                self.state.settings.open_diff_on_mismatch = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
             }
             Command::CopyText(text) => Effect { repaint: false, copy: (!text.is_empty()).then_some(text), ..Effect::default() },
             Command::Notice(text) => {
@@ -7490,8 +7651,18 @@ impl Session {
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
             Completion::ArchiveRechecked(reply) => self.archive_rechecked(*reply),
             Completion::ArchiveRecovered { ticket, result } => self.restore_archive_loaded(ticket, result),
-            Completion::TerminalStarted { id, generation, result } => self.terminal_started(id, generation, result),
-            Completion::TerminalWake { id, generation } => self.terminal_wake(id, generation),
+            Completion::TerminalStarted { id, generation, result } => {
+                let mut effect = self.terminal_started(id, generation, result);
+                // A run whose program could not start ends here.
+                effect.repaint |= self.test_run_wake(id).repaint;
+                effect
+            }
+            Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
+            Completion::TerminalWake { id, generation } => {
+                let mut effect = self.terminal_wake(id, generation);
+                effect.repaint |= self.test_run_wake(id).repaint;
+                effect
+            }
             Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),
             Completion::FileClipboard { request, result } => self.file_clipboard_finished(request, result),
             Completion::ClipboardTextReady { ticket, text } => self.clipboard_text_ready(ticket, text),
@@ -7908,8 +8079,8 @@ impl Session {
                     }
                 }
             }
-            Completion::Highlighted { version, parsed, folds, declarations, problems } => {
-                let (parsed, folds, declarations) = (parsed.map(Arc::new), folds.map(Arc::new), declarations.map(Arc::new));
+            Completion::Highlighted { version, parsed, folds, declarations, tests, problems } => {
+                let (parsed, folds, declarations, tests) = (parsed.map(Arc::new), folds.map(Arc::new), declarations.map(Arc::new), tests.map(Arc::new));
                 let source = self.state.tabs.iter().filter_map(|t| self.state.view(t.id)).find(|v| v.snapshot().key().version == version
                     && buffer.is_none_or(|buffer| v.snapshot().key().buffer == buffer)).map(|v| SemanticSource::new(v.snapshot()));
                 let snapshot = self.state.tabs.iter().filter_map(|t| self.state.source(t.id)).find(|s| s.key().version == version && buffer.is_none_or(|b| b == s.key().buffer)).cloned();
@@ -7931,6 +8102,8 @@ impl Session {
                     t.parsed_source = source.clone();
                     t.folds = folds.clone();
                     t.declarations = declarations.clone();
+                    // A draft that does not parse keeps the list its edits moved here.
+                    t.tests = tests.clone().map(|items| crate::test_items::TabTests::parsed(t.tests.as_ref(), items, version));
                     // Kept where a region of the same kind still starts on that line; the caret and top line stay shown.
                     if let Some(f) = &folds {
                         t.collapsed.retain(|first, kind| f.starting(first).is_some_and(|r| r.kind == kind));
@@ -8296,6 +8469,7 @@ impl Session {
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::Changed(mut change) => {
+                self.tests_changed(&change.paths, change.overflow);
                 // Changed files' declaration records go and are rebuilt.
                 let mut coarse = Change { overflow: change.overflow, ..Change::default() };
                 let mut files = Vec::new();
@@ -11016,7 +11190,7 @@ impl Session {
         // deduplicates those requests, so restoring a view must reuse the current result.
         let peer = self.state.tabs.iter().find(|tab| tab.id != id && tab.loaded && tab.buffer == Some(buffer));
         let syntax = peer.filter(|tab| tab.parsed_source.as_ref().is_some_and(|source| source.matches(&snapshot)))
-            .map(|tab| (tab.highlights.clone(), tab.parsed_source.clone(), tab.folds.clone(), tab.declarations.clone()));
+            .map(|tab| (tab.highlights.clone(), tab.parsed_source.clone(), tab.folds.clone(), tab.declarations.clone(), tab.tests.clone()));
         let semantic = peer.filter(|tab| tab.decor_source.as_ref().is_some_and(|source| source.matches(&snapshot)))
             .map(|tab| (tab.hints.clone(), tab.decor_source.clone(), tab.tokens.clone()));
         if let Some(entry) = self.state.sources.buffers.get_mut(&buffer) { entry.snapshot = Some(snapshot.clone()); }
@@ -11033,8 +11207,10 @@ impl Session {
         }
         t.language = Some(snapshot.language());
         t.new_content();
-        if let Some((highlights, source, folds, declarations)) = syntax {
-            t.highlights = highlights; t.parsed_source = source; t.folds = folds; t.declarations = declarations;
+        // Tests of another text (a reload) would sit on the wrong lines until the parse: dropped unless current.
+        if t.tests.as_ref().is_some_and(|tests| tests.version() != snapshot.key().version) { t.tests = None; }
+        if let Some((highlights, source, folds, declarations, tests)) = syntax {
+            t.highlights = highlights; t.parsed_source = source; t.folds = folds; t.declarations = declarations; t.tests = tests;
         }
         if let Some((hints, source, tokens)) = semantic {
             t.hints = hints; t.decor_source = source; t.tokens = tokens;
@@ -11210,12 +11386,14 @@ impl Session {
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
-                let want = highlight::Want { folds: true, declarations };
-                let (parsed, folds, declarations, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None), |s| {
+                // Only test files pay for the walk; ordinary Ruby sources get no run controls.
+                let tests = highlight::has_tests(lang) && doc.source().to_str().is_some_and(crate::test_scaffold::is_test_path);
+                let want = highlight::Want { folds: true, declarations, tests };
+                let (parsed, folds, declarations, tests, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None, None), |s| {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));
-                    (Some(s.parsed), s.folds, s.declarations, problems)
+                    (Some(s.parsed), s.folds, s.declarations, s.tests, problems)
                 });
-                lease.send(Completion::Highlighted { version, parsed, folds, declarations, problems });
+                lease.send(Completion::Highlighted { version, parsed, folds, declarations, tests, problems });
             });
         }
     }
@@ -11372,6 +11550,8 @@ struct Settings {
     name_letter_search: bool,
     /// Search Everywhere ranks files near the open and recent ones higher.
     rank_nearby_files: bool,
+    /// A test run opens Lenz Diff by itself for its first value mismatch.
+    open_diff_on_mismatch: bool,
     vim_enabled: bool,
     /// The enclosing declarations stay pinned at the top of each pane.
     sticky_scroll: bool,
@@ -11406,7 +11586,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
     }
 }
 

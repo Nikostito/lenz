@@ -1,7 +1,8 @@
 # Terminal editor
 
 The [integrated terminal panel](terminal.md) supports multiple shell sessions inside
-the terminal editor too: Ctrl+Alt+T shows it, Ctrl+Alt+N creates another tab and
+the terminal editor too: Ctrl+Alt+T shows it, Ctrl+Alt+N or Ctrl+~ (where the host terminal reports it) creates
+another tab and
 Ctrl+Alt+0 returns to the source editor. Ctrl+F searches the focused terminal’s
 scrollback; Enter / Shift+Enter step matches and Escape returns to the shell.
 Native file dragging depends on the host
@@ -64,9 +65,10 @@ opens it and leaves the keys in the explorer, as in the desktop. Drag the explor
 width is remembered and the text keeps at least 24 columns. With two panes, drag the divider (`│`, the first pane's
 last column), or the lower pane's tab bar past its tabs, to share the space differently; the share
 is the desktop's, remembered, and each pane keeps 4 rows or 12 columns (the first pane's last one is the divider). Drag the results panel's heading, past its
-buttons, to change its height; that share is the desktop's too, and the text keeps 3 rows. From the keys: Ctrl-Shift-Left/Right
+buttons, to change its height; that share is the desktop's too, and the text keeps 3 rows. The terminal panel's heading
+drags the same way from its free space (not a tab or a button), between 3 rows and all but 3 rows of the files. From the keys: Ctrl-Shift-Left/Right
 in the focused explorer and Ctrl-Shift-Up/Down in the focused results resize them, and F10 → View has Widen / Narrow
-Explorer, Make Results Taller / Shorter and Enlarge Left / Top Pane / Right / Bottom Pane (where the terminal reports
+Explorer, Make Results Taller / Shorter, Make Terminal Taller / Shorter and Enlarge Left / Top Pane / Right / Bottom Pane (where the terminal reports
 Ctrl-Shift with arrows). Collapse
 and expand to refresh a listing. Type to search visible file/folder names: Up/Down cycle highlighted matches,
 Backspace edits, Enter activates and clears the query, Escape restores the earlier selection. Space still marks
@@ -382,6 +384,26 @@ descending text and source order. Filtering and sorting affect the view only. Co
 commands are in F10 and the context menu. Cell edits and column changes become undoable draft edits, written by
 normal Save. The [CSV guide](README.md#csv-tables) describes quoted/multiline fields and size limits.
 
+## Ruby tests
+
+In a Ruby test file (`_spec.rb`, `_test.rb`, `test_*.rb` or under `spec/` or `test/`) the gutter gains one cell, right
+of the line numbers and left of the fold mark, on every line that starts a test: `▶` not run, `●` running, `✓` passed,
+`✗` failed or raised, `○` skipped, faded when the file changed on disk after the result. Other files keep their gutter
+exactly as before. A click on the glyph runs that test or group in the run's terminal tab; while a run is in progress or
+the draft has unsaved edits the run is refused with the reason, and a click under an open dialog does nothing. With the
+caret on a test's line and nothing more specific to report, the status bar says what its control runs and its last
+result (the desktop shows the same text as a pointer tooltip). The **Run** menu in F10 holds Run Test at Caret, Run
+Tests in File, Rerun, Rerun Failed, Stop, Show Difference, Test Results, Next / Previous Failure and Open Lenz Diff on
+Test Value Mismatch; there is no separate gutter key. Show Difference runs Lenz Diff's terminal app in this terminal
+until it quits. See [Running Ruby tests](testing.md) for runners, results and limits.
+
+Terminal limits: a pane narrower than its gutter plus 9 columns drops the glyphs (the menu commands still work). The
+glyphs are single-cell characters; a terminal that draws East Asian ambiguous-width characters double width (some CJK
+locale settings) or substitutes an emoji font for `▶` misaligns the gutter, so set ambiguous width to narrow there.
+Ctrl-Shift-F10, Shift-F10 and Ctrl-F2 arrive only from terminals that report modifiers on function keys (xterm-style
+or kitty-protocol terminals do; a multiplexer may need configuring to pass them on). The Linux console sends none of
+them, and some terminals (GNOME Terminal among them) keep Shift-F10 for their own context menu. Use F10 → Run there.
+
 ## Controls
 
 F10 opens the command palette; `:` is an alias outside source input mode. Type to filter, use the arrows and Enter to run. It includes all shared
@@ -466,6 +488,8 @@ the Last saved pane remains read-only.
 | Duplicate lines below / above | Alt-Shift-Down / Alt-Shift-Up |
 | Delete line | Ctrl-Y; Cmd-Backspace (sent as Ctrl-U by macOS terminals, which macOS builds take) |
 | Go to test or subject | Ctrl-Shift-T where the terminal reports it (kitty protocol); the F10 menu |
+| Create test (Ruby) | the F10 menu (Navigate) |
+| Run / rerun / stop tests (Ruby) | click a test's gutter glyph; Ctrl-Shift-F10 / Shift-F10 / Ctrl-F2 (IntelliJ keymap) where the terminal reports modified function keys; the F10 menu (Run) |
 | Copy reference (`Foo::Bar::Baz#foo_method`) | Ctrl-Alt-Shift-C where the terminal reports it (kitty protocol); the F10 menu or the right-click menu |
 | Next / previous tab | Ctrl-Tab / Ctrl-Shift-Tab |
 | Split right / down; focus pane | Ctrl-\ / Ctrl-Shift-\; Ctrl-1 / Ctrl-2 |

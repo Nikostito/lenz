@@ -1,5 +1,7 @@
 use super::*;
 mod create;
+mod test_items;
+mod test_runs;
 mod explorer_history;
 mod explorer;
 mod server_install;
@@ -2598,7 +2600,7 @@ fn an_empty_session_offers_open_and_explains_the_rest() {
     assert_eq!(disabled(CommandId::CloseTerminal), Some("No terminal is open"));
     assert_eq!(disabled(CommandId::RecoverDrafts), Some("No recovered drafts are offered"));
     assert_eq!(disabled(CommandId::SaveAs), Some("No file is open"));
-    assert_eq!(actions.iter().map(|a| a.label).collect::<Vec<_>>(), ["Show / Hide Terminal", "New Terminal", "Focus Terminal", "Focus Editor", "Send Selection to Terminal", "Paste File Path to Terminal…", "Close Terminal Tab…", "Stop Terminal…", "Rename Terminal Tab…", "Restart Terminal", "Next Terminal Tab", "Previous Terminal Tab", "Copy Terminal Selection", "Find in Terminal…", "Open File…", "Open Folder…", "Open Recent Folder…", "Find File…", "Search in Project…", "Replace in Project…", "Rename Symbol…", "Apply Previewed Edits", "Cancel Edit Preview", "Find in File…", "Next Match", "Previous Match", "Close Find", "Find: Match Case", "Find: Whole Word", "Find: Regular Expression", "Replace", "Replace All", "List All Matches", "Go to Line…", "Soft Wrap", "Relative Line Numbers", "Vim Editing", "macOS Word Motion", "Save When Leaving a File", "Search Everywhere: Letters in File Names", "Search Everywhere: Rank by Open and Recent Files", "Sticky Scroll", "Breadcrumbs", "Focus Breadcrumbs", "File Outline", "Find Declaration…", "Rerun Search", "Close Results", "Show / Hide Results", "Stop Search", "Collapse / Expand All Results", "Next Result", "Previous Result", "Previous Results", "Next Results", "Back", "Forward", "Toggle Bookmark", "Set Bookmark Mnemonic…", "Show Bookmarks…", "Next Bookmark", "Previous Bookmark", "Recent Files…", "Recent Locations…", "Keep Tab Open", "Next Tab", "Previous Tab", "Reload", "Close Tab", "Close All Tabs", "Close Other Tabs", "Close Tabs to Left", "Close Tabs to Right", "Close Window", "New Project Tab", "Open Folder in New Project Tab…", "Close Project Tab", "Next Project Tab", "Previous Project Tab", "Projects Side by Side", "Quit All Windows", "Select All", "Copy", "Cut", "Paste", "Delete", "Read-only Mode", "Undo", "Redo", "Save", "Save As…", "New File", "New Scratch File…", "Scratch Files…", "New File in Explorer…", "New Folder in Explorer…", "Copy File Name", "Copy Full Path", "Copy Project-Relative Path", "Copy File / Folder", "Paste File / Folder…", "Cancel File Copy", "Show File / Folder Git History", "Rename in Explorer…", "Move in Explorer…", "Delete in Explorer…", "Delete Permanently in Explorer…", "Restore Last Deleted Entry", "Recover Unsaved Draft…", "Recheck Saved File", "Confirm Rechecked Save", "Resolve External Change…", "Copy Path", "Copy Path:Line", "Copy Reference", "Go to Test or Subject", "Open in Editor", "Open with Default App", "Compare Saved Disk Inputs…", "Compare with Last Saved Version", "Close Saved Comparison", "Compare Selected Saved Disk Inputs", "Collapse", "Expand", "Collapse All", "Expand All", "Collapse Comments and Imports", "Extend Selection", "Shrink Selection", "Add Cursor Below", "Add Cursor Above", "Select Next Occurrence", "Collapse to Single Cursor", "Indent Selection", "Outdent Selection", "Toggle Comment", "Move Lines Up", "Move Lines Down", "Duplicate Lines Up", "Duplicate Lines Down", "Delete Line", "Change theme", "About Lenz Code", "New Window", "Go to Definition", "Peek Definition", "Go to Type Definition", "Go to Implementation", "Find Usages", "Call Hierarchy", "Call Hierarchy: Callers", "Call Hierarchy: Callees", "Type Hierarchy", "Type Hierarchy: Supertypes", "Type Hierarchy: Subtypes", "Quick Documentation", "Documentation on Hover", "Code Completion", "Parameter Info", "Show Quick Fixes…", "Next Problem", "Previous Problem", "Problems…", "Show / Hide Activity Log", "Copy Activity Log", "Clear Activity Log", "Check Project Syntax", "Cancel Project Syntax Check", "Format Document", "Format Selection", "Organize Imports", "Save Without Formatting", "Completion While Typing", "File Icons", "Inlay Hints: Types", "Inlay Hints: Parameter Names", "Semantic Highlighting", "Find Symbol (language server)…", "File Symbols (language server)", "Set Workspace Root…", "Language Server Status…", "Server Details…", "Copy Language Server Details", "Install Language Server…", "Start Installation", "Cancel Installation", "Choose Language Server Runtime…", "Maven Profiles…", "Activate the Maven Profile That Adds This File", "Restart Language Server", "Exclude Ruby Tooling Gems for This Project", "Reset LSP Settings for This Project", "Reuse Saved Declaration Index", "Rebuild Project Index", "Disable Language Server for This Folder", "Enable Language Server for This Folder", "Trust Project Tools in This Folder", "Stop Trusting Project Tools in This Folder", "Folder Trust…", "CSV: Table / Source", "CSV: Toggle Header Row", "CSV: Filter Selected Column…", "CSV: Sort Selected Column (Ascending / Descending / Source)", "CSV: Clear Filter", "CSV: Move Column Left", "CSV: Move Column Right", "CSV: Drop Selected Column", "CSV: Edit Selected Cell…", "Image Source / Rendered", "Markdown Source / Preview", "Open Markdown Preview to the Side", "Show in Source", "Follow Link", "Copy Code Block", "Show / Hide Explorer", "Select Opened File in Explorer", "Explorer: Folders First", "Explorer: All by Name", "Explorer: Always Select Opened File", "Git Branches…", "New Branch…", "Checkout Tag or Revision…", "Show Local Changes", "Compare with Branch, Tag or Revision…", "Compare with Base Branch", "Show Changes Since Branch Start", "Compare with Worktree…", "Resolve Conflicts in Lenz Diff", "Annotate with Git Blame", "Inline Blame", "Close Annotations", "Narrow Annotation Gutter", "Widen Annotation Gutter", "Show Commit…", "Show Diff", "Copy Revision", "Split Right", "Split Down", "Close Split", "Widen Explorer", "Narrow Explorer", "Make Results Taller", "Make Results Shorter", "Enlarge Left / Top Pane", "Enlarge Right / Bottom Pane", "Focus Other Pane", "Move Tab to Other Pane", "Search Everywhere…", "Find Symbol…", "Find Action…", "Status details…", "Editing Preferences…", "Project Indentation: Tabs", "Project Indentation: 2 Spaces", "Project Indentation: 4 Spaces", "Project Indentation: EditorConfig and Language Defaults", "Format on Save for This Project", "SQL Dialect…", "Configure SQL Metadata…", "Connect SQL Metadata", "Refresh SQL Metadata", "Disconnect SQL Metadata", "Inspect Marked Change", "Show Change Diff", "Revert This Change", "Close Change Inspector", "SQL Dialect for This File: PostgreSQL", "SQL Dialect for This File: DuckDB", "SQL Dialect for This File: Follow Project Default", "Project SQL Dialect: PostgreSQL", "Project SQL Dialect: DuckDB", "Project SQL Dialect: Not Set", "Keymap…", "Keymap: IntelliJ (Default)", "Keymap: VS Code", "Reset All Keybindings"]);    assert_eq!(disabled(CommandId::FoldersFirst), Some("Already sorted this way"));
+    assert_eq!(actions.iter().map(|a| a.label).collect::<Vec<_>>(), ["Show / Hide Terminal", "New Terminal", "Focus Terminal", "Focus Editor", "Send Selection to Terminal", "Paste File Path to Terminal…", "Close Terminal Tab…", "Stop Terminal…", "Rename Terminal Tab…", "Restart Terminal", "Next Terminal Tab", "Previous Terminal Tab", "Copy Terminal Selection", "Find in Terminal…", "Open File…", "Open Folder…", "Open Recent Folder…", "Find File…", "Search in Project…", "Replace in Project…", "Rename Symbol…", "Apply Previewed Edits", "Cancel Edit Preview", "Find in File…", "Next Match", "Previous Match", "Close Find", "Find: Match Case", "Find: Whole Word", "Find: Regular Expression", "Replace", "Replace All", "List All Matches", "Go to Line…", "Soft Wrap", "Relative Line Numbers", "Vim Editing", "macOS Word Motion", "Save When Leaving a File", "Search Everywhere: Letters in File Names", "Search Everywhere: Rank by Open and Recent Files", "Sticky Scroll", "Breadcrumbs", "Focus Breadcrumbs", "File Outline", "Find Declaration…", "Rerun Search", "Close Results", "Show / Hide Results", "Stop Search", "Collapse / Expand All Results", "Next Result", "Previous Result", "Previous Results", "Next Results", "Back", "Forward", "Toggle Bookmark", "Set Bookmark Mnemonic…", "Show Bookmarks…", "Next Bookmark", "Previous Bookmark", "Recent Files…", "Recent Locations…", "Keep Tab Open", "Next Tab", "Previous Tab", "Reload", "Close Tab", "Close All Tabs", "Close Other Tabs", "Close Tabs to Left", "Close Tabs to Right", "Close Window", "New Project Tab", "Open Folder in New Project Tab…", "Close Project Tab", "Next Project Tab", "Previous Project Tab", "Projects Side by Side", "Quit All Windows", "Select All", "Copy", "Cut", "Paste", "Delete", "Read-only Mode", "Undo", "Redo", "Save", "Save As…", "New File", "New Scratch File…", "Scratch Files…", "New File in Explorer…", "New Folder in Explorer…", "Copy File Name", "Copy Full Path", "Copy Project-Relative Path", "Copy File / Folder", "Paste File / Folder…", "Cancel File Copy", "Show File / Folder Git History", "Rename in Explorer…", "Move in Explorer…", "Delete in Explorer…", "Delete Permanently in Explorer…", "Restore Last Deleted Entry", "Recover Unsaved Draft…", "Recheck Saved File", "Confirm Rechecked Save", "Resolve External Change…", "Copy Path", "Copy Path:Line", "Copy Reference", "Go to Test or Subject", "Create Test", "Run Test at Caret", "Run Tests in File", "Run Tests", "Rerun Last Test Run", "Rerun Failed Tests", "Stop Test Run…", "Show Test Difference", "Show Test Results", "Next Test Failure", "Previous Test Failure", "Run Tests for Local Changes", "Run Tests for Branch Changes", "Open Lenz Diff on Test Value Mismatch", "Open in Editor", "Open with Default App", "Compare Saved Disk Inputs…", "Compare with Last Saved Version", "Close Saved Comparison", "Compare Selected Saved Disk Inputs", "Collapse", "Expand", "Collapse All", "Expand All", "Collapse Comments and Imports", "Extend Selection", "Shrink Selection", "Add Cursor Below", "Add Cursor Above", "Select Next Occurrence", "Collapse to Single Cursor", "Indent Selection", "Outdent Selection", "Toggle Comment", "Move Lines Up", "Move Lines Down", "Duplicate Lines Up", "Duplicate Lines Down", "Delete Line", "Change theme", "About Lenz Code", "New Window", "Go to Definition", "Peek Definition", "Go to Type Definition", "Go to Implementation", "Find Usages", "Call Hierarchy", "Call Hierarchy: Callers", "Call Hierarchy: Callees", "Type Hierarchy", "Type Hierarchy: Supertypes", "Type Hierarchy: Subtypes", "Quick Documentation", "Documentation on Hover", "Code Completion", "Parameter Info", "Show Quick Fixes…", "Next Problem", "Previous Problem", "Problems…", "Show / Hide Activity Log", "Copy Activity Log", "Clear Activity Log", "Check Project Syntax", "Cancel Project Syntax Check", "Format Document", "Format Selection", "Organize Imports", "Save Without Formatting", "Completion While Typing", "File Icons", "Inlay Hints: Types", "Inlay Hints: Parameter Names", "Semantic Highlighting", "Find Symbol (language server)…", "File Symbols (language server)", "Set Workspace Root…", "Language Server Status…", "Server Details…", "Copy Language Server Details", "Install Language Server…", "Start Installation", "Cancel Installation", "Choose Language Server Runtime…", "Maven Profiles…", "Activate the Maven Profile That Adds This File", "Restart Language Server", "Exclude Ruby Tooling Gems for This Project", "Reset LSP Settings for This Project", "Reuse Saved Declaration Index", "Rebuild Project Index", "Disable Language Server for This Folder", "Enable Language Server for This Folder", "Trust Project Tools in This Folder", "Stop Trusting Project Tools in This Folder", "Folder Trust…", "CSV: Table / Source", "CSV: Toggle Header Row", "CSV: Filter Selected Column…", "CSV: Sort Selected Column (Ascending / Descending / Source)", "CSV: Clear Filter", "CSV: Move Column Left", "CSV: Move Column Right", "CSV: Drop Selected Column", "CSV: Edit Selected Cell…", "Image Source / Rendered", "Markdown Source / Preview", "Open Markdown Preview to the Side", "Show in Source", "Follow Link", "Copy Code Block", "Show / Hide Explorer", "Select Opened File in Explorer", "Explorer: Folders First", "Explorer: All by Name", "Explorer: Always Select Opened File", "Git Branches…", "New Branch…", "Checkout Tag or Revision…", "Show Local Changes", "Compare with Branch, Tag or Revision…", "Compare with Base Branch", "Show Changes Since Branch Start", "Compare with Worktree…", "Resolve Conflicts in Lenz Diff", "Annotate with Git Blame", "Inline Blame", "Close Annotations", "Narrow Annotation Gutter", "Widen Annotation Gutter", "Show Commit…", "Show Diff", "Copy Revision", "Split Right", "Split Down", "Close Split", "Widen Explorer", "Narrow Explorer", "Make Results Taller", "Make Results Shorter", "Make Terminal Taller", "Make Terminal Shorter", "Enlarge Left / Top Pane", "Enlarge Right / Bottom Pane", "Focus Other Pane", "Move Tab to Other Pane", "Search Everywhere…", "Find Symbol…", "Find Action…", "Status details…", "Editing Preferences…", "Project Indentation: Tabs", "Project Indentation: 2 Spaces", "Project Indentation: 4 Spaces", "Project Indentation: EditorConfig and Language Defaults", "Format on Save for This Project", "SQL Dialect…", "Configure SQL Metadata…", "Connect SQL Metadata", "Refresh SQL Metadata", "Disconnect SQL Metadata", "Inspect Marked Change", "Show Change Diff", "Revert This Change", "Close Change Inspector", "SQL Dialect for This File: PostgreSQL", "SQL Dialect for This File: DuckDB", "SQL Dialect for This File: Follow Project Default", "Project SQL Dialect: PostgreSQL", "Project SQL Dialect: DuckDB", "Project SQL Dialect: Not Set", "Keymap…", "Keymap: IntelliJ (Default)", "Keymap: VS Code", "Reset All Keybindings"]);    assert_eq!(disabled(CommandId::FoldersFirst), Some("Already sorted this way"));
     assert_eq!(disabled(CommandId::LocateFile), Some("No file is open"));
     assert_eq!(disabled(CommandId::WidenExplorer), Some("No folder or library is open"));
     assert_eq!(disabled(CommandId::TallerResults), Some("No search results are shown"));
@@ -2708,7 +2710,7 @@ fn stale_highlights_are_discarded() {
     settle(&mut s, |s| s.state().current_source().is_some());
     let old = s.state().current_source().unwrap().key().version - 1;
     let parsed = highlight::parse_while(highlight::Language::Rust, "fn a() {}\n".into(), || true);
-    assert_eq!(s.dispatch(Completion::Highlighted { version: old, parsed, folds: None, declarations: None, problems: None }), Effect::default());
+    assert_eq!(s.dispatch(Completion::Highlighted { version: old, parsed, folds: None, declarations: None, tests: None, problems: None }), Effect::default());
 }
 
 #[test]
@@ -2923,12 +2925,28 @@ fn open_perf() {
     let d = tempfile::tempdir().unwrap();
     let unit = "/// Doc.\npub fn item(a: u32) -> Option<String> {\n    let s = \"text\";\n    if a > 0 { Some(format!(\"{a}{s}\")) } else { None }\n}\n";
     for (name, copies) in [("ordinary-56k", 400), ("ordinary-1mib", 7500)] {
-        open_trials(d.path(), name, &unit.repeat(copies));
+        open_trials(d.path(), name, "rs", &unit.repeat(copies));
     }
 }
 
-fn open_trials(dir: &Path, name: &str, source: &str) {
-    let path = write(dir, &format!("{name}.rs"), source.as_bytes());
+/// As [`open_perf`], for the same RSpec text in an ordinary Ruby file (`rb-*`: no test walk) and in a test file
+/// (`spec/*_spec.rb`: its parse also lists the tests): `cargo test --release -p code-core -- --ignored --nocapture
+/// open_perf_ruby`.
+#[test]
+#[ignore = "timing: run in release, alone"]
+fn open_perf_ruby() {
+    let d = tempfile::tempdir().unwrap();
+    let unit = "  describe '#call' do\n    context 'with a user' do\n      let(:user) { create(:user, name: 'x') }\n\n      it 'returns the user as JSON' do\n        get \"/users/#{user.id}\"\n        expect(response.parsed_body).to eq('id' => user.id, 'name' => 'x')\n      end\n    end\n  end\n\n";
+    std::fs::create_dir(d.path().join("spec")).unwrap();
+    for (size, copies) in [("56k", 180), ("1mib", 3300)] {
+        let text = format!("RSpec.describe Api::Users do\n{}end\n", unit.repeat(copies));
+        open_trials(d.path(), &format!("rb-{size}"), "rb", &text);
+        open_trials(d.path(), &format!("spec/spec-{size}_spec"), "rb", &text);
+    }
+}
+
+fn open_trials(dir: &Path, name: &str, ext: &str, source: &str) {
+    let path = write(dir, &format!("{name}.{ext}"), source.as_bytes());
     let lines = source.lines().count() + 1;
     let (mut shown, mut highlighted) = (Vec::new(), Vec::new());
     for trial in 0..101 {
@@ -2945,6 +2963,8 @@ fn open_trials(dir: &Path, name: &str, source: &str) {
         }
         let syntax = started.elapsed();
         assert_eq!(s.state().current_source().unwrap().line_count(), lines);
+        let tab = s.state().active().unwrap().id();
+        assert_eq!(s.state().has_test_controls(tab), name.ends_with("_spec"), "only the test file lists its tests");
         if trial > 0 {
             shown.push(text.as_secs_f64() * 1000.0);
             highlighted.push(syntax.as_secs_f64() * 1000.0);
@@ -4364,7 +4384,7 @@ fn dropping_a_split_session_cancels_its_other_panes_running_parser() {
         let first = std::sync::atomic::AtomicBool::new(true);
         let wait = std::sync::Mutex::new(wait);
         let parsed = highlight::parse_with(Language::Rust, "fn cancelled() { let value = 1; }\n".repeat(2_000).into(),
-            highlight::Want { folds: true, declarations: true }, move || {
+            highlight::Want { folds: true, declarations: true, ..highlight::Want::default() }, move || {
                 if first.swap(false, Ordering::Relaxed) {
                     started.send(()).unwrap();
                     if wait.lock().unwrap().recv_timeout(Duration::from_secs(5)).is_err() { return false; }
@@ -10783,3 +10803,33 @@ fn lenz_reader_folders_move_to_lenz_code_once_and_never_lose_settings() {
 }
 
 mod workspace_edit;
+
+/// Lenz Diff is `lenz-diff` beside an installed Lenz Code; in a Cargo build folder (`target/release`, marked by
+/// Cargo's `CACHEDIR.TAG`) it is the build name `lenz` / `lenz-tui`, and a missing one says which package to build.
+/// Outside a Cargo folder `lenz` is the launcher and is never taken for Lenz Diff.
+#[test]
+fn lenz_diff_is_found_installed_and_in_a_cargo_build_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let installed = d.path().join("bin");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::write(installed.join("lenz"), b"").unwrap();
+    let exe = installed.join("lenz-code");
+    let err = super::lenz_diff(&exe, false, "Show Diff").unwrap_err();
+    assert!(err.ends_with("; reinstall Lenz"), "the launcher is not Lenz Diff: {err}");
+    std::fs::write(installed.join("lenz-diff"), b"").unwrap();
+    assert_eq!(super::lenz_diff(&exe, false, "Show Diff").unwrap(), installed.join("lenz-diff").to_string_lossy());
+
+    let target = d.path().join("target");
+    let release = target.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+    let exe = release.join("lenz-code");
+    for (terminal, package) in [(false, "lenz"), (true, "lenz-tui")] {
+        let err = super::lenz_diff(&exe, terminal, "Show Test Difference").unwrap_err();
+        assert!(err.contains(&format!("`cargo build --release -p {package}`")), "{err}");
+        std::fs::write(release.join(package), b"").unwrap();
+        assert_eq!(super::lenz_diff(&exe, terminal, "Show Test Difference").unwrap(), release.join(package).to_string_lossy());
+    }
+    std::fs::write(release.join("lenz-diff"), b"").unwrap();
+    assert_eq!(super::lenz_diff(&exe, false, "Show Diff").unwrap(), release.join("lenz-diff").to_string_lossy(), "an installed name wins");
+}

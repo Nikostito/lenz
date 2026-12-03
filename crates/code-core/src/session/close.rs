@@ -566,7 +566,10 @@ impl Session {
     }
     /// Adapters focus the clicked tab before showing this menu; modal input keeps that anchor fixed.
     pub fn tab_menu(&self) -> Vec<MenuEntry> {
-        [CommandId::Close, CommandId::CloseAllTabs, CommandId::CloseOtherTabs, CommandId::CloseTabsLeft, CommandId::CloseTabsRight]
-            .into_iter().map(MenuEntry::Command).collect()
+        // A Ruby tab (the one clicked: the click activates it) can run its tests, or a source file's test.
+        let ruby = self.state.active().is_some_and(|t| self.offers_test_runs(t));
+        let run = ruby.then_some([MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Separator]).into_iter().flatten();
+        run.chain([CommandId::Close, CommandId::CloseAllTabs, CommandId::CloseOtherTabs, CommandId::CloseTabsLeft, CommandId::CloseTabsRight]
+            .into_iter().map(MenuEntry::Command)).collect()
     }
 }

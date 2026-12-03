@@ -66,7 +66,7 @@ mod tests {
     use lenz_engine::ChangeBlock;
 
     fn decls(src: &str) -> Option<Declarations> {
-        parse_with(Language::Rust, src.into(), Want { folds: false, declarations: true }, || true)?.declarations
+        parse_with(Language::Rust, src.into(), Want { folds: false, declarations: true, ..Want::default() }, || true)?.declarations
     }
 
     /// A comparison of `left` and `right` (blocks given), scrolled `rows` down on the right, as (frame, declarations).

@@ -165,7 +165,7 @@ impl Cache {
 
 fn entry_bytes(items: &[Indexed]) -> usize { items.iter().map(Indexed::bytes).sum::<usize>() + 192 }
 
-fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, chunks: &[&[u8]]) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = path.parent().ok_or_else(|| std::io::Error::other("cache has no parent"))?;

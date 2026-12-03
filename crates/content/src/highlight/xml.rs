@@ -185,7 +185,7 @@ pub(super) fn parse(text: &str, current: &dyn Fn() -> bool, want: Want) -> Optio
     parsed.offsets.push(parsed.spans.len());
     folds.sort_unstable_by_key(|f| (f.first, std::cmp::Reverse(f.last)));
     folds.dedup_by_key(|f| f.first);
-    Some(Syntax { parsed, folds: want.folds.then_some(Folds { regions: folds }), declarations: None, errors: Some(errors) })
+    Some(Syntax { parsed, folds: want.folds.then_some(Folds { regions: folds }), declarations: None, tests: None, errors: Some(errors) })
 }
 
 fn add_fold(starts: &[usize], start: usize, end: usize, kind: FoldKind, closes: bool, folds: &mut Vec<Fold>) {
@@ -197,7 +197,7 @@ fn add_fold(starts: &[usize], start: usize, end: usize, kind: FoldKind, closes: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn checked(text: &str) -> Syntax { parse(text, &|| true, Want { folds: true, declarations: false }).unwrap() }
+    fn checked(text: &str) -> Syntax { parse(text, &|| true, Want { folds: true, declarations: false, ..Want::default() }).unwrap() }
     #[test]
     fn xml_well_formedness_covers_namespaces_special_markup_and_entities() {
         for text in [
@@ -290,7 +290,7 @@ mod tests {
             let text: Arc<str> = format!("<root>\n{}</root>", "  <ns:item xmlns:ns='urn:test' a='é'/>\n".repeat(count)).into();
             for sample in 0..6 {
                 let started = Instant::now();
-                let parsed = super::super::parse_with(super::super::Language::Xml, text.clone(), Want { folds: true, declarations: false }, || true).unwrap();
+                let parsed = super::super::parse_with(super::super::Language::Xml, text.clone(), Want { folds: true, declarations: false, ..Want::default() }, || true).unwrap();
                 let ms = started.elapsed().as_secs_f64() * 1000.0;
                 assert!(parsed.errors.unwrap().is_empty());
                 assert_eq!(parsed.parsed.offsets.len(), count + 3);
@@ -302,7 +302,7 @@ mod tests {
         let started = Instant::now();
         let mut rounds = 0;
         while started.elapsed() < Duration::from_secs(5) {
-            let parsed = super::super::parse_with(super::super::Language::Xml, text.clone(), Want { folds: true, declarations: false }, || true).unwrap();
+            let parsed = super::super::parse_with(super::super::Language::Xml, text.clone(), Want { folds: true, declarations: false, ..Want::default() }, || true).unwrap();
             assert!(parsed.errors.unwrap().is_empty());
             rounds += 1;
         }

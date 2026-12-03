@@ -1,4 +1,4 @@
-use super::{Command, Frame, Id};
+use super::{Command, Exit, Frame, Id, Program};
 use crate::session;
 use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
@@ -8,6 +8,8 @@ pub struct Update {
     pub status: String,
     pub error: Option<String>,
     pub copy: Option<String>,
+    /// How the process ended, once it has been reaped.
+    pub exit: Option<Exit>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -28,6 +30,15 @@ impl Process {
     ) -> Result<Self, String> {
         Err("The integrated terminal is supported on Linux and macOS; this platform's process lifecycle is unverified".into())
     }
+    pub(crate) fn run(
+        id: Id,
+        generation: u64,
+        program: &Program,
+        tx: async_channel::Sender<session::Completion>,
+        colors: super::Colors,
+    ) -> Result<Self, String> {
+        Self::spawn(id, generation, program.cwd.clone(), program.program.clone(), tx, colors)
+    }
     pub(crate) fn send(&self, _command: Command) -> Result<(), String> {
         Err("Terminal is unavailable".into())
     }
@@ -42,6 +53,7 @@ impl Process {
             status: "Unavailable".into(),
             error: None,
             copy: None,
+            exit: None,
         }
     }
 }
@@ -50,14 +62,14 @@ impl Process {
 /// finding and signalling the processes of its session, and waiting on the descriptors.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    use super::super::{encode_key, encode_paste, model::Model, quote_paths};
+    use super::super::{encode_key, encode_paste, model::{Mods, Model}, quote_paths};
     use super::*;
     use alacritty_terminal::term::TermMode;
     use filedescriptor::FileDescriptor;
     use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
     use rustix::{
         fs::{OFlags, fcntl_getfl, fcntl_setfl},
-        process::{Pid, Signal, kill_process},
+        process::{Pid, Signal, WaitId, WaitIdOptions, kill_process, waitid},
     };
     use std::{
         collections::VecDeque,
@@ -156,6 +168,16 @@ mod unix {
                 }
             }
         }
+        /// Keep the reaped process's exit for the next published update.
+        fn record_exit(&self, exit: Option<Exit>) {
+            if exit.is_some() {
+                self.latest
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .update
+                    .exit = exit;
+            }
+        }
         fn retry_wake(&self) -> bool {
             let mut latest = self
                 .latest
@@ -186,7 +208,40 @@ mod unix {
             tx: async_channel::Sender<session::Completion>,
             colors: crate::terminal::Colors,
         ) -> Result<Self, String> {
-            // Reject an unsupported platform (and on Linux reserve a pidfd slot) before launching a shell.
+            let mut command = CommandBuilder::new(shell);
+            command.arg("-i");
+            command.cwd(cwd);
+            terminal_env(&mut command);
+            Self::start(id, generation, command, tx, colors)
+        }
+        /// Runs `program` itself in the PTY: its arguments are passed as they are, with no shell to expand them.
+        pub(crate) fn run(
+            id: Id,
+            generation: u64,
+            program: &Program,
+            tx: async_channel::Sender<session::Completion>,
+            colors: crate::terminal::Colors,
+        ) -> Result<Self, String> {
+            if program.program.is_empty() {
+                return Err("No program to run".into());
+            }
+            let mut command = CommandBuilder::new(&program.program);
+            command.args(&program.args);
+            command.cwd(&program.cwd);
+            terminal_env(&mut command);
+            for (key, value) in &program.env {
+                command.env(key, value);
+            }
+            Self::start(id, generation, command, tx, colors)
+        }
+        fn start(
+            id: Id,
+            generation: u64,
+            command: CommandBuilder,
+            tx: async_channel::Sender<session::Completion>,
+            colors: crate::terminal::Colors,
+        ) -> Result<Self, String> {
+            // Reject an unsupported platform (and on Linux reserve a pidfd slot) before launching a process.
             let preflight = os::preflight()?;
             let (wake, reader) = UnixStream::pair().map_err(|e| e.to_string())?;
             wake.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -211,12 +266,6 @@ mod unix {
                 fcntl_getfl(&fd).map_err(|e| e.to_string())? | OFlags::NONBLOCK,
             )
             .map_err(|e| e.to_string())?;
-            let mut command = CommandBuilder::new(shell);
-            command.arg("-i");
-            command.cwd(cwd);
-            command.env("TERM", "xterm-256color");
-            command.env("COLORTERM", "truecolor");
-            command.env("TERM_PROGRAM", "Lenz");
             let child = pair
                 .slave
                 .spawn_command(command)
@@ -241,6 +290,7 @@ mod unix {
                 pid,
                 cleaned: false,
                 pending: Vec::new(),
+                status: None,
             };
             let shared = Arc::new(Shared {
                 queue: Mutex::default(),
@@ -251,6 +301,7 @@ mod unix {
                         status: "Running".into(),
                         error: None,
                         copy: None,
+                        exit: None,
                     },
                     notified: false,
                     pending: false,
@@ -358,6 +409,7 @@ mod unix {
                 status: latest.update.status.clone(),
                 error: latest.update.error.take(),
                 copy: latest.update.copy.take(),
+                exit: latest.update.exit,
             }
         }
     }
@@ -367,6 +419,12 @@ mod unix {
         }
     }
 
+    /// What every terminal process sees: the terminal type the model emulates, with true colour.
+    fn terminal_env(command: &mut CommandBuilder) {
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        command.env("TERM_PROGRAM", "Lenz");
+    }
     fn reap_later(mut child: Box<dyn Child + Send + Sync>) {
         let _ = std::thread::Builder::new()
             .name("terminal-reap".into())
@@ -435,14 +493,29 @@ mod unix {
         pid: Pid,
         cleaned: bool,
         pending: Vec<os::Member>,
+        /// The leader's exit, read before it is reaped.
+        status: Option<Exit>,
     }
     impl OwnedChild {
         fn ready(&self) -> bool {
             self.exit.exited()
         }
+        /// Reap the leader (blocking until it exits), reading its numeric status first: portable_pty reports
+        /// only a signal's name.
+        fn wait_child(&mut self) -> Option<io::Result<portable_pty::ExitStatus>> {
+            let mut child = self.child.take()?;
+            // Still unreaped, the leader pins its PID, so this cannot read another process's status.
+            if let Ok(Some(status)) = waitid(WaitId::Pid(self.pid), WaitIdOptions::EXITED | WaitIdOptions::NOWAIT) {
+                self.status = Some(Exit { code: status.exit_status(), signal: status.terminating_signal() });
+            }
+            Some(child.wait())
+        }
+        fn exit_text(&self, status: &portable_pty::ExitStatus) -> String {
+            self.status.map_or_else(|| format!("Exited: {status}"), |exit| exit.to_string())
+        }
         fn cleanup(&mut self) -> String {
             if self.cleaned {
-                return "Exited".into();
+                return self.status.map_or_else(|| "Exited".into(), |exit| exit.to_string());
             }
             // The unreaped leader pins the SID while the session's members are found.
             for (signal, wait) in [(Signal::HUP, 80), (Signal::TERM, 120), (Signal::KILL, 300)] {
@@ -465,8 +538,8 @@ mod unix {
             self.cleaned = true;
             self.pending = os::members(self.pid);
             if self.ready() && self.pending.is_empty() {
-                match self.child.as_mut().map(|child| child.wait()) {
-                    Some(Ok(status)) => format!("Exited: {status}"),
+                match self.wait_child() {
+                    Some(Ok(status)) => self.exit_text(&status),
                     Some(Err(error)) => format!("Exit status unavailable: {error}"),
                     None => "Exited".into(),
                 }
@@ -482,7 +555,7 @@ mod unix {
             for member in self.pending.drain(..) {
                 member.wait();
             }
-            self.child.take().map(|mut child| child.wait())
+            self.wait_child()
         }
     }
     impl Drop for OwnedChild {
@@ -619,7 +692,8 @@ mod unix {
                                 ctrl,
                                 alt,
                                 shift,
-                            } => reply = model.mouse(row, column, kind, ctrl, alt, shift),
+                                clicks,
+                            } => reply = model.mouse(row, column, kind, Mods { ctrl, alt, shift }, clicks),
                             Command::Focus(focused) => {
                                 if TermMode::from_bits_retain(model.modes())
                                     .contains(TermMode::FOCUS_IN_OUT)
@@ -739,7 +813,26 @@ mod unix {
             }
             if ready.child {
                 shared.running.store(false, Ordering::Release);
+                if read_open {
+                    // Output written just before the exit may not have been reported readable yet; a read moves
+                    // it out of the kernel's PTY buffers, which bound how much there can be.
+                    let mut bytes = [0; 4096];
+                    for _ in 0..64 {
+                        match fd.read(&mut bytes) {
+                            Ok(0) => break,
+                            Ok(count) => {
+                                model.advance(&bytes[..count]);
+                                // Nothing answers queries once the process has gone.
+                                let _ = model.responses();
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                            // WouldBlock: drained; EIO: the session closed the terminal.
+                            Err(_) => break,
+                        }
+                    }
+                }
                 status = child.cleanup();
+                shared.record_exit(child.status);
                 running = false;
                 writes.clear();
                 // Queued commands are counted until consumed; discard bytes atomically at exit.
@@ -771,8 +864,9 @@ mod unix {
             shared.publish(Some(frame.clone()), false, &status, None, None);
         }
         if let Some(Ok(exit)) = child.reap() {
-            status = format!("Exited: {exit}");
+            status = child.exit_text(&exit);
         }
+        shared.record_exit(child.status);
         drop(child);
         shared.finished.store(true, Ordering::Release);
         shared.publish(Some(frame), false, &status, failure, None);
@@ -1264,6 +1358,88 @@ mod tests {
         assert!(text.contains("FINAL"));
         wait_dead(attached, false);
         assert!(process.send(Command::Text("ignored".into())).is_err());
+    }
+
+    fn program(dir: &std::path::Path, program: &str, args: &[&str], env: &[(&str, &str)]) -> Program {
+        Program {
+            program: program.into(),
+            args: args.iter().map(OsString::from).collect(),
+            env: env.iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            cwd: dir.into(),
+            label: "Program".into(),
+        }
+    }
+    fn screen(update: &Update) -> String {
+        update.frame.as_ref().map(|f| f.cells.iter().map(|c| c.text.as_str()).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn terminal_pty_program_output_exit_status_and_env() {
+        let directory = tempfile::tempdir().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let run = program(
+            directory.path(),
+            "/bin/sh",
+            &["-c", "printf 'hi:%s:%s' \"$LENZ_PROGRAM_VALUE\" \"$TERM\"; exit 3"],
+            &[("LENZ_PROGRAM_VALUE", "an env value")],
+        );
+        let process = Process::run(Id(20), 1, &run, tx, (0xffffff, 0).into()).unwrap();
+        let update = wait_for(&process, |u| !u.running && u.exit.is_some());
+        assert!(screen(&update).contains("hi:an env value:xterm-256color"), "{}", screen(&update));
+        assert_eq!(update.exit, Some(Exit { code: Some(3), signal: None }));
+        assert_eq!(update.status, "Exited with status 3");
+        // The retained model still answers after the program has gone.
+        process.send(Command::Search { query: "hi:".into(), backwards: false, advance: false }).unwrap();
+        wait_for(&process, |u| u.frame.as_ref().is_some_and(|f| matches!(&f.search, Some((q, Some(true))) if q == "hi:")));
+        assert!(process.send(Command::Text("ignored".into())).is_err());
+    }
+
+    #[test]
+    fn terminal_pty_program_arguments_are_literal_and_signals_are_reported() {
+        let directory = tempfile::tempdir().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let literal = "a b 'q' \"d\" $(touch pwned) `touch pwned` $HOME * ;|&";
+        let run = program(directory.path(), "printf", &["[%s][%s]", literal, ""], &[]);
+        let process = Process::run(Id(21), 1, &run, tx.clone(), (0xffffff, 0).into()).unwrap();
+        let update = wait_for(&process, |u| !u.running && u.exit.is_some());
+        assert!(screen(&update).contains(&format!("[{literal}][]")), "{}", screen(&update));
+        assert!(update.exit.unwrap().success());
+        assert!(!directory.path().join("pwned").exists(), "no shell expanded the arguments");
+
+        let run = program(directory.path(), "/bin/sh", &["-c", "kill -TERM $$"], &[]);
+        let process = Process::run(Id(21), 2, &run, tx.clone(), (0xffffff, 0).into()).unwrap();
+        let update = wait_for(&process, |u| !u.running && u.exit.is_some());
+        assert_eq!(update.exit, Some(Exit { code: None, signal: Some(15) }));
+        assert_eq!(update.status, "Terminated by signal 15 (SIGTERM)");
+
+        let missing = program(directory.path(), "lenz-missing-program", &[], &[]);
+        assert!(Process::run(Id(21), 3, &missing, tx.clone(), (0xffffff, 0).into()).is_err());
+        assert!(Process::run(Id(21), 4, &program(directory.path(), "", &[], &[]), tx, (0xffffff, 0).into()).is_err());
+    }
+
+    #[test]
+    fn terminal_pty_program_stop_ends_it_and_its_jobs() {
+        let directory = tempfile::tempdir().unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let run = program(
+            directory.path(),
+            "/bin/sh",
+            &["-c", "sleep 1000 & printf '%s' $! > job; printf '%s' $$ > leader; exec sleep 1000"],
+            &[],
+        );
+        let process = Process::run(Id(22), 1, &run, tx, (0xffffff, 0).into()).unwrap();
+        let job = wait_pid(directory.path(), "job");
+        let leader = wait_pid(directory.path(), "leader");
+        assert!(process.take().exit.is_none());
+        process.stop();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !process.finished() {
+            assert!(Instant::now() < deadline, "stopped program never finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wait_dead(leader, true);
+        wait_dead(job, false);
+        assert_eq!(process.take().exit.and_then(|exit| exit.signal), Some(1));
     }
 
     #[test]

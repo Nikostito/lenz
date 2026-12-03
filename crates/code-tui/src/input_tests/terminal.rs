@@ -354,3 +354,103 @@ fn terminal_keeps_find_action_and_its_wheel_scrolls_history_during_find() {
     settle(&mut a, |a| !screen_text(a).contains("LINE_200"));
     assert!(a.session.state().terminal().find().is_some(), "Find stays open");
 }
+
+/// A double click on the terminal's cells selects the word under it and a triple click its line, as in host
+/// terminals: the host reports single presses, so presses on one cell within 400 ms count up.
+#[cfg(target_os = "linux")]
+#[test]
+fn terminal_double_and_triple_clicks_select_a_word_and_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = App::new(config(dir.path()), None);
+    a.dispatch(Command::Terminal(terminal::Command::New));
+    settle(&mut a, |a| a.session.state().terminal().active().is_some_and(|t| t.running() && t.frame().is_some()));
+    a.dispatch(Command::Terminal(terminal::Command::Text("printf '\\rSELECT_ME now\\n'\r".into())));
+    let row = |a: &App| {
+        let frame = a.session.state().terminal().active()?.frame()?;
+        frame.cells.chunks(frame.columns).position(|row| row.iter().take(9).map(|c| c.text.as_str()).collect::<String>() == "SELECT_ME")
+    };
+    settle(&mut a, |a| row(a).is_some());
+    let selected = |a: &App| a.session.state().terminal().active().and_then(|t| t.frame()).map_or(0, |f| f.cells.iter().filter(|c| c.selected).count());
+    let press = |a: &mut App, done: &dyn Fn(usize) -> bool| {
+        draw(a, 100, 30);
+        let (cells, y) = (a.layout.terminal.cells, row(a).unwrap() as u16);
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            a.handle(Event::Mouse(MouseEvent { kind, column: cells.x + 4, row: cells.y + y, modifiers: KeyModifiers::NONE }));
+        }
+        settle(a, |a| done(selected(a)));
+    };
+    press(&mut a, &|n| n == 1);
+    press(&mut a, &|n| n == 9);
+    // The line: past "SELECT_ME now" to the row's end.
+    press(&mut a, &|n| n >= 13 && n != 9);
+}
+
+/// The terminal heading's free space drags the panel's height, remembered in the shared layout; tabs and buttons
+/// keep their clicks; Make Terminal Taller / Shorter step it a twentieth; the files keep three rows.
+#[test]
+fn terminal_heading_drags_its_height_and_menu_steps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keep.txt");
+    std::fs::write(&path, b"keep\n").unwrap();
+    let mut a = App::new(config(dir.path()), Some(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some());
+    for id in [CommandId::TallerTerminal, CommandId::ShorterTerminal] { assert_eq!(a.session.disabled(id), Some("The terminal is hidden")); }
+    a.dispatch(Command::Terminal(terminal::Command::New));
+    draw(&mut a, 100, 30);
+    let (area, before) = (a.layout.terminal.area, a.layout.terminal.area.height);
+    let free = a.layout.terminal.tabs.iter().map(|(_, r)| r.right()).max().unwrap_or(area.x) + 2;
+    assert!(!a.layout.controls.iter().any(|(_, r)| r.contains(ratatui::layout::Position::new(free, area.y))));
+    let drag_to = |a: &mut App, from: u16, to: u16| {
+        mouse(a, MouseButton::Left, free, from);
+        for (kind, row) in [(MouseEventKind::Drag(MouseButton::Left), to), (MouseEventKind::Up(MouseButton::Left), to)] {
+            a.handle(Event::Mouse(MouseEvent { kind, column: free, row, modifiers: KeyModifiers::NONE }));
+        }
+        draw(a, 100, 30);
+    };
+    drag_to(&mut a, area.y, area.y - 6);
+    assert_eq!(a.layout.terminal.area.height, before + 6);
+    assert!(a.terminal_resize.is_none() && a.drag.is_none());
+    let share = a.session.state().layout().terminal_permille;
+    assert!(share.is_some(), "remembered in the shared layout");
+    // Far up keeps three rows of the room for the files; far down keeps three terminal rows.
+    let top = a.layout.terminal.area.y;
+    drag_to(&mut a, top, 0);
+    let room = a.layout.terminal.room;
+    assert_eq!(a.layout.terminal.area.height, room.height - 3);
+    let top = a.layout.terminal.area.y;
+    drag_to(&mut a, top, 29);
+    assert_eq!(a.layout.terminal.area.height, 3);
+    // A tab click still activates rather than dragging.
+    let (_, tab) = a.layout.terminal.tabs[0];
+    mouse(&mut a, MouseButton::Left, tab.x, tab.y);
+    assert!(a.terminal_resize.is_none());
+    // The menu steps: two taller, one shorter, 50 thousandths each.
+    let start = a.session.state().layout().terminal_permille.unwrap();
+    for id in [CommandId::TallerTerminal, CommandId::TallerTerminal, CommandId::ShorterTerminal] { a.run(id); }
+    assert_eq!(a.session.state().layout().terminal_permille, Some(start + 50));
+    for (w, h) in [(1, 1), (20, 5), (100, 30)] { draw(&mut a, w, h); }
+    assert_eq!(std::fs::read(path).unwrap(), b"keep\n");
+}
+
+/// Ctrl+~ (Ctrl+Shift+`, as terminals that report it send either) opens a new terminal tab, also from a focused
+/// terminal; Ctrl+` stays Git Branches.
+#[test]
+fn ctrl_tilde_opens_a_new_terminal_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keep.txt");
+    std::fs::write(&path, b"keep\n").unwrap();
+    let mut a = App::new(config(dir.path()), Some(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some());
+    draw(&mut a, 100, 30);
+    key(&mut a, KeyCode::Char('~'), KeyModifiers::CONTROL);
+    assert_eq!(a.session.state().terminal().tabs().len(), 1);
+    assert!(a.session.state().terminal().focused());
+    key(&mut a, KeyCode::Char('`'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    assert_eq!(a.session.state().terminal().tabs().len(), 2, "a terminal with the keys passes the chord to Lenz");
+    assert!(a.session.key_hint(CommandId::NewTerminal).is_some_and(|h| h.contains("Ctrl+Alt+N")));
+    a.run(CommandId::FocusEditor);
+    key(&mut a, KeyCode::Char('`'), KeyModifiers::CONTROL);
+    assert_eq!(a.session.state().terminal().tabs().len(), 2, "Ctrl+` is not New Terminal");
+    draw(&mut a, 100, 30);
+    assert_eq!(std::fs::read(path).unwrap(), b"keep\n");
+}

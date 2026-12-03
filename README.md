@@ -192,7 +192,9 @@ The script prints the staging directory (which may differ with a custom Cargo ta
 It installs nothing globally. Cargo's build names differ from the installed ones: `lenz-launcher` is `lenz`,
 `lenz-code` and `lenz-code-tui` keep their build names, and Diff's `lenz` and `lenz-tui` become
 `lenz-diff` and `lenz-diff-tui`. To build only Lenz Code, use `cargo build --release --locked -p code-gui`
-and run `target/release/lenz-code`.
+and run `target/release/lenz-code`. Lenz Code opens Lenz Diff (Show Diff, test value mismatches) from beside itself
+and, in a Cargo target folder, finds it by its build name, so also build `-p lenz` (and `-p lenz-tui` for the
+terminal editor) there.
 
 ### Diff binaries
 
@@ -444,6 +446,12 @@ records startup, memory, stress, collector corrections and remaining native macO
 checks. The measurements below retain their original fixtures and endpoints.
 
 ### Lenz Code
+
+Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
+is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs
+about **34 µs** more per desktop frame (**274→308 µs**). These figures come from alternating Linux release pairs. Both
+costs are **pending agreement**; see the
+[notebook entry](docs/optimization-notebook.md#running-ruby-tests-parse-walk-and-run-controls--2026-12-02).
 
 Against 0.0.6 in alternating Linux release pairs, 0.0.7 opens a 2,000-line file in
 **~164 ms p95 versus ~145 ms**, holds **~186 versus ~181 MiB** for ten tabs, and the TUI
