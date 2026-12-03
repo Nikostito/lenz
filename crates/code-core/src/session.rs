@@ -3496,13 +3496,25 @@ pub struct Session {
 /// Why Compare Selected cannot run yet, in words for both frontends.
 const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
 
-/// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`.
+/// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`. Installed, it is
+/// `lenz-diff`; in a Cargo build folder (marked by Cargo's `CACHEDIR.TAG` above the profile folder), where `lenz-code`
+/// runs straight from `target/release`, it keeps its build name `lenz` (`lenz-tui`). Only there: installed, `lenz` is
+/// the launcher.
 pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> {
     let program = exe.with_file_name(if terminal { "lenz-diff-tui" } else { "lenz-diff" });
-    if !program.is_file() {
-        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()));
+    if program.is_file() {
+        return Ok(program.to_string_lossy().into_owned());
     }
-    Ok(program.to_string_lossy().into_owned())
+    let cargo = exe.parent().and_then(Path::parent).is_some_and(|target| target.join("CACHEDIR.TAG").is_file());
+    let built = exe.with_file_name(if terminal { "lenz-tui" } else { "lenz" });
+    if cargo && built.is_file() {
+        return Ok(built.to_string_lossy().into_owned());
+    }
+    if cargo {
+        let package = if terminal { "lenz-tui" } else { "lenz" };
+        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); build it with `cargo build --release -p {package}`", built.display()));
+    }
+    Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()))
 }
 
 impl Session {

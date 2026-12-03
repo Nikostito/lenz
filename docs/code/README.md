@@ -725,7 +725,8 @@ opens in a new terminal window. With no editor, and for images, the file goes to
 message; **Open with Default App** always does. **Compare With…** compares the active file, or the explorer's
 highlighted file or folder when the explorer has focus, with a file or folder you pick (the system dialog in the GUI,
 a typed path in the terminal), in Lenz Diff: its window from the GUI; from the terminal, Lenz Diff's terminal app
-takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, as release packages install it.
+takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, as release packages install it; run from a Cargo target folder, Lenz Code takes
+its build names there (`target/release/lenz`, `lenz-tui`) and otherwise names the package to build.
 **Compare Selected** (Ctrl+D, Cmd+D on macOS) compares two explorer entries, as in IntelliJ: Ctrl+click (Cmd+click)
 the second one, or press Space on each; marked entries show a ✓. Escape in the explorer, or a plain click, forgets
 them.

@@ -10803,3 +10803,33 @@ fn lenz_reader_folders_move_to_lenz_code_once_and_never_lose_settings() {
 }
 
 mod workspace_edit;
+
+/// Lenz Diff is `lenz-diff` beside an installed Lenz Code; in a Cargo build folder (`target/release`, marked by
+/// Cargo's `CACHEDIR.TAG`) it is the build name `lenz` / `lenz-tui`, and a missing one says which package to build.
+/// Outside a Cargo folder `lenz` is the launcher and is never taken for Lenz Diff.
+#[test]
+fn lenz_diff_is_found_installed_and_in_a_cargo_build_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let installed = d.path().join("bin");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::write(installed.join("lenz"), b"").unwrap();
+    let exe = installed.join("lenz-code");
+    let err = super::lenz_diff(&exe, false, "Show Diff").unwrap_err();
+    assert!(err.ends_with("; reinstall Lenz"), "the launcher is not Lenz Diff: {err}");
+    std::fs::write(installed.join("lenz-diff"), b"").unwrap();
+    assert_eq!(super::lenz_diff(&exe, false, "Show Diff").unwrap(), installed.join("lenz-diff").to_string_lossy());
+
+    let target = d.path().join("target");
+    let release = target.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(target.join("CACHEDIR.TAG"), b"Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+    let exe = release.join("lenz-code");
+    for (terminal, package) in [(false, "lenz"), (true, "lenz-tui")] {
+        let err = super::lenz_diff(&exe, terminal, "Show Test Difference").unwrap_err();
+        assert!(err.contains(&format!("`cargo build --release -p {package}`")), "{err}");
+        std::fs::write(release.join(package), b"").unwrap();
+        assert_eq!(super::lenz_diff(&exe, terminal, "Show Test Difference").unwrap(), release.join(package).to_string_lossy());
+    }
+    std::fs::write(release.join("lenz-diff"), b"").unwrap();
+    assert_eq!(super::lenz_diff(&exe, false, "Show Diff").unwrap(), release.join("lenz-diff").to_string_lossy(), "an installed name wins");
+}
