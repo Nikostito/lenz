@@ -586,6 +586,64 @@ class OwnDiffTest < Minitest::Test
 end
 "#;
 
+    /// `assert_json_equal_except` as the workable_json_assertions gem writes it (keys dropped at every level, then
+    /// `assert_equal` of indifferent-access hashes), in a test class whose `diff` a `DIFF_COMMAND` helper replaced.
+    const JSON_EXCEPT: &str = r#"require "minitest/autorun"
+require "active_support"
+require "active_support/core_ext/hash/indifferent_access"
+
+module JsonExcept
+  def assert_json_equal_except(json1, json2, blacklist = [])
+    json1 = recursive_except(json1, blacklist)
+    json2 = recursive_except(json2, blacklist)
+    assert_equal json1, json2
+  end
+
+  def recursive_except(obj, blacklist)
+    case obj
+    when Hash
+      obj = obj.with_indifferent_access
+      obj.each { |k, v| obj[k] = recursive_except(v, blacklist) }.except(*blacklist)
+    when Array
+      obj.map { |i| recursive_except(i, blacklist) }
+    else
+      obj
+    end
+  end
+end
+
+class JsonExceptTest < Minitest::Test
+  include JsonExcept
+
+  def diff(exp, act)
+    system(ENV["DIFF_COMMAND"].to_s, exp.to_s, act.to_s) if ENV["DIFF_COMMAND"]
+    "See the diff tool"
+  end
+
+  def test_body
+    expected = { "id" => 1, "name" => "Ann", "tags" => [{ "id" => 7, "label" => "a" }], "updated_at" => "x" }
+    actual = { id: 2, name: "Anne", tags: [{ id: 8, label: "a" }], updated_at: "y" }
+    assert_json_equal_except expected, actual, %w[id updated_at]
+  end
+end
+"#;
+
+    #[test]
+    fn test_report_minitest_values_of_assert_json_equal_except() {
+        if !have("ruby", &["-rminitest", "-ractive_support", "-e", "exit 0"]) {
+            return;
+        }
+        let project = Project::new(&[("test/json_except_test.rb", JSON_EXCEPT)]);
+        let argv = &["ruby", "-Itest", "test/json_except_test.rb", "--seed", "5"][..];
+        let plain = project.plain(argv);
+        let (reported, events) = project.reported(argv, &project.load());
+        assert_same_output(&plain, &reported);
+        let failed = named(&events, "JsonExceptTest#test_body");
+        assert_eq!((failed.status, failed.kind), (Status::Failed, Some(ValueKind::Json)));
+        let pretty = |name: &str| format!("{{\n  \"name\": \"{name}\",\n  \"tags\": [\n    {{\n      \"label\": \"a\"\n    }}\n  ]\n}}");
+        assert_eq!((failed.expected.as_deref(), failed.actual.as_deref()), (Some(pretty("Ann").as_str()), Some(pretty("Anne").as_str())), "the compared values, without the excepted keys");
+    }
+
     #[test]
     fn test_report_minitest_values_survive_a_project_diff_override() {
         if !have("ruby", &["-rminitest", "-e", "exit 0"]) {
