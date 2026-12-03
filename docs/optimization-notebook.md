@@ -2895,3 +2895,25 @@ probes alternating baseline/change on one 4-CPU Linux container; medians of each
   MiB) and stays inconclusive; native macOS, Wayland, a hardware GPU.
 
 Raw samples: ignored `perf-results/ruby-tests/` (`open-v2/`, `frames/`, `frames-shaped/`).
+
+### Tidy-up: lighter run-control paths — 2026-12-03
+
+Baseline: the branch at `1acec00`. Change: `38d81cb`, which removes per-frame allocations in the run-control lookup
+(the file's results looked up once for all controls in view, controls matched to rows by binary search, one
+per-line lookup for sticky lines), tests the terminal's top edge without laying out its tabs, builds the terminal's
+four fonts once per paint, and reads the test report only when the Tests tab wakes, closes, restarts or fails to
+start (and not at all when the file has not grown). Normal release profiles, each tree with its own `target/`, 10
+alternating pairs of `run_controls_perf` (600 draws each) on one 4-CPU Linux container.
+
+| Workload (median of each pair's median draw) | Baseline | Change |
+| --- | ---: | ---: |
+| Desktop draw scrolling a 3,002-line spec, a control on every test | 312.1 µs (min 288.8) | 308.4 µs (min 287.3) |
+| Same, ordinary 3,002-line Ruby source | 230.1 µs (min 217.1) | 224.2 µs (min 212.3) |
+
+- **Inconclusive, no regression:** both differences are inside the run-to-run spread (single pairs ranged
+  290–520 µs on either side). The probe draws ~15 controls, where the removed lookups were small; the report-reading
+  change does not show in this probe at all (it saves a file open and stat per terminal key or pointer move while
+  a run is in progress).
+- **Not measured:** TUI draws, terminal paint with a busy prompt, native macOS.
+
+Raw samples: ignored `perf-results/ruby-tests/tidy/` (`base-N.log`, `change-N.log`).
