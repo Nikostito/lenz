@@ -1,0 +1,448 @@
+//! The results of Ruby test runs, for the gutter marks, Show Difference, Next Failure and the Test Results list.
+//!
+//! Results are kept per file by test name, so a mark stays on its test while the file is edited, and a later run of
+//! one test replaces only that test's result. They last until Lenz exits; closing a file keeps them.
+
+use crate::test_items::{TabTests, Test};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// How one test ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    Passed,
+    Failed,
+    /// It raised before (or instead of) failing an expectation.
+    Error,
+    /// Pending or skipped.
+    Skipped,
+}
+
+impl Outcome {
+    pub fn failed(self) -> bool {
+        matches!(self, Outcome::Failed | Outcome::Error)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Outcome::Passed => "passed",
+            Outcome::Failed => "failed",
+            Outcome::Error => "error",
+            Outcome::Skipped => "skipped",
+        }
+    }
+}
+
+/// What a test's run control shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mark {
+    /// Not run (since Lenz started), or its result was replaced by a run that has not reached it.
+    NotRun,
+    Running,
+    Ended(Outcome),
+}
+
+impl Mark {
+    /// One character for the mark, the same in both adapters.
+    pub fn glyph(self) -> char {
+        match self {
+            Mark::NotRun => '▶',
+            Mark::Running => '●',
+            Mark::Ended(Outcome::Passed) => '✓',
+            Mark::Ended(Outcome::Failed | Outcome::Error) => '✗',
+            Mark::Ended(Outcome::Skipped) => '○',
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mark::NotRun => "not run",
+            Mark::Running => "running",
+            Mark::Ended(o) => o.label(),
+        }
+    }
+
+    /// Its colour in palette `p`, the same in both adapters: the accent to run, the terminal's yellow while running,
+    /// the added-file green for passed, the error colour for failed and dim for skipped (the glyph says it too).
+    pub fn color(self, p: &lenz_content::theme::Palette) -> u32 {
+        match self {
+            // Green, as other editors' run buttons: the glyph, not the colour, tells it from a pass.
+            Mark::NotRun => lenz_content::branches::FileStatus::Added.color(p),
+            Mark::Running => p.accent,
+            Mark::Ended(Outcome::Passed) => lenz_content::branches::FileStatus::Added.color(p),
+            Mark::Ended(Outcome::Failed | Outcome::Error) => p.error,
+            Mark::Ended(Outcome::Skipped) => p.dim,
+        }
+    }
+}
+
+/// A run control as a view draws it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    /// 0-based line it sits on (the test's first line).
+    pub line: usize,
+    pub group: bool,
+    pub mark: Mark,
+    /// The file changed on disk after this result was recorded.
+    pub stale: bool,
+}
+
+impl Control {
+    /// Its mark's colour on background `bg`, half faded toward it when the file changed after the result.
+    pub fn color(&self, p: &lenz_content::theme::Palette, bg: u32) -> u32 {
+        let c = self.mark.color(p);
+        if self.stale { lenz_content::theme::mix(c, bg, 0.5) } else { c }
+    }
+}
+
+/// Two values a failed comparison left, ready to diff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    pub json: bool,
+    pub expected: String,
+    pub actual: String,
+    /// Either value was cut at the reporter's bound.
+    pub truncated: bool,
+    /// The project file the expected value was read from, when exactly one read during the test matched it.
+    pub fixture: Option<PathBuf>,
+}
+
+/// One place in a failure's backtrace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub file: PathBuf,
+    /// 1-based.
+    pub line: u32,
+    pub label: String,
+}
+
+/// One test's last result.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// Its name as the file's tests call it (see [`crate::test_items`]), else as the reporter did.
+    pub name: String,
+    /// 1-based line it was defined on when it ran.
+    pub line: u32,
+    pub outcome: Outcome,
+    pub message: Option<String>,
+    pub difference: Option<Arc<Difference>>,
+    pub frames: Vec<Frame>,
+    pub duration: f64,
+    pub run: u64,
+}
+
+impl Entry {
+    /// Where the failure happened in its own file: the innermost backtrace frame there, else the test's line.
+    pub fn failure_line(&self, file: &Path) -> u32 {
+        self.frames.iter().find(|f| f.file == file).map_or(self.line, |f| f.line)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct FileResults {
+    entries: Vec<Entry>,
+    /// When the run started, the file's modification time; a later one makes its results stale.
+    modified: Option<std::time::SystemTime>,
+    stale: bool,
+}
+
+/// A run that has not finished: what it targets, for the Running marks.
+#[derive(Debug, Clone)]
+struct Running {
+    run: u64,
+    /// File, and the name of the test (a group covers its tests); `None` for the whole file.
+    targets: Vec<(PathBuf, Option<String>)>,
+}
+
+/// A finished run's counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub passed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+}
+
+impl Summary {
+    /// Counts one test's outcome.
+    pub fn add(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Passed => self.passed += 1,
+            Outcome::Failed | Outcome::Error => self.failed += 1,
+            Outcome::Skipped => self.skipped += 1,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.passed + self.failed + self.skipped
+    }
+}
+
+impl std::fmt::Display for Summary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} passed, {} failed", self.passed, self.failed)?;
+        if self.skipped > 0 { write!(f, ", {} skipped", self.skipped)?; }
+        Ok(())
+    }
+}
+
+/// All the results Lenz holds.
+#[derive(Debug, Clone, Default)]
+pub struct TestResults {
+    files: HashMap<PathBuf, FileResults>,
+    running: Option<Running>,
+    /// The last run's id, and the failures it reported in order (file, name).
+    last: u64,
+    failures: Vec<(PathBuf, String)>,
+    revision: u64,
+}
+
+/// Whether `name` is `prefix` or one of its tests (`Post` holds `Post saves`, `PostTest` holds `PostTest#test_a`).
+pub(crate) fn within(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '#', ':', '.']))
+}
+
+impl TestResults {
+    /// Changes whenever a mark may have.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// A run starts: the results it will replace are dropped and its targets show as running.
+    pub(crate) fn start(&mut self, run: u64, targets: Vec<(PathBuf, Option<String>)>) {
+        for (file, name) in &targets {
+            let results = self.files.entry(file.clone()).or_default();
+            match name {
+                None => results.entries.clear(),
+                Some(name) => results.entries.retain(|e| !within(&e.name, name)),
+            }
+            results.modified = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+            results.stale = false;
+        }
+        self.running = Some(Running { run, targets });
+        self.last = run;
+        self.failures.clear();
+        self.revision += 1;
+    }
+
+    pub(crate) fn record(&mut self, file: PathBuf, entry: Entry) {
+        if entry.outcome.failed() && entry.run == self.last {
+            self.failures.push((file.clone(), entry.name.clone()));
+        }
+        let entries = &mut self.files.entry(file).or_default().entries;
+        match entries.iter_mut().find(|e| e.name == entry.name) {
+            Some(old) => *old = entry,
+            None => entries.push(entry),
+        }
+        self.revision += 1;
+    }
+
+    pub(crate) fn finish(&mut self, run: u64) {
+        if self.running.as_ref().is_some_and(|r| r.run == run) {
+            self.running = None;
+            self.revision += 1;
+        }
+    }
+
+    /// The file changed on disk: results recorded before are stale (a no-op when its time is unchanged).
+    pub(crate) fn changed(&mut self, file: &Path) {
+        let Some(results) = self.files.get_mut(file) else { return };
+        if results.stale { return; }
+        let now = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        if now != results.modified && !results.entries.is_empty() {
+            results.stale = true;
+            self.revision += 1;
+        }
+    }
+
+    pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().map(PathBuf::as_path)
+    }
+
+    pub fn entries(&self, file: &Path) -> &[Entry] {
+        self.files.get(file).map_or(&[], |r| r.entries.as_slice())
+    }
+
+    pub fn stale(&self, file: &Path) -> bool {
+        self.files.get(file).is_some_and(|r| r.stale)
+    }
+
+    /// The last run's failures, in the order they were reported.
+    pub fn failures(&self) -> impl Iterator<Item = (&Path, &Entry)> {
+        self.failures.iter().filter_map(|(file, name)| {
+            let entry = self.entries(file).iter().find(|e| &e.name == name && e.run == self.last)?;
+            Some((file.as_path(), entry))
+        })
+    }
+
+    /// The result of `test` in `file`: its own entry (by name, else by the line it ran on when the reporter's name
+    /// differs), or for a group what its tests add up to.
+    pub fn entry(&self, file: &Path, test: &Test<'_>) -> Option<&Entry> {
+        entry_in(self.entries(file), test)
+    }
+
+    /// The mark of `test` in `file`.
+    pub fn mark(&self, file: &Path, test: &Test<'_>) -> Mark {
+        self.mark_in(file, self.entries(file), test)
+    }
+
+    /// [`TestResults::mark`] of `test` with `file`'s `entries`, looked up once for all a view's controls.
+    fn mark_in(&self, file: &Path, entries: &[Entry], test: &Test<'_>) -> Mark {
+        let name = test.item.name.as_str();
+        let entry = entry_in(entries, test);
+        if let Some(running) = &self.running {
+            let targeted = running.targets.iter().any(|(f, target)| f == file && target.as_deref().is_none_or(|t| within(name, t) || (test.is_group() && within(t, name))));
+            let done = entry.is_some_and(|e| e.run == running.run);
+            if targeted && (!done || test.is_group()) {
+                return Mark::Running;
+            }
+        }
+        if let Some(e) = entry {
+            return Mark::Ended(e.outcome);
+        }
+        if !test.is_group() { return Mark::NotRun; }
+        let mut any = false;
+        let mut outcome = Outcome::Passed;
+        for e in entries.iter().filter(|e| within(&e.name, name)) {
+            any = true;
+            match e.outcome {
+                Outcome::Failed | Outcome::Error => return Mark::Ended(Outcome::Failed),
+                Outcome::Skipped if outcome == Outcome::Passed => outcome = Outcome::Skipped,
+                _ => {}
+            }
+        }
+        if any { Mark::Ended(outcome) } else { Mark::NotRun }
+    }
+
+    /// The run controls on lines `rows` of a tab showing `file` with `tests`.
+    pub fn controls(&self, file: &Path, tests: &TabTests, rows: std::ops::Range<usize>) -> Vec<Control> {
+        let (stale, entries) = (self.stale(file), self.entries(file));
+        let mut out: Vec<Control> = Vec::new();
+        for test in tests.starting_in(rows) {
+            // One control per line: the outermost test's.
+            if out.last().is_some_and(|c| c.line == test.first_line) { continue; }
+            out.push(Control { line: test.first_line, group: test.is_group(), mark: self.mark_in(file, entries, &test), stale });
+        }
+        out
+    }
+
+    /// What a pointer over the control on `line` (or the status bar) says: `Run “Post saves” (failed)`. Built only
+    /// when asked, not for every control drawn.
+    pub fn tooltip(&self, file: &Path, tests: &TabTests, line: usize) -> Option<String> {
+        let test = tests.starting(line)?;
+        let mark = self.mark(file, &test);
+        let what = if test.is_group() { "Run tests in" } else { "Run" };
+        let state = match (mark, self.stale(file)) {
+            (Mark::NotRun, _) => String::new(),
+            (mark, true) => format!(" ({}, file changed since)", mark.label()),
+            (mark, false) => format!(" ({})", mark.label()),
+        };
+        Some(format!("{what} “{}”{state}", crate::test_items::short_name(&test)))
+    }
+}
+
+/// A test's own entry among its file's `entries`: by name, else by the line it ran on when the reporter's name
+/// differs (a group has no line of its own).
+fn entry_in<'e>(entries: &'e [Entry], test: &Test<'_>) -> Option<&'e Entry> {
+    entries.iter().find(|e| e.name == test.item.name)
+        .or_else(|| (!test.is_group()).then(|| entries.iter().find(|e| e.line as usize == test.first_line + 1)).flatten())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lenz_content::highlight::{Language, Want, parse_with};
+
+    fn tests(src: &str) -> TabTests {
+        let items = parse_with(Language::Ruby, src.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).unwrap();
+        TabTests::new(Arc::new(items), 1)
+    }
+    fn entry(name: &str, line: u32, outcome: Outcome, run: u64) -> Entry {
+        Entry { name: name.into(), line, outcome, message: None, difference: None, frames: vec![], duration: 0.0, run }
+    }
+    fn marks(r: &TestResults, file: &Path, t: &TabTests) -> Vec<(usize, char)> {
+        r.controls(file, t, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
+    }
+
+    const SPEC: &str = "describe 'Post' do\n  it 'saves' do\n  end\n\n  it 'loads' do\n  end\nend\n";
+
+    #[test]
+    fn marks_have_their_own_colours_and_stale_results_fade() {
+        use lenz_content::theme::{mix, DARCULA, LIGHT};
+        for p in [DARCULA, LIGHT] {
+            // The run button is green like a pass (▶ and ✓ tell them apart); the others have their own colours.
+            let green = lenz_content::branches::FileStatus::Added.color(&p);
+            assert_eq!((Mark::NotRun.color(&p), Mark::Ended(Outcome::Passed).color(&p)), (green, green));
+            let marks = [Mark::NotRun, Mark::Running, Mark::Ended(Outcome::Failed), Mark::Ended(Outcome::Skipped)];
+            let colours: std::collections::HashSet<u32> = marks.iter().map(|m| m.color(&p)).collect();
+            assert_eq!(colours.len(), marks.len());
+            assert_eq!(Mark::Ended(Outcome::Error).color(&p), p.error);
+            let mut c = Control { line: 0, group: false, mark: Mark::Ended(Outcome::Failed), stale: false };
+            assert_eq!(c.color(&p, p.gutter_bg), p.error);
+            c.stale = true;
+            assert_eq!(c.color(&p, p.gutter_bg), mix(p.error, p.gutter_bg, 0.5));
+        }
+    }
+
+    #[test]
+    fn marks_follow_the_run_and_groups_add_up() {
+        let file = Path::new("/p/spec/post_spec.rb");
+        let t = tests(SPEC);
+        let mut r = TestResults::default();
+        assert_eq!(marks(&r, file, &t), [(0, '▶'), (1, '▶'), (4, '▶')]);
+        r.start(1, vec![(file.into(), None)]);
+        assert_eq!(marks(&r, file, &t), [(0, '●'), (1, '●'), (4, '●')]);
+        r.record(file.into(), entry("Post saves", 2, Outcome::Passed, 1));
+        assert_eq!(marks(&r, file, &t), [(0, '●'), (1, '✓'), (4, '●')]);
+        r.record(file.into(), entry("Post loads", 5, Outcome::Failed, 1));
+        r.finish(1);
+        assert_eq!(marks(&r, file, &t), [(0, '✗'), (1, '✓'), (4, '✗')]);
+        assert_eq!(r.failures().map(|(_, e)| e.name.as_str()).collect::<Vec<_>>(), ["Post loads"]);
+        // Running one test keeps the other's result.
+        r.start(2, vec![(file.into(), Some("Post loads".into()))]);
+        assert_eq!(marks(&r, file, &t), [(0, '●'), (1, '✓'), (4, '●')]);
+        r.record(file.into(), entry("Post loads", 5, Outcome::Passed, 2));
+        r.finish(2);
+        assert_eq!(marks(&r, file, &t), [(0, '✓'), (1, '✓'), (4, '✓')]);
+        assert_eq!(r.failures().count(), 0);
+    }
+
+    #[test]
+    fn a_result_named_otherwise_is_found_by_its_line() {
+        let file = Path::new("/gem/test/calc_test.rb");
+        let t = tests("describe 'Calc' do\n  it 'adds' do\n  end\nend\n");
+        let mut r = TestResults::default();
+        r.record(file.into(), entry("Calc#test_0001_adds", 2, Outcome::Failed, 0));
+        assert_eq!(marks(&r, file, &t), [(0, '✗'), (1, '✗')]);
+    }
+
+    #[test]
+    fn names_hold_their_tests_only_at_a_boundary() {
+        assert!(within("Post saves", "Post") && within("PostTest#test_a", "PostTest") && within("Post", "Post"));
+        assert!(!within("Postal saves", "Post"));
+    }
+
+    #[test]
+    fn a_file_changed_after_the_run_is_stale() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a_spec.rb");
+        std::fs::write(&file, SPEC).unwrap();
+        let mut r = TestResults::default();
+        r.start(1, vec![(file.clone(), None)]);
+        r.record(file.clone(), entry("Post saves", 2, Outcome::Passed, 1));
+        r.changed(&file);
+        assert!(!r.stale(&file), "unchanged");
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        r.changed(&file);
+        assert!(r.stale(&file));
+        assert!(r.controls(&file, &tests(SPEC), 0..9).iter().all(|c| c.stale));
+        assert_eq!(r.tooltip(&file, &tests(SPEC), 1).as_deref(), Some("Run “Post saves” (passed, file changed since)"));
+        assert_eq!(r.tooltip(&file, &tests(SPEC), 0).as_deref(), Some("Run tests in “Post” (running, file changed since)"));
+        assert_eq!(r.tooltip(&file, &tests(SPEC), 2), None);
+    }
+}

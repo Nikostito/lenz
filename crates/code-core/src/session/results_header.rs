@@ -143,6 +143,16 @@ impl Session {
                 h.detail += indexing;
                 if r.done() && r.hits().is_empty() { h.detail += " · none found"; }
             }
+            ResultsKind::Counterparts => {
+                h.title = format!("Equally good matches for {}", r.query());
+                h.detail = format!("{} files", r.hits().len());
+                h.hint = open.to_string();
+            }
+            ResultsKind::Tests => {
+                h.title = "Test results".into();
+                h.detail = r.kind().split_once('(').map_or("", |(_, rest)| rest.trim_end_matches(')')).to_owned();
+                h.hint = format!("{open} · rerun to refresh");
+            }
             kind @ (ResultsKind::Problems | ResultsKind::ProjectSyntax) => {
                 h.title = if kind == ResultsKind::Problems { "Problems".into() } else { "Project syntax".into() };
                 h.detail = format!("{} · {}", in_files("problem"), r.kind().split_once('(').map_or("", |(_, rest)| rest.trim_end_matches(')')));

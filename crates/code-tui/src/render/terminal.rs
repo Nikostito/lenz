@@ -5,7 +5,14 @@ impl App {
     pub(super) fn draw_terminal(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, body: &mut Rect, p: &Palette) {
         let terminal = self.session.state().terminal();
         if !terminal.shown() { return; }
-        let height = if body.height < 6 { if terminal.focused() { body.height } else { 0 } } else { (body.height / 3).max(3) };
+        // A third of the room, or the share dragged or remembered (shared with the GUI); the files keep 3 rows.
+        let height = if body.height < 6 { if terminal.focused() { body.height } else { 0 } } else {
+            match self.terminal_resize.or(self.session.state().layout().terminal_permille) {
+                Some(k) => (((u32::from(body.height) * k + 500) / 1000) as u16).clamp(3, body.height - 3),
+                None => (body.height / 3).max(3),
+            }
+        };
+        geometry.terminal.room = *body;
         let area = Rect::new(body.x, body.bottom().saturating_sub(height), body.width, height);
         body.height = body.height.saturating_sub(height);
         geometry.terminal.area = area;

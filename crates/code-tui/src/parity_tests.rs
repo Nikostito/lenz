@@ -4,6 +4,7 @@ mod enter_indent;
 mod json;
 mod vim;
 mod setup_and_feedback;
+mod test_runs;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};
@@ -2336,7 +2337,7 @@ fn gui_and_terminal_git_comparisons_start_the_same_lenz_diff(cx: &mut TestAppCon
     assert_eq!(gui_args(&mut visual), local);
     assert_eq!(local.map(|l| l.0), Some(vec!["HEAD".to_string()]));
     // Compare with Working Tree from tag v1's row menu.
-    visual.simulate_keystrokes("ctrl-shift-`");
+    visual.simulate_keystrokes("ctrl-`");
     tui.run(CommandId::GitBranches);
     settle(&mut visual, &mut tui, &|s| s.state().branches().is_some_and(|b| !b.loading));
     visual.simulate_keystrokes("v 1 alt-enter down down enter");
@@ -6891,6 +6892,23 @@ fn panels_resize_from_stretch_keys_and_menus_in_both_adapters(cx: &mut TestAppCo
     visual.simulate_keystrokes("ctrl-shift-down ctrl-shift-down"); key(&mut tui, KeyCode::Down, stretch); key(&mut tui, KeyCode::Down, stretch);
     let (g, t) = layouts(&visual, &tui);
     assert_eq!((g.results_permille, t.results_permille), (Some(g_up - 100), Some(t_up - 100)), "each step is 50 thousandths");
+    // Terminal: unavailable while hidden, then the same steps in both (its edge is dragged in each adapter's tests).
+    for id in [CommandId::TallerTerminal, CommandId::ShorterTerminal] {
+        assert_eq!(tui.session.disabled(id), Some("The terminal is hidden"));
+        assert_eq!(gui.read_with(&visual, |v, _| v.session().disabled(id)), Some("The terminal is hidden"));
+    }
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Show), cx));
+    tui.dispatch(Command::Terminal(code_core::terminal::Command::Show));
+    settle(&mut visual, &mut tui, &|s| s.terminal().shown());
+    visual.update(|w, cx| gui.update(cx, |v, cx| v.run(CommandId::TallerTerminal, w, cx))); tui.run(CommandId::TallerTerminal);
+    settle(&mut visual, &mut tui, &|_| true);
+    let (g, t) = layouts(&visual, &tui);
+    let (g_up, t_up) = (g.terminal_permille.expect("GUI terminal taller"), t.terminal_permille.expect("TUI terminal taller"));
+    for _ in 0..2 { visual.update(|w, cx| gui.update(cx, |v, cx| v.run(CommandId::ShorterTerminal, w, cx))); tui.run(CommandId::ShorterTerminal); }
+    let (g, t) = layouts(&visual, &tui);
+    assert_eq!((g.terminal_permille, t.terminal_permille), (Some(g_up - 100), Some(t_up - 100)), "each terminal step is 50 thousandths");
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Hide), cx));
+    tui.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
     // The split: menu only, the same shared share in both, and unavailable without a split.
     assert_eq!(tui.session.disabled(CommandId::EnlargeFirstPane), Some("The file panel is not split"));
     gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Open(root.join("b.rs")), cx)); tui.dispatch(Command::Open(root.join("b.rs")));

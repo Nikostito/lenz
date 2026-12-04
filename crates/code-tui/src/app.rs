@@ -53,6 +53,8 @@ pub(crate) enum Prompt {
     TerminalPath,
     WorkspaceInput { rename: bool },
     RenameTerminal { id: code_core::terminal::Id },
+    /// Create Test: the new test's project-relative path, proposed by the core.
+    CreateTest,
     /// Save As: the destination path for this tab's document.
     SaveAs(code_core::tabs::TabId),
     NewScratch,
@@ -223,6 +225,8 @@ pub(crate) struct App {
     /// Capture the clicked path before background work can switch the active document.
     terminal_path_target: Option<Result<Command, String>>,
     pub(crate) terminal_drag: Option<code_core::terminal::Id>,
+    /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
+    pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
@@ -261,6 +265,8 @@ pub(crate) struct App {
     pub(crate) split_drag: Option<u32>,
     /// The results panel's share of the height while its heading is dragged.
     pub(crate) results_drag: Option<u32>,
+    /// The terminal panel's share of the height while its heading is dragged.
+    pub(crate) terminal_resize: Option<u32>,
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
@@ -301,6 +307,7 @@ impl App {
             log_focus: false,
             terminal_path_target: None,
             terminal_drag: None,
+            terminal_clicks: None,
             log_scroll: 0,
             independent_view: None,
             quit: false, quit_all: false,
@@ -326,6 +333,7 @@ impl App {
             pointer_text: false,
             split_drag: None,
             results_drag: None,
+            terminal_resize: None,
             scrollbar_drag: None,
             divider_from: 0,
             clicks: None,
@@ -520,6 +528,7 @@ impl App {
         self.sync_reveal();
         self.sync_follow();
         if let Some(plan) = effect.external { self.start(plan.launch,plan.toast); }
+        self.take_test_difference();
         if let Some(copy) = effect.copy {
             self.copy = Some(copy);
             self.copy_ticket = effect.copy_ticket;
@@ -654,6 +663,7 @@ impl App {
             self.hover = None;
         }
         if let Some(plan) = effect.external { self.start(plan.launch,plan.toast); }
+        self.take_test_difference();
         if let Some(copy) = effect.copy {
             self.copy = Some(copy);
             self.copy_ticket = effect.copy_ticket;
@@ -866,6 +876,12 @@ impl App {
     }
     /// One key or menu step of a panel's size, within the limits its drag keeps: two explorer columns, or a
     /// twentieth of the height (results) or the panel (split). A hidden explorer is shown first.
+    /// The terminal panel's share of its room, in thousandths: as remembered, else as laid out now.
+    fn terminal_share(&self) -> u32 {
+        let terminal = &self.layout.terminal;
+        self.session.state().layout().terminal_permille.unwrap_or(u32::from(terminal.area.height) * 1000 / u32::from(terminal.room.height.max(1)))
+    }
+
     fn resize_panel(&mut self, panel: code_core::actions::Panel, grow: bool) {
         use code_core::actions::Panel;
         let mut layout = self.session.state().layout();
@@ -880,6 +896,9 @@ impl App {
                 layout.results_permille = Some(step(now, 50, 50, 950));
             }
             Panel::FirstPane => layout.split_permille = Some(step(layout.split_permille.unwrap_or(500), 50, 100, 900)),
+            Panel::Terminal => {
+                layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
+            }
         }
         self.dispatch(Command::SetLayout(layout));
     }
@@ -892,6 +911,7 @@ impl App {
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
+            InterfaceAction::CreateTest => Prompt::CreateTest,
             InterfaceAction::NewScratch => Prompt::NewScratch,
             InterfaceAction::ScratchFiles => {
                 match self.session.scratch_files() {
@@ -952,6 +972,14 @@ impl App {
                 let exe = self.exe();
                 match self.session.compare_selected_launch(&exe, true) {
                     Ok(launch) => { self.dispatch(Command::Notice(code_core::external::COMPARISON_NOTICE.into())); self.foreground = Some(launch); },
+                    Err(e) => self.dispatch(Command::Notice(e)),
+                }
+                return;
+            }
+            InterfaceAction::ShowTestDifference => {
+                let exe = self.exe();
+                match self.session.test_difference_launch(&exe, true) {
+                    Ok(launch) => self.foreground = Some(launch),
                     Err(e) => self.dispatch(Command::Notice(e)),
                 }
                 return;
@@ -1099,6 +1127,7 @@ impl App {
             }
             Prompt::WorkspaceInput { rename } => input = if rename { self.session.find_seed() } else { self.session.replace_text().to_owned() },
             Prompt::RenameTerminal { id, .. } => input = self.session.state().terminal().tabs().iter().find(|tab| tab.id() == id).map_or(String::new(), |tab| tab.label().into()),
+            Prompt::CreateTest => input = self.session.create_test_proposal().map(|(path, _)| path).unwrap_or_default(),
             Prompt::PasteEntry(ref request) => input = self.session.paste_entry_start(request),
             Prompt::Relocate { kind, ref from } => input = self.session.relocate_start(kind, from),
             Prompt::ConfirmDelete { removal, ref from } => error = self.session.delete_refusal(removal, from),
@@ -1483,6 +1512,7 @@ impl App {
                 Prompt::WorkspaceInput { rename: true } => "Rename symbol · new name · Enter previews · Esc cancels",
                 Prompt::WorkspaceInput { rename: false } => "Replace in Project · literal replacement · Enter previews · empty deletes · Esc cancels",
                 Prompt::RenameTerminal { .. } => "Rename terminal tab · Enter renames · Esc cancels",
+                Prompt::CreateTest => "Create Test · edit the test's path · Enter creates · Esc cancels",
                 Prompt::TerminalPath => "Paste path into terminal · Enter pastes · no Enter is sent to the shell",
                 Prompt::NewScratch => "New scratch file · type to filter · Enter creates the next scratch_N file · Esc cancels",
                 Prompt::ScratchFiles(_) => "Personal scratch files · type to filter · Enter opens · Esc cancels",
@@ -2191,6 +2221,17 @@ impl App {
             Err(e) => self.dispatch(Command::Notice(e)),
         }
     }
+    /// Open Lenz Diff on Test Value Mismatch: a run asked for its first mismatch.
+    fn take_test_difference(&mut self) {
+        if !self.session.test_difference_pending() { return; }
+        let exe = self.exe();
+        match self.session.take_test_difference(&exe, true) {
+            Some(Ok(launch)) => self.foreground = Some(launch),
+            Some(Err(e)) => { self.session.dispatch(Command::Notice(e)); }
+            None => {}
+        }
+    }
+
     /// This program, for the apps installed beside it.
     fn exe(&self) -> PathBuf {
         #[cfg(test)]
@@ -2328,6 +2369,16 @@ impl App {
                 } else {
                     self.close_modal();
                     self.dispatch(Command::Terminal(code_core::terminal::Command::Rename { id, label: input }));
+                }
+            }
+            Prompt::CreateTest => {
+                if let Some(why) = self.session.create_test_refusal(&input) {
+                    if let Some(modal) = self.modal.as_mut() { modal.error = Some(why); }
+                } else {
+                    self.close_modal();
+                    // The new test opens; the keys go to it, as in the desktop.
+                    self.focus = Focus::Text;
+                    self.dispatch(Command::CreateTestAt { path: input });
                 }
             }
             Prompt::TerminalPath => {
@@ -2873,7 +2924,7 @@ impl App {
                 return;
             }
             (KeyCode::Char('b'), true, false, false) => Some(CommandId::ToggleExplorer),
-            (KeyCode::Char('`' | '~'), true, _, _) => Some(CommandId::GitBranches),
+            (KeyCode::Char('`'), true, false, _) => Some(CommandId::GitBranches),
             (KeyCode::Char('k' | 'K'), true, true, _) => Some(CommandId::PinTab),
             (KeyCode::Char('1'), true, _, _) => {
                 self.dispatch(Command::FocusPane(0));
@@ -3310,7 +3361,7 @@ impl App {
             }
         }
         // A dialog opened mid-drag ends it, keeping the size from before.
-        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.scrollbar_drag = None; }
+        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.
         if self.results_drag.is_some() {
             let main = self.layout.reading.union(self.layout.results);
@@ -3327,6 +3378,24 @@ impl App {
                     return;
                 }
                 _ => self.results_drag = None,
+            }
+        }
+        // The terminal's heading drags its share of the height.
+        if self.terminal_resize.is_some() {
+            let room = self.layout.terminal.room;
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) if self.session.state().terminal().shown() => {
+                    self.terminal_resize = Some((u32::from(room.bottom().saturating_sub(y)) * 1000 / u32::from(room.height.max(1))).clamp(50, 950));
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    let share = self.terminal_resize.take();
+                    if share != Some(self.divider_from) && self.session.state().terminal().shown() {
+                        self.dispatch(Command::SetLayout(code_core::session::Layout { terminal_permille: share, ..self.session.state().layout() }));
+                    }
+                    return;
+                }
+                _ => self.terminal_resize = None,
             }
         }
         // The boundary between split panes drags the first pane's share.
@@ -3381,6 +3450,18 @@ impl App {
         if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.on_split_boundary(x, y) {
             self.split_drag = Some(self.session.state().layout().split_permille.unwrap_or(500));
             self.divider_from = self.split_drag.unwrap_or(500);
+            self.drag = None;
+            return;
+        }
+        // The terminal heading's free space (not a tab or a button) drags the panel's height.
+        let terminal = &self.layout.terminal;
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.session.state().terminal().shown()
+            && y == terminal.area.y && terminal.area.contains(point) && terminal.area.height > 0 && terminal.room.height >= 6
+            && !terminal.tabs.iter().any(|(_, r)| r.contains(point)) && !self.layout.controls.iter().any(|(_, r)| r.contains(point))
+        {
+            let share = self.terminal_share();
+            self.terminal_resize = Some(share);
+            self.divider_from = share;
             self.drag = None;
             return;
         }
@@ -3791,6 +3872,20 @@ impl App {
                 if pane.source_view(self).is_none() {
                     continue;
                 }
+                // A click on a test's run control runs that test (the core refuses while a run is in progress or the
+                // draft has unsaved edits), checked against the shown tab's controls now, not only the last frame.
+                if !drag
+                    && pane.run_x == Some(x)
+                    && let Some(&(_, line)) = pane.runs.iter().find(|(row, _)| *row == y)
+                    && let Some(tab) = self.session.state().shown(pane.pane).map(|t| t.id())
+                    && self.session.state().test_control(tab, line).is_some()
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::RunTests(code_core::session::RunScope::Line(line)));
+                    self.focus = Focus::Text;
+                    return;
+                }
                 // A click on an annotation opens its commit.
                 if !drag
                     && (pane.gutter_x..pane.gutter_x + pane.ann).contains(&x)
@@ -3885,13 +3980,7 @@ impl App {
                     let offset = (source_line.start + byte).min(view.snapshot().len_bytes());
                     if !drag && !event.modifiers.contains(KeyModifiers::CONTROL) {
                         // Clicks on one cell within 400 ms count up: caret, word, group, then caret again.
-                        let now = Instant::now();
-                        let at = (pane_id, id, offset);
-                        let count = self
-                            .clicks
-                            .filter(|(t, a, _)| *a == at && now.duration_since(*t) < Duration::from_millis(400))
-                            .map_or(1, |(_, _, n)| n % 3 + 1);
-                        self.clicks = Some((now, at, count));
+                        let count = count_click(&mut self.clicks, (pane_id, id, offset));
                         if count > 1 {
                             self.dispatch(Command::FocusPane(pane_id));
                             self.dispatch(Command::ClickSelect { at: offset, clicks: count });
@@ -4294,4 +4383,12 @@ impl Drop for App {
     fn drop(&mut self) {
         self.remember_explorer();
     }
+}
+
+/// Clicks on one place `at` within 400 ms count up 1, 2, 3, then 1 again: the host terminal reports no click count.
+pub(crate) fn count_click<K: PartialEq + Copy>(last: &mut Option<(Instant, K, u8)>, at: K) -> u8 {
+    let now = Instant::now();
+    let count = last.filter(|(t, a, _)| *a == at && now.duration_since(*t) < Duration::from_millis(400)).map_or(1, |(_, _, n)| n % 3 + 1);
+    *last = Some((now, at, count));
+    count
 }

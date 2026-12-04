@@ -21,6 +21,8 @@ pub enum Panel {
     Results,
     /// The first (left or top) of the split file panes.
     FirstPane,
+    /// The terminal panel below the files.
+    Terminal,
 }
 
 /// Interface requests whose inputs and layout belong to the frontend.
@@ -78,6 +80,11 @@ pub enum InterfaceAction {
     CompareWithBase,
     /// Start Lenz Diff on the two explorer entries marked (with the highlighted one).
     CompareSelected,
+    /// Create Test's path prompt, filled with [`crate::session::Session::create_test_proposal`] (the catalog sends
+    /// `Command::CreateTest` instead when there is none); Enter sends `Command::CreateTestAt`.
+    CreateTest,
+    /// Lenz Diff on the failed test comparison: the adapter launches [`crate::session::Session::test_difference_launch`].
+    ShowTestDifference,
     /// Start Lenz Diff on the current branch's changes since its base.
     ShowBranchChanges,
     NewWindow,
@@ -386,6 +393,22 @@ impl Session {
             CommandId::CopyPathLine => Command::CopyPath { line: true },
             CommandId::CopyReference => Command::CopyReference,
             CommandId::GoToTest => Command::GoToTest,
+            // Without a proposal there is nothing to edit: the command says why.
+            CommandId::CreateTest if self.create_test_proposal().is_err() => Command::CreateTest,
+            CommandId::CreateTest => return CatalogAction::Interface(InterfaceAction::CreateTest),
+            CommandId::RunTestAtCaret => Command::RunTests(crate::session::RunScope::Caret),
+            CommandId::RunTestsInFile => Command::RunTests(crate::session::RunScope::File),
+            CommandId::RunExplorerTests => Command::RunTests(crate::session::RunScope::Explorer),
+            CommandId::RerunTests => Command::RerunTests { failed: false },
+            CommandId::RerunFailedTests => Command::RerunTests { failed: true },
+            CommandId::StopTestRun => Command::StopTestRun,
+            CommandId::ShowTestDifference => return CatalogAction::Interface(InterfaceAction::ShowTestDifference),
+            CommandId::ShowTestResults => Command::ShowTestResults,
+            CommandId::NextTestFailure => Command::StepTestFailure { forward: true },
+            CommandId::PreviousTestFailure => Command::StepTestFailure { forward: false },
+            CommandId::RunLocalChangesTests => Command::RunChangedTests { branch: false },
+            CommandId::RunBranchChangesTests => Command::RunChangedTests { branch: true },
+            CommandId::OpenDiffOnMismatch => Command::SetOpenDiffOnMismatch(!state.open_diff_on_mismatch()),
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
@@ -422,6 +445,7 @@ impl Session {
             CommandId::Unsplit => Command::Unsplit,
             CommandId::WidenExplorer | CommandId::NarrowExplorer => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Explorer, grow: id == CommandId::WidenExplorer }),
             CommandId::TallerResults | CommandId::ShorterResults => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Results, grow: id == CommandId::TallerResults }),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Terminal, grow: id == CommandId::TallerTerminal }),
             CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::FirstPane, grow: id == CommandId::EnlargeFirstPane }),
             CommandId::FocusOtherPane => Command::FocusPane(1 - state.focused_pane()),
             CommandId::MoveTabToOtherPane => match state.active() {
@@ -455,6 +479,8 @@ pub enum CommandGroup {
     Find,
     Selection,
     Git,
+    /// Running tests.
+    Run,
     LanguageServers,
     Sql,
     Application,
@@ -489,7 +515,7 @@ pub enum CommandGroup {
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 37] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 38] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -544,7 +570,7 @@ impl CommandGroup {
             Self::Metadata => Some(Self::Sql),
             Self::Dialect => Some(Self::Sql),
             Self::Keybindings => Some(Self::Application),
-            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::LanguageServers | Self::Sql | Self::Application => None,
+            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::Run | Self::LanguageServers | Self::Sql | Self::Application => None,
         }
     }
 
@@ -557,6 +583,7 @@ impl CommandGroup {
             Self::Find => "Find",
             Self::Selection => "Edit",
             Self::Git => "Git",
+            Self::Run => "Run",
             Self::LanguageServers => "Language Servers",
             Self::Sql => "SQL",
             Self::Application => "Application",
@@ -619,7 +646,7 @@ impl CommandId {
     pub fn group(self) -> CommandGroup {
         use CommandGroup as G;
         match self {
-            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal => return G::Terminal,
+            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::TallerTerminal | Self::ShorterTerminal => return G::Terminal,
             Self::RecoverDrafts | Self::RecheckSave | Self::ConfirmRecheckedSave | Self::SaveWithoutFormatting | Self::ResolveExternalChange => return G::Recovery,
             Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp => return G::FileLocation,
             Self::NewWindow => return G::New,
@@ -632,7 +659,7 @@ impl CommandId {
             Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::FileIcons | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
             Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports => return G::Folding,
             Self::DocumentationOnHover | Self::AutoCompletion | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting => return G::Hints,
-            Self::LocateFile | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
+            Self::LocateFile | Self::RunExplorerTests | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
             Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell => return G::Csv,
             Self::AnnotateBlame | Self::InlineBlame | Self::CloseAnnotations | Self::NarrowAnnotations | Self::WidenAnnotations | Self::ShowCommit | Self::ShowCommitDiff | Self::CopyRevision => return G::Annotations,
             Self::GitBranches | Self::NewBranch | Self::CheckoutRevision => return G::Branches,
@@ -662,13 +689,13 @@ impl CommandId {
             | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
             | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside | Self::ToggleExplorer | Self::LocateFile | Self::NewExplorerFile | Self::NewExplorerFolder
-            | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory
+            | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RunExplorerTests
             | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted
             | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile | Self::AnnotateBlame | Self::InlineBlame | Self::CloseAnnotations | Self::NarrowAnnotations | Self::WidenAnnotations | Self::ShowCommit | Self::ShowCommitDiff | Self::CopyRevision | Self::SplitRight | Self::SplitDown | Self::Unsplit
-            | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane => G::View,
+            | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::TallerTerminal | Self::ShorterTerminal | Self::EnlargeFirstPane | Self::EnlargeSecondPane => G::View,
             Self::GitBranches | Self::NewBranch | Self::CheckoutRevision | Self::ShowLocalChanges | Self::CompareWithRevision | Self::CompareWithBase
             | Self::ShowBranchChanges | Self::CompareWithWorktree | Self::ResolveConflicts => G::Git,
-            Self::GoToLine | Self::GoToTest | Self::FocusBreadcrumbs | Self::Back | Self::Forward | Self::ToggleBookmark
+            Self::GoToLine | Self::GoToTest | Self::CreateTest | Self::FocusBreadcrumbs | Self::Back | Self::Forward | Self::ToggleBookmark
             | Self::SetBookmarkMnemonic | Self::ShowBookmarks | Self::NextBookmark | Self::PreviousBookmark
             | Self::RecentFiles | Self::RecentLocations | Self::NextTab | Self::PreviousTab
             | Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation
@@ -690,6 +717,9 @@ impl CommandId {
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject
             | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => G::Sql,
+            Self::RunTestAtCaret | Self::RunTestsInFile | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
+            | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
+            | Self::OpenDiffOnMismatch => G::Run,
             Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -732,7 +762,7 @@ impl CommandId {
     pub fn targets_explorer(self) -> bool {
         matches!(self, Self::NewDocument | Self::NewExplorerFile | Self::NewExplorerFolder | Self::RenameExplorerEntry | Self::MoveExplorerEntry
             | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::CopyExplorerName | Self::CopyExplorerFullPath
-            | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::ExplorerHistory)
+            | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::ExplorerHistory | Self::RunExplorerTests)
     }
 }
 

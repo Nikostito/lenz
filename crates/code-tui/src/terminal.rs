@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct Geometry {
+    /// The room the terminal shares with the files (below the toolbar); its share of the height is of this.
+    pub room: Rect,
     pub area: Rect,
     pub cells: Rect,
     pub tabs: Vec<(terminal::Id, Rect)>,
@@ -120,9 +122,14 @@ impl App {
         };
         let row = usize::from(event.row.saturating_sub(self.layout.terminal.cells.y).min(self.layout.terminal.cells.height.saturating_sub(1)));
         let column = usize::from(event.column.saturating_sub(self.layout.terminal.cells.x).min(self.layout.terminal.cells.width.saturating_sub(1)));
+        // The host terminal reports no click count: presses on one cell within 400 ms count up to a line (3).
+        let mut clicks = 1;
+        if kind == terminal::MouseKind::Press(0) {
+            clicks = crate::app::count_click(&mut self.terminal_clicks, (event.row, event.column));
+        }
         self.terminal_command(T::Mouse { row, column, kind,
             ctrl: event.modifiers.contains(KeyModifiers::CONTROL),
-            alt: event.modifiers.contains(KeyModifiers::ALT), shift: event.modifiers.contains(KeyModifiers::SHIFT) });
+            alt: event.modifiers.contains(KeyModifiers::ALT), shift: event.modifiers.contains(KeyModifiers::SHIFT), clicks });
         true
     }
 }

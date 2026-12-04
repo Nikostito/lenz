@@ -25,19 +25,41 @@ pub(super) struct TerminalLayout {
 }
 
 impl ReaderView {
+    /// The terminal panel's height: a third of the room below the toolbar, or the share dragged or remembered
+    /// (shared with the terminal editor), in whole rows; the files keep three rows.
     pub(super) fn terminal_height(&self) -> f32 {
         if !self.session.state().terminal().shown() { return 0.0; }
-        let bottom = (self.height - self.status_h() - self.activity_height()).max(0.0);
-        let available = (bottom - toolbar_h() - line_h()).max(0.0);
-        if available >= line_h() * 6.0 { (available / 3.0 / line_h()).floor().max(2.0) * line_h() }
+        let (bottom, available) = self.terminal_room();
+        if available >= line_h() * 6.0 {
+            let share = self.layout.terminal_permille.map_or(1.0 / 3.0, |k| k as f32 / 1000.0);
+            let most = (available / line_h()).floor() - 3.0;
+            (available * share / line_h()).floor().clamp(2.0, most.max(2.0)) * line_h()
+        }
         else if self.session.state().terminal().focused() { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
         else { 0.0 }
     }
 
-    pub(super) fn terminal_layout(&self) -> Option<TerminalLayout> {
+    /// The bottom of the room the terminal shares with the files, and that room's height below the toolbar.
+    pub(super) fn terminal_room(&self) -> (f32, f32) {
+        let bottom = (self.height - self.status_h() - self.activity_height()).max(0.0);
+        (bottom, (bottom - toolbar_h() - line_h()).max(0.0))
+    }
+
+    /// The terminal panel's top edge and height (`None`: no panel), as [`ReaderView::terminal_layout`] places it.
+    fn terminal_top(&self) -> Option<(f32, f32)> {
         let height = self.terminal_height();
-        if height <= 0.0 { return None; }
-        let top = (self.height - self.status_h() - self.activity_height() - height).max(0.0);
+        (height > 0.0).then(|| ((self.height - self.status_h() - self.activity_height() - height).max(0.0), height))
+    }
+
+    /// Whether `at` is on the terminal panel's top edge, which drags its height. Asked on every pointer move, so it
+    /// places only the edge, not the panel's tabs and buttons.
+    pub(super) fn on_terminal_edge(&self, at: gpui::Point<Pixels>) -> bool {
+        let (x, y) = (f32::from(at.x), f32::from(at.y));
+        self.terminal_top().is_some_and(|(top, _)| (y - top).abs() <= 3.0 && (0.0..self.width).contains(&x))
+    }
+
+    pub(super) fn terminal_layout(&self) -> Option<TerminalLayout> {
+        let (top, height) = self.terminal_top()?;
         let header = line_h().min(height);
         let bounds = Bounds { origin: point(px(0.0), px(top)), size: size(px(self.width.max(0.0)), px(height)) };
         let find_h = if self.session.state().terminal().find().is_some() { line_h().min((height-header).max(0.0)) } else { 0.0 };
@@ -149,7 +171,9 @@ impl ReaderView {
             cx.stop_propagation(); return true;
         }
         let finding = self.session.state().terminal().find().is_some();
-        if !finding && command && k.modifiers.shift && !k.modifiers.alt && matches!(k.key.as_str(), "c" | "C") {
+        // Ctrl+Shift+C everywhere; Cmd+C (Super+C on Linux) too, as in macOS terminals. Plain Ctrl+C stays the program's.
+        let copy = (command && k.modifiers.shift) || (k.modifiers.platform && !ctrl);
+        if !finding && copy && !k.modifiers.alt && matches!(k.key.as_str(), "c" | "C") {
             self.dispatch(Command::Terminal(TerminalCommand::Copy), cx);
             cx.stop_propagation(); return true;
         }
@@ -216,15 +240,24 @@ impl ReaderView {
     }
 
     fn terminal_mouse(&mut self, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, cx: &mut Context<Self>) {
+        self.terminal_mouse_clicks(at, kind, modifiers, captured, 1, cx);
+    }
+
+    fn terminal_mouse_clicks(&mut self, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, clicks: usize, cx: &mut Context<Self>) {
         if self.session.state().terminal().find().is_some() { return; }
         if let Some((row,column)) = self.terminal_cell(at,captured) {
-            self.dispatch(Command::Terminal(TerminalCommand::Mouse { row,column,kind,ctrl:modifiers.control,alt:modifiers.alt,shift:modifiers.shift }),cx);
+            self.dispatch(Command::Terminal(TerminalCommand::Mouse { row,column,kind,ctrl:modifiers.control,alt:modifiers.alt,shift:modifiers.shift,clicks:clicks.min(3) as u8 }),cx);
         }
     }
 
     pub(super) fn terminal_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(layout) = self.terminal_layout().filter(|l| l.bounds.contains(&ev.position)) else { return false };
         if self.modal.is_some() { return true; }
+        // The top edge drags the panel's height, until the button is released.
+        if ev.button == MouseButton::Left && self.on_terminal_edge(ev.position) {
+            self.drag = Some(super::Drag::Terminal);
+            cx.stop_propagation(); return true;
+        }
         self.cancel_input(true,cx);
         self.dispatch(Command::Terminal(TerminalCommand::Focus(true)),cx);
         if let Some((_,id,_)) = layout.buttons.iter().find(|(b,_,_)| b.size.width > px(0.0) && b.contains(&ev.position)) {
@@ -236,7 +269,7 @@ impl ReaderView {
             && self.terminal_cell(ev.position,false).is_some()
         {
             self.terminal_ui.mouse_capture = self.session.state().terminal().active().map(|tab| (tab.id(),button));
-            self.terminal_mouse(ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,cx);
+            self.terminal_mouse_clicks(ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,ev.click_count,cx);
         }
         cx.stop_propagation(); true
     }
@@ -264,7 +297,8 @@ impl ReaderView {
         let active = self.session.state().terminal().active().map(|tab| tab.id());
         let captured = self.terminal_ui.mouse_capture.is_some_and(|(id,_)| Some(id) == active);
         if !captured {self.terminal_ui.mouse_capture = None;}
-        let over = self.terminal_layout().is_some_and(|layout| layout.grid.contains(&ev.position));
+        let panel = self.terminal_layout().map(|layout| (layout.bounds, layout.grid));
+        let over = panel.is_some_and(|(_, grid)| grid.contains(&ev.position));
         if let Some(button) = ev.pressed_button.and_then(mouse_button) {
             self.terminal_ui.hover = None;
             if captured {self.terminal_mouse(ev.position,terminal::MouseKind::Move(button),ev.modifiers,true,cx);}
@@ -275,7 +309,11 @@ impl ReaderView {
             if cell.is_some() && cell != self.terminal_ui.hover {self.terminal_mouse(ev.position,terminal::MouseKind::Move(3),ev.modifiers,false,cx);}
             self.terminal_ui.hover = cell;
         }
-        captured || self.terminal_layout().is_some_and(|layout| layout.bounds.contains(&ev.position))
+        let inside = captured || panel.is_some_and(|(bounds, _)| bounds.contains(&ev.position));
+        // The panel's top edge shows the resize cursor, as the editor's dividers do.
+        let edge = (inside && !captured && self.on_terminal_edge(ev.position)).then_some(super::Drag::Terminal);
+        if inside && edge != self.hover_divider { self.hover_divider = edge; cx.notify(); }
+        inside
     }
 
     pub(super) fn terminal_drag_end(&mut self, ev: &gpui::MouseUpEvent, cx: &mut Context<Self>) -> bool {
@@ -315,6 +353,43 @@ impl ReaderView {
         let at = point(layout.grid.left()+px(column as f32*self.char_w),layout.grid.top()+px(row as f32*line_h()));
         layout.grid.contains(&at).then(|| Bounds { origin: at,size:size(px(self.char_w),px(line_h())) })
     }
+}
+
+/// Installed Nerd Font and Powerline families, for the glyphs shell prompts use; read once, when a terminal first
+/// paints. `None` when none is installed.
+fn symbol_fallbacks(cx: &App) -> Option<gpui::FontFallbacks> {
+    static FALLBACKS: std::sync::OnceLock<Option<gpui::FontFallbacks>> = std::sync::OnceLock::new();
+    FALLBACKS.get_or_init(|| {
+        let names = symbol_families(cx.text_system().all_font_names());
+        (!names.is_empty()).then(|| gpui::FontFallbacks::from_fonts(names))
+    }).clone()
+}
+
+/// The families among `installed` that carry prompt symbols: the symbols-only Nerd Font first, then patched fonts,
+/// at most four.
+pub(super) fn symbol_families(mut installed: Vec<String>) -> Vec<String> {
+    let symbols = |n: &str| n.contains("Nerd Font") || n.ends_with(" NF") || n.ends_with(" NFM") || n.ends_with(" NFP") || n.contains("Powerline");
+    installed.retain(|n| symbols(n));
+    installed.sort_by_key(|n| (!n.starts_with("Symbols Nerd Font"), !n.contains("Mono"), n.clone()));
+    installed.dedup();
+    installed.truncate(4);
+    installed
+}
+
+/// Paints a Powerline separator (U+E0B0–U+E0B3: solid and thin right and left arrows) filling its cell, as terminals
+/// with built-in Powerline glyphs do, so prompts join their segments without a patched font. False for other text.
+fn powerline_separator(window: &mut Window, c: char, x: f32, y: f32, w: f32, h: f32, color: u32) -> bool {
+    if !('\u{E0B0}'..='\u{E0B3}').contains(&c) { return false; }
+    let color = lenz_gpui::color(color);
+    let (left, right, mid) = (x, x + w, y + h / 2.0);
+    let (tip, base) = if matches!(c, '\u{E0B0}' | '\u{E0B1}') { (right, left) } else { (left, right) };
+    let mut path = if matches!(c, '\u{E0B0}' | '\u{E0B2}') { gpui::PathBuilder::fill() } else { gpui::PathBuilder::stroke(px(1.0)) };
+    path.move_to(point(px(base), px(y)));
+    path.line_to(point(px(tip), px(mid)));
+    path.line_to(point(px(base), px(y + h)));
+    if matches!(c, '\u{E0B0}' | '\u{E0B2}') { path.close(); }
+    if let Ok(path) = path.build() { window.paint_path(path, color); }
+    true
 }
 
 fn mouse_button(button: MouseButton) -> Option<u8> {
@@ -392,6 +467,14 @@ impl Paint {
             window.with_content_mask(Some(gpui::ContentMask { bounds:grid }),|window| {
                 let (x,y) = (f32::from(grid.left()),f32::from(grid.top()));
                 if let Some(frame) = &self.frame {
+                    // Prompts (oh-my-zsh, Powerlevel10k, Starship) use Nerd Font and Powerline glyphs the editor font
+                    // lacks: installed fonts that have them back it up.
+                    let cell_font = |bold: bool, italic: bool| Font {
+                        weight: if bold { gpui::FontWeight::BOLD } else { m.font.weight },
+                        style: if italic { gpui::FontStyle::Italic } else { m.font.style },
+                        fallbacks: symbol_fallbacks(cx), ..m.font.clone()
+                    };
+                    let [plain, bold, italic, bold_italic] = [cell_font(false, false), cell_font(true, false), cell_font(false, true), cell_font(true, true)];
                     let rows = frame.rows.min((f32::from(grid.size.height)/line_h()).ceil() as usize);
                     let columns = frame.columns.min((f32::from(grid.size.width)/self.char_w).ceil() as usize);
                     for row in 0..rows {
@@ -417,8 +500,10 @@ impl Paint {
                             let bg = if cell.search_match && self.find.as_ref().is_some_and(|(query,_)| frame.search.as_ref().is_some_and(|(q,result)| q == query && result == &Some(true))) {palette.found_bg} else if cell.selected {palette.selected_bg} else {cell.bg.unwrap_or(palette.bg)};
                             let (tx,ty,tw) = (x+start as f32*self.char_w,y+row as f32*line_h(),(column-start) as f32*self.char_w);
                             if bg != palette.bg {lenz_gpui::fill(window,tx,ty,tw,line_h(),bg);}
-                            let font = Font { weight:if cell.bold {gpui::FontWeight::BOLD} else {m.font.weight},style:if cell.italic {gpui::FontStyle::Italic} else {m.font.style},..m.font.clone() };
-                            if !text.trim().is_empty() {lenz_gpui::text(window,cx,Metrics {font:&font,..m},tx,ty,&text,fg);}
+                            let font = match (cell.bold, cell.italic) { (false, false) => &plain, (true, false) => &bold, (false, true) => &italic, (true, true) => &bold_italic };
+                            let mut chars = text.chars();
+                            let drawn = matches!((chars.next(), chars.next()), (Some(c), None) if powerline_separator(window,c,tx,ty,self.char_w,line_h(),fg));
+                            if !drawn && !text.trim().is_empty() {lenz_gpui::text(window,cx,Metrics {font,..m},tx,ty,&text,fg);}
                             if cell.underline {lenz_gpui::fill(window,tx,ty+line_h()-2.0,tw,1.0,fg);}
                             if cell.strikeout {lenz_gpui::fill(window,tx,ty+line_h()*0.5,tw,1.0,fg);}
                         }

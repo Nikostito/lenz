@@ -153,7 +153,7 @@ impl Visual {
                     let (doc, weak) = (&doc, current.clone());
                     scope.spawn(move || {
                         doc.language(side).and_then(|lang| {
-                            let want = highlight::Want { folds: false, declarations: sticky && highlight::has_declarations(lang) };
+                            let want = highlight::Want { folds: false, declarations: sticky && highlight::has_declarations(lang), ..highlight::Want::default() };
                             highlight::parse_with(lang, doc.text_arc(side), want, move || weak.strong_count() > 0).map(|s| (s.parsed, s.declarations))
                         })
                     })

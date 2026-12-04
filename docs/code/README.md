@@ -153,8 +153,20 @@ active file's test, or from a test the file it tests, found by name in the proje
 Groovy alike, also `Tests` and `Spec`), `a.ts` ↔ `a.test.ts` or `a.spec.ts` (any of the JavaScript and TypeScript
 extensions), `x.go` ↔ `x_test.go`, `lib.ex` ↔ `lib_test.exs`. Among several, the one whose folders match best wins, with
 `app`, `lib`, `src`, `spec`, `test`, `tests`, `__tests__`, `main` and `java` left out of the comparison
-(`app/models/user.rb` ↔ `spec/models/user_spec.rb`, not `spec/requests/user_spec.rb`); without one it says what it
+(`app/models/user.rb` ↔ `spec/models/user_spec.rb`, not `spec/requests/user_spec.rb`). A Rails controller also finds
+its request or integration test, which is named for the resource (`app/controllers/admin/users_controller.rb` ↔
+`spec/requests/admin/users_spec.rb`, in the same namespace only), and Minitest's gem-style `test/test_parser.rb` counts.
+When several match equally well, the first by path opens and the status names the others; without one it says what it
 looked for. It needs the file's project folder open; files the project's ignore rules leave out are not found.
+**Create Test** (Navigate, or the command menu) asks where to write a Ruby file's missing test, proposing the path
+Rails' and RSpec's generators would use; Enter writes it there and opens it, Escape writes nothing. The proposal is
+RSpec when the project has `spec/` (`spec/models/admin/user_profile_spec.rb` with `require "rails_helper"` and
+`RSpec.describe Admin::UserProfile`; a controller gets a request spec), otherwise Minitest
+(`test/models/post_test.rb`, `class PostTest < ActiveSupport::TestCase` in Rails, `Minitest::Test` elsewhere). The
+project is the nearest folder holding a `Gemfile`, so a gem inside a larger folder gets its own `test/`. Folders under
+`app/` and `lib/` name the constant's modules (acronyms are not known: `api/` is `Api::`). It never replaces a file:
+when the test exists, or a file is already at the edited path, the dialog says so and nothing is written; the path
+must stay inside the project and end in `.rb`.
 
 **Keymap…** lists each command with its chords, the preset origin of each override and any binding an override
 displaced. Enter takes the next key as the selected command's shortcut, Delete restores the preset's chord, Esc
@@ -164,6 +176,18 @@ terminal cannot deliver. Reload, Type Hierarchy (Ctrl+H is Backspace in terminal
 and the language status (F2, with Shift+F2 for the full details) keep separate chords in both presets. A dialog's
 own answers are not chords: the recovered-draft dialog keeps `r`, `d` and Esc in both presets, and its
 **Recover Unsaved Draft…** command stays in the File menu without a preset chord, like Close Window.
+
+### Running Ruby tests
+
+In the GUI, a Ruby test file's gutter gains a narrow column left of the line numbers (and of the blame column) with
+one run control per line that starts a test or group: `▶` not run, `●` running, `✓` passed (green), `✗` failed or
+errored (the error colour), `○` skipped, dimmed once the file changed on disk after its result. Only the visible rows
+are drawn, in either split pane and beside sticky lines. Other files get no column, so their text never moves; a
+pane too narrow to keep 40 px of text drops it. A click runs that test or group (focusing its pane first); the
+pointer shows the control's tooltip (`Run “saves” (failed)`); an open dialog takes the click instead. The **Run**
+commands (Run Test at Caret, Run Tests in File, Rerun, Rerun Failed, Stop, Show Test Difference, Show Test Results,
+Next/Previous Test Failure) are in the command menu and Find Action, with Ctrl+Shift+F10, Shift+F10 and Ctrl+F2 in
+the IntelliJ preset. Runners, results and limits are described in [Running tests](testing.md).
 
 ### Vim editing and relative line numbers
 
@@ -687,9 +711,10 @@ Ctrl+\ splits the file panel side by side, Ctrl+Shift+\ one above the other (als
 and "Close Split" in the command menu's View group and the text's right-click menu). Each pane has its own tabs and shows its own place, also in the same file;
 Ctrl+1 / Ctrl+2, a click or the wheel focus a pane, and its shown tab is marked. Closing a pane's last tab, or dragging
 it into the other pane, closes the split. Tabs drag within a bar to reorder or
-into the other pane. The explorer's edge, the results panel's top and the split's divider drag; with the explorer
+into the other pane. The explorer's edge, the results panel's top, the terminal panel's top and the split's divider drag; with the explorer
 focused, Ctrl+Shift+Left/Right narrow and widen it, and with the results focused Ctrl+Shift+Up/Down make them taller
-and shorter (IntelliJ's Stretch keys). **Widen / Narrow Explorer**, **Make Results Taller / Shorter** and **Enlarge
+and shorter (IntelliJ's Stretch keys). **Widen / Narrow Explorer**, **Make Results Taller / Shorter**, **Make Terminal
+Taller / Shorter** and **Enlarge
 Left / Top Pane** / **Enlarge Right / Bottom Pane** do the same from the View menu. The sizes and the
 split are remembered in `settings.json` (a remembered split starts with an empty second pane).
 
@@ -700,12 +725,13 @@ opens in a new terminal window. With no editor, and for images, the file goes to
 message; **Open with Default App** always does. **Compare With…** compares the active file, or the explorer's
 highlighted file or folder when the explorer has focus, with a file or folder you pick (the system dialog in the GUI,
 a typed path in the terminal), in Lenz Diff: its window from the GUI; from the terminal, Lenz Diff's terminal app
-takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, as release packages install it.
+takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, as release packages install it; run from a Cargo target folder, Lenz Code takes
+its build names there (`target/release/lenz`, `lenz-tui`) and otherwise names the package to build.
 **Compare Selected** (Ctrl+D, Cmd+D on macOS) compares two explorer entries, as in IntelliJ: Ctrl+click (Cmd+click)
 the second one, or press Space on each; marked entries show a ✓. Escape in the explorer, or a plain click, forgets
 them.
 
-**Git Branches…** (Git menu, Ctrl+Shift+\`, or a click on the branch in the top bar) lists **New Branch…**,
+**Git Branches…** (Git menu, Ctrl+\`, or a click on the branch in the top bar) lists **New Branch…**,
 **Checkout Tag or Revision…**, then separate **Recent branches**, **Local branches**, **Remote branches**, **Tags**
 and (with more than one) **Worktrees** sections, each heading with its size; typing filters, and shows every match.
 Each row is one line: a mark (`●` the current branch or worktree, `★` a favorite, `⎇` a branch, `◆` a tag, `⧉` a

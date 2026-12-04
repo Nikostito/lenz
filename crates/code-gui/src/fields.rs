@@ -42,6 +42,9 @@ impl ReaderView {
             | Modal::WorkspaceInput { input, selected, .. }
             | Modal::RenameTerminal {
                 input, selected, ..
+            }
+            | Modal::CreateTest {
+                input, selected, ..
             } => (input.as_str(), None, *selected, 0),
             Modal::PasteEntry { name, selected, .. } => (name.as_str(), None, *selected, 0),
             Modal::Create { name, .. } | Modal::NewBranch { name, .. } => {
@@ -145,6 +148,7 @@ impl ReaderView {
                 Modal::SaveAs { input, .. }
                 | Modal::WorkspaceInput { input, .. }
                 | Modal::RenameTerminal { input, .. }
+                | Modal::CreateTest { input, .. }
                 | Modal::Revision { input, .. }
                 | Modal::GoTo { input, .. }
                 | Modal::Relocate { input, .. } => input,
@@ -177,6 +181,7 @@ impl ReaderView {
                 Modal::SaveAs { selected, .. }
                 | Modal::WorkspaceInput { selected, .. }
                 | Modal::RenameTerminal { selected, .. }
+                | Modal::CreateTest { selected, .. }
                 | Modal::PasteEntry { selected, .. } => *selected = all_selected,
                 _ => {}
             }
@@ -188,6 +193,7 @@ impl ReaderView {
                     Modal::SaveAs { error, .. }
                     | Modal::WorkspaceInput { error, .. }
                     | Modal::RenameTerminal { error, .. }
+                    | Modal::CreateTest { error, .. }
                     | Modal::PasteEntry { error, .. }
                     | Modal::Revision { error, .. }
                     | Modal::GoTo { error, .. }

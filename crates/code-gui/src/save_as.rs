@@ -15,7 +15,7 @@ impl ReaderView {
 
     /// File prompts own all input; the core still validates and writes, including the captured Save As tab.
     pub(super) fn file_prompt_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let Some(Modal::SaveAs { input, selected, error, .. } | Modal::RenameTerminal { input, selected, error, .. } | Modal::WorkspaceInput { input, selected, error, .. }) = &mut self.modal else { return false };
+        let Some(Modal::SaveAs { input, selected, error, .. } | Modal::RenameTerminal { input, selected, error, .. } | Modal::WorkspaceInput { input, selected, error, .. } | Modal::CreateTest { input, selected, error }) = &mut self.modal else { return false };
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         if key == "escape" { self.modal = None; cx.notify(); return true; }
@@ -37,6 +37,10 @@ impl ReaderView {
                         None => Some(Command::Terminal(code_core::terminal::Command::Rename { id: *id, label: input.clone() })),
                     }
                 }
+                Some(Modal::CreateTest { input, error, .. }) => match self.session.create_test_refusal(input) {
+                    Some(why) => { *error = Some(why); None }
+                    None => Some(Command::CreateTestAt { path: input.clone() }),
+                },
                 _ => None,
             };
             if let Some(command) = command { self.modal = None; self.dispatch(command, cx); }

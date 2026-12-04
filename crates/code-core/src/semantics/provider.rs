@@ -657,8 +657,11 @@ fn fnv(text: &str) -> u64 {
 }
 
 /// A bundle's Gemfile in `dir` (`Gemfile`, else `gems.rb`).
-fn gemfile_in(dir: &Path) -> Option<PathBuf> {
-    ["Gemfile", "gems.rb"].iter().map(|g| dir.join(g)).find(|g| g.is_file())
+/// The names Bundler reads a project's gems from.
+pub(crate) const GEMFILES: [&str; 2] = ["Gemfile", "gems.rb"];
+
+pub(crate) fn gemfile_in(dir: &Path) -> Option<PathBuf> {
+    GEMFILES.iter().map(|g| dir.join(g)).find(|g| g.is_file())
 }
 
 /// Ruby LSP's workspace: the nearest folder with a `Gemfile` (or `gems.rb`) under the browsing root (each bundle

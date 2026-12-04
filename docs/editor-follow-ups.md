@@ -1512,3 +1512,50 @@ to line bounds in both adapters; document bounds and Shift selection share core 
   for a known receiver (methods mixed in through `included do`) are not added; the project's Ruby files are read on
   each definition that needs it (a large project pays that each time). RubyMine also lists the same gem under each
   installed Ruby; Lenz lists the bundle's only.
+
+## Go to Test for Rails controllers, and Create Test (2026-12-01)
+
+- **Changed:** Go to Test or Subject links a Rails controller with its request or integration test named for the
+  resource (`users_controller.rb` ↔ `spec/requests/users_spec.rb`), only in the same namespace below
+  `controllers/` and `requests/`/`integration/`; such a folder-scoped match ranks above a plain name match that shares
+  as many folders. Minitest's gem-style `test_<name>.rb` counts for Ruby. Equally good candidates are now kept and
+  named in the status (`Go to Test: also test/models/post_test.rb`) instead of silently dropped.
+- **Added:** Create Test (core command, both adapters through the catalog). It writes the RSpec or Minitest test the
+  generators would, in the nearest `Gemfile` folder's layout, with the exact create-only writer, creating missing
+  folders, and opens it. Availability checks paths only (no inventory scan per menu paint); the existing-test check
+  runs when it is chosen.
+- **Since added (ticket 10):** equally good candidates are listed in the results panel to choose from, and Create
+  Test asks for an editable path (proposed by the core, validated by `create_test_refusal` before it writes) in a
+  desktop dialog and a terminal prompt, each covered by an adapter test.
+- **Not yet:** Acronym inflections (`API`) and Rails engines' namespaced
+  layouts are not read.
+- **Unverified:** native macOS, Wayland and physical terminals.
+
+## Running Ruby tests (2026-12-01)
+
+- **Added:** run controls next to RSpec and Minitest tests, found in Lenz's own syntax tree (no language server),
+  and a **Run** menu: Run Test at Caret, Run Tests in File, Rerun Last / Failed, Stop, Show Test Difference, Show
+  Test Results, Next / Previous Test Failure, Run Tests for Local / Branch Changes, and the setting Open Lenz Diff on
+  Test Value Mismatch (on by default). Runs start their program directly in a reusable **Tests** terminal tab; a bundled
+  reporter loaded through `RUBYOPT` writes results to a private file without changing the run's output. See
+  [testing](code/testing.md).
+- **Design:** behaviour, availability, result marks and the Lenz Diff handoff are in the core
+  (`session/test_runs.rs`, `test_results.rs`, `test_run.rs`, `test_report.rs`); the adapters draw the gutter marks and
+  map clicks to `RunTests(Line)`. Test detection runs in the background parse only for Ruby files on test paths.
+- **Fixed (2026-12-02):** a Rails test class's control ran no test (`path:LINE` on the class line matches no method);
+  a group now runs the whole file when it holds every test, else Rails gets its tests' lines (`path:4:8`), verified
+  against a real Rails 8.1 app. Marks are larger and green / orange / red. Right-click Run entries in the text, tab
+  and explorer menus (`RunExplorerTests`). Terminal double / triple click selects a word / line, and Command+C copies
+  a terminal selection in the desktop.
+- **Added (2026-12-02):** the terminal panel resizes: its top edge (the TUI: its tab row's free space) drags, and
+  Make Terminal Taller / Shorter step it; the share is `Layout::terminal_permille`, remembered and shared by both
+  adapters, like the results panel's. Neither editor has a Stretch key for it: with the terminal focused, keys
+  belong to its program.
+- **Changed (2026-12-02):** the desktop draws run marks as path shapes sized to the line (glyphs drew small), and
+  the run column is wider. The reporter also captures Minitest values at `assert_equal`, since a project helper
+  that replaces `diff` on its test class (a `DIFF_COMMAND` hook) bypassed the `diff` hook. New Terminal gains
+  Ctrl+Shift+\` (Ctrl+~, as in VS Code), so Git Branches moved from that chord to Ctrl+\` in the desktop (the
+  terminal editor already used Ctrl+\`). The desktop terminal draws Powerline separators U+E0B0–U+E0B3 and falls
+  back to installed Nerd Font / Powerline families (read once, when a terminal first paints).
+- **Not yet:** seed-aware rerun, coverage, run on save, debugging.
+- **Unverified:** Ruby other than 3.3, Minitest 6, native macOS, Spring, `parallel_tests`.

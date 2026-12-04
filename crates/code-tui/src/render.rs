@@ -102,6 +102,9 @@ pub(crate) struct PaneGeometry {
     pub gutter_x: u16,
     pub ann: u16,
     pub rows: Vec<(u16, usize, usize)>,
+    /// The test run controls drawn: their column (right of the line numbers) and each one's row and 0-based line.
+    pub run_x: Option<u16>,
+    pub runs: Vec<(u16, usize)>,
     pub hits: Vec<TextHit>,
     source: Option<SourceIdentity>,
 }
@@ -896,6 +899,8 @@ impl App {
             1,
         );
         let message = self.session.status_message();
+        // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
+        let message = if message.is_empty() { self.session.caret_test_tooltip().unwrap_or(message) } else { message };
         line(
             frame.buffer_mut(),
             message_rect,
@@ -2009,6 +2014,16 @@ fn marker_cells(state: &State, pane: u8) -> u16 {
     if text { MARKER_CELLS } else { 0 }
 }
 
+/// The test run control's cell right of the line numbers, in a pane showing a file with tests (no cell for any other
+/// file, so its gutter is unchanged), and none when it would leave the text fewer than 8 columns: the glyphs go first.
+fn run_cells(state: &State, pane: u8, width: u16) -> u16 {
+    if marker_cells(state, pane) == 0 { return 0; }
+    let Some(tab) = state.shown(pane) else { return 0 };
+    let Some(view) = state.view(tab.id()) else { return 0 };
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS;
+    u16::from(width >= gutter + 1 + 8 && state.has_test_controls(tab.id()))
+}
+
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
 fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
@@ -2016,7 +2031,7 @@ fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
     let view = state.shown(pane).and_then(|t| Some((t, state.view(t.id())?)));
     let gutter = view
         .as_ref()
-        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane))
+        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + run_cells(state, pane, area.width))
         .saturating_add(annotation_cells(state, pane, area.width))
         .min(area.width);
     let scrolls = view.is_some_and(|(tab, view)| view.snapshot().image().is_none() || tab.image_source());
@@ -2535,6 +2550,13 @@ fn draw_pane(
     let layout = view.layout_rows(geometry.text.height as usize, cols);
     let layout_complete = layout.pending.is_none() && sticky_pending.is_none();
     let rows = layout.rows;
+    // Test run controls, for the shown lines only (none, and no lookup, for a file without tests).
+    let run = run_cells(state, pane, area.width);
+    let controls = match (run, rows.first(), rows.last()) {
+        (1.., Some(first), Some(last)) => state.test_controls(tab.id(), first.line..last.line + 1),
+        _ => Vec::new(),
+    };
+    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2); }
     if rows.is_empty() && layout.pending.is_some() {
         line(frame.buffer_mut(), geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
@@ -2543,6 +2565,8 @@ fn draw_pane(
         let y = geometry.text.y + n as u16;
         let native = native_source_row(app, pane, &view, r, cols, geometry.text.width);
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
+        let control = controls.binary_search_by_key(&r.line, |c| c.line).ok().filter(|_| r.index == 0).and_then(|i| controls.get(i));
+        if control.is_some() { geometry.runs.push((y, r.line)); }
         draw_source_row(
             frame.buffer_mut(),
             state,
@@ -2553,6 +2577,7 @@ fn draw_pane(
             y,
             area.x,
             false,
+            (run, control),
             &mut geometry.hits,
             p,
         );
@@ -2575,6 +2600,9 @@ fn draw_pane(
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
         geometry.hits.retain(|h| h.y != y);
         geometry.rows.retain(|(cy, ..)| *cy != y);
+        geometry.runs.retain(|(cy, _)| *cy != y);
+        let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
+        if control.is_some() { geometry.runs.push((y, r.line)); }
         // The pinned line covers the whole row: nothing of the scrolled line beneath shows past its end.
         let row = Rect::new(area.x, y, geometry.text.right().saturating_sub(area.x), 1);
         ratatui::widgets::Widget::render(ratatui::widgets::Clear, row, frame.buffer_mut());
@@ -2589,6 +2617,7 @@ fn draw_pane(
             y,
             area.x,
             true,
+            (run, control.as_ref()),
             &mut geometry.hits,
             p,
         );
@@ -2684,6 +2713,7 @@ fn draw_source_row(
     y: u16,
     gutter_x: u16,
     sticky: bool,
+    (run, control): (u16, Option<&code_core::test_results::Control>),
     hits: &mut Vec<TextHit>,
     p: &Palette,
 ) {
@@ -2709,7 +2739,7 @@ fn draw_source_row(
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
-    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS)) as u16;
+    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run)) as u16;
     if ann > 0 {
         let a = matches!(tab.blame_status(), Some(code_core::blame::Status::Ready))
             .then(|| tab.annotation_with_width(r.line, state.layout().annotation_cols())).flatten().filter(|_| r.index == 0 && !sticky);
@@ -2735,13 +2765,20 @@ fn draw_source_row(
         change.map_or(" ", code_core::markers::LineChange::letter),
         if deleted > 0 { code_core::markers::DELETED } else { " " }
     );
+    // A test's run control right of its line number (a blank cell on other lines of a file with tests).
+    let mut glyph = [0u8; 4];
+    let glyph: &str = match (run, control) {
+        (0, _) => "",
+        (_, Some(c)) => c.mark.glyph().encode_utf8(&mut glyph),
+        (_, None) => " ",
+    };
     let number = if r.index == 0 {
         format!(
-            "{marker}{}{:>width$}{}",
+            "{marker}{}{:>width$}{glyph}{}",
             mark,
             state.line_number(tab.id(), r.line),
             fold_mark,
-            width = gutter.saturating_sub(2 + MARKER_CELLS as usize)
+            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run))
         )
     } else {
         " ".repeat(gutter)
@@ -2766,6 +2803,9 @@ fn draw_source_row(
         if deleted > 0 {
             buf[(gutter_x + 1, y)].set_fg(color(code_core::markers::deleted_color(p)));
         }
+    }
+    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 && let Some(cell) = buf.cell_mut((area.x - 2, y)) {
+        cell.set_fg(color(c.color(p, p.gutter_bg)));
     }
     let Some(native) = native.as_ref() else {
         line(buf, Rect::new(area.x, y, area.width, 1), "Preparing text…", style(p.dim, base));
@@ -3666,7 +3706,7 @@ pub(crate) fn wrap_text(text: &str, columns: usize) -> Vec<String> {
     rows
 }
 
-const HELP: &str = "Lenz Code\n\nF10 opens every shared editor command, including its availability and disabled reason. Type to filter, use arrows to choose, Enter to run.\n\nCtrl+K / Double Shift  Search Everywhere\nCtrl+P / Ctrl+Shift+N  Find file (name:line:column)\nCtrl+Alt+Shift+N  Find symbol\nCtrl+Shift+A / Ctrl+Shift+P  Find action\nTab / Shift+Tab in Search Everywhere  Change scope\nCtrl+O  Open file\nF10 → Open folder  Browse folder\nCtrl+F  Find in file\nF3 / Shift+F3  Next / previous match\nAlt+C / W / R  Find case / word / regex · Tab in find: replace, Alt+A: replace all\nCtrl+Shift+F  Search project\nCtrl+G  Go to line\nCtrl+Shift+E  Focus explorer\nTab / Shift+Tab  Indent / outdent in editable source; cycle controls outside source input mode\nArrows / PageUp / PageDown  Navigate\nShift+arrows  Extend selection\nCtrl+A / Ctrl+C  Select all / copy\nCtrl+S  Save draft\nCtrl+Z / Ctrl+Shift+Z  Undo / redo\nTyping / bracketed paste  Edit source on supported input backends\nClick or drag  Select source text (double: word, triple: its syntax group)\nAlt+B  Annotate with Git blame (click an annotation for its commit)\nCtrl+`  Git branches (or click the branch in the top bar)\nSpace in the explorer, then Ctrl+D  Compare two entries\nRight-click text  Shared context actions\nClick a fold mark  Fold or unfold\nCtrl+F4  Close tab\nCtrl+W / Ctrl+Shift+W  Grow / shrink selection (VS Code keymap: Alt+Shift+Right / Left)\nCtrl+Alt+Down / Up  Add a cursor below / above (in both keymaps; the palette has both)\nAlt+Shift+Down / Up  Duplicate the line or selection below / above\nCtrl+Shift+Down / Up  Move the line or selection down / up (VS Code keymap: Alt+Down / Up)\nCtrl+/ or Alt+/  Comment or uncomment the selection\nAlt+J  Select the word, then the next occurrence, at every cursor\nEsc  Back to one cursor, then close a dialog or pending request\nCtrl+Q  Close this view (Ctrl+Shift+Q: all views)\nF2  Language server status and recovery\nShift+F2  Full status details (Ctrl+C copies)\nEsc  Close dialog, documentation or cancel a pending request\n\nThe Application group in F10 holds Keymap… (preset, rebinding, every chord). F10 also provides bookmarks, history, results, provider controls, themes, split panes, breadcrumbs, hints, sticky scroll, source/preview presentation and the Git comparisons in Lenz Diff.\n\nTerminal capabilities\nImages use true-color half-block cells; Markdown images fit within 20 terminal rows. Text uses terminal fonts and cell widths; italic, underline and strike depend on the terminal. Markdown is rendered from the same parsed document and local images as the GUI. Source selection keeps UTF-8 coordinates. Clipboard uses OSC 52 and requires terminal support. Double Shift needs modifier key reports from a terminal supporting the enhanced keyboard protocol; Ctrl+K always opens Search Everywhere. Modified arrows are reported as such only by terminals that send them, and Ctrl+/ often arrives as Ctrl+_, so Add Cursor Below / Above, Move Lines, Duplicate Lines and Toggle Comment stay in the Edit menu and the palette (F10). Independent windows retain their own views.\n\nEditing changes an unsaved draft; Ctrl+S writes it. Closing its last view asks Save, Discard or Cancel. Read-only mode blocks editing. Git checkouts and branches also change your repository.\n\nEsc closes this help.";
+const HELP: &str = "Lenz Code\n\nF10 opens every shared editor command, including its availability and disabled reason. Type to filter, use arrows to choose, Enter to run.\n\nCtrl+K / Double Shift  Search Everywhere\nCtrl+P / Ctrl+Shift+N  Find file (name:line:column)\nCtrl+Alt+Shift+N  Find symbol\nCtrl+Shift+A / Ctrl+Shift+P  Find action\nTab / Shift+Tab in Search Everywhere  Change scope\nCtrl+O  Open file\nF10 → Open folder  Browse folder\nCtrl+F  Find in file\nF3 / Shift+F3  Next / previous match\nAlt+C / W / R  Find case / word / regex · Tab in find: replace, Alt+A: replace all\nCtrl+Shift+F  Search project\nCtrl+G  Go to line\nCtrl+Shift+E  Focus explorer\nTab / Shift+Tab  Indent / outdent in editable source; cycle controls outside source input mode\nArrows / PageUp / PageDown  Navigate\nShift+arrows  Extend selection\nCtrl+A / Ctrl+C  Select all / copy\nCtrl+S  Save draft\nCtrl+Z / Ctrl+Shift+Z  Undo / redo\nTyping / bracketed paste  Edit source on supported input backends\nClick or drag  Select source text (double: word, triple: its syntax group)\nAlt+B  Annotate with Git blame (click an annotation for its commit)\nCtrl+`  Git branches (or click the branch in the top bar)\nSpace in the explorer, then Ctrl+D  Compare two entries\nRight-click text  Shared context actions\nClick a fold mark  Fold or unfold\nClick a test's ▶ in the gutter  Run it (F10 → Run: rerun, stop, results)\nCtrl+F4  Close tab\nCtrl+W / Ctrl+Shift+W  Grow / shrink selection (VS Code keymap: Alt+Shift+Right / Left)\nCtrl+Alt+Down / Up  Add a cursor below / above (in both keymaps; the palette has both)\nAlt+Shift+Down / Up  Duplicate the line or selection below / above\nCtrl+Shift+Down / Up  Move the line or selection down / up (VS Code keymap: Alt+Down / Up)\nCtrl+/ or Alt+/  Comment or uncomment the selection\nAlt+J  Select the word, then the next occurrence, at every cursor\nEsc  Back to one cursor, then close a dialog or pending request\nCtrl+Q  Close this view (Ctrl+Shift+Q: all views)\nF2  Language server status and recovery\nShift+F2  Full status details (Ctrl+C copies)\nEsc  Close dialog, documentation or cancel a pending request\n\nThe Application group in F10 holds Keymap… (preset, rebinding, every chord). F10 also provides bookmarks, history, results, provider controls, themes, split panes, breadcrumbs, hints, sticky scroll, source/preview presentation and the Git comparisons in Lenz Diff.\n\nTerminal capabilities\nImages use true-color half-block cells; Markdown images fit within 20 terminal rows. Text uses terminal fonts and cell widths; italic, underline and strike depend on the terminal. Markdown is rendered from the same parsed document and local images as the GUI. Source selection keeps UTF-8 coordinates. Clipboard uses OSC 52 and requires terminal support. Double Shift needs modifier key reports from a terminal supporting the enhanced keyboard protocol; Ctrl+K always opens Search Everywhere. Modified arrows are reported as such only by terminals that send them, and Ctrl+/ often arrives as Ctrl+_, so Add Cursor Below / Above, Move Lines, Duplicate Lines and Toggle Comment stay in the Edit menu and the palette (F10). Independent windows retain their own views.\n\nEditing changes an unsaved draft; Ctrl+S writes it. Closing its last view asks Save, Discard or Cancel. Read-only mode blocks editing. Git checkouts and branches also change your repository.\n\nEsc closes this help.";
 
 #[cfg(test)]
 #[path = "render_tests.rs"]

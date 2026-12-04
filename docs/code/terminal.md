@@ -21,17 +21,29 @@ its *initial* directory. The shell comes from `SHELL`, with `/bin/sh` as the fal
 | Action | Default shortcut |
 | --- | --- |
 | Show / hide terminal | Ctrl+Alt+T |
-| New terminal session | Ctrl+Alt+N |
+| New terminal session | Ctrl+Alt+N or Ctrl+~ (Ctrl+Shift+\`) |
 | Focus editor | Ctrl+Alt+0 |
 | Paste selected source into the active terminal | Ctrl+Alt+Enter |
 | Previous / next terminal tab | Ctrl+Alt+PageUp / PageDown |
-| Copy terminal selection | Ctrl+Shift+C |
+| Copy terminal selection | Ctrl+Shift+C (desktop on macOS: also Command+C) |
 | Paste clipboard into the terminal | Ctrl+Shift+V (terminal editor: the host emulator's paste) |
 | Find terminal output | Ctrl+F (GUI also Command+F) |
 | Scroll terminal history | Shift+PageUp / PageDown, Shift+Home / End, mouse wheel |
 | Open Lenz commands while terminal has focus | F10 |
 
 The commands remain in the menus if the host terminal cannot deliver a shortcut.
+Dragging selects text; a double click selects a word and a triple click its line, unless the program in the
+tab takes the mouse (then Shift with the click selects instead).
+
+Shell prompts from oh-my-zsh, Powerlevel10k or Starship use Nerd Font and Powerline symbols. The desktop draws
+the Powerline separators (the arrows between prompt segments) itself and takes other symbols, such as the branch
+icon, from an installed Nerd Font or Powerline font (MesloLGS NF, a `… Nerd Font`, `Symbols Nerd Font`); without
+one they show as boxes. The terminal editor shows what the host terminal's font has.
+
+The panel starts at a third of the window's height. Drag its top edge (in the terminal editor, the free space in
+its tab row, past the tabs and buttons) to make it taller or shorter, or choose **Make Terminal Taller / Shorter**
+from the Terminal or View menu, a twentieth of the height per step. The files keep at least three rows. The size is
+remembered in `settings.json` and shared by both editors; the program in the tab sees the new size as a resize.
 While the panel has focus, Enter, Tab, Escape, Ctrl+C, Ctrl+D, Ctrl+S, Ctrl+Q,
 Ctrl+V and Ctrl+Z go to the terminal program. **Ctrl+Alt+0** returns the keyboard to the editor.
 Lenz dialogs take input before the terminal and the documents beneath them.
@@ -107,6 +119,20 @@ Jobs you explicitly detach into another operating-system session are outside tha
 ownership. Terminal sessions and transcripts are not restored after Lenz exits.
 The feature adds no transcript logs or recovery records; ordinary editor draft
 recovery continues to protect source edits.
+
+## Program tabs
+
+Some Lenz features run a program in a terminal tab of its own instead of a shell
+(the shared core's `Session::run_in_terminal`). Lenz starts that program directly:
+no shell parses its arguments, so spaces, quotes, `$` and `*` reach it literally.
+Its environment is Lenz's, plus the terminal variables (`TERM=xterm-256color`,
+`COLORTERM`, `TERM_PROGRAM=Lenz`) and whatever the feature adds. When the program
+exits, the tab keeps its output and scrollback and shows how it ended, for example
+“Exited with status 1” or “Terminated by signal 15 (SIGTERM)”. **Restart Terminal**
+runs the same program again, not a shell. Stop, Close and view-close confirmation
+and process cleanup work as for shell tabs. Running the same feature again reuses
+its finished tab, clearing the old output; while the earlier run is still going,
+Lenz refuses and asks you to stop it first.
 
 ## Capability limits
 
