@@ -1499,3 +1499,49 @@ attribution, and `core-perf-delivery.log` includes every timed library cycle. Lo
 native hardware display latency, GPU memory and real Java archive listing
 remain unverified. Virtual sources expose only visited files and depend on the original server session; the
 reader does not enumerate archive contents or load every installed dependency at startup.
+
+## Saved index kept, and two index workers (2026-12-05)
+
+Two changes to local declaration indexing, each compared with the build before it on one Linux machine: release
+builds, a private cache directory, the real session opening a folder until its index settles, five interleaved
+rounds per variant. The corpora are 5,123 indexed Rust files copied from a Cargo registry and a copy of this
+repository's sources (548 indexed files). The [optimization notebook](../optimization-notebook.md) has the
+experiments that were tried and dropped.
+
+### The saved index survives a mid-index close and a release
+
+The saved index was written only when a pass settled, so closing a folder during its first indexing discarded the
+work. Its key also hashed the whole `Cargo.lock`, so every release discarded it, although in four of the seven
+releases before this change the lock's only difference was the workspace's own version. An unsettled pass now saves
+every five seconds, and the key leaves out the workspace's own version lines.
+
+| Open to a settled index, 5,123 files | Before | After |
+| --- | ---: | ---: |
+| After closing 6 s into the first indexing | 7,510–7,588 ms | 2,662–2,775 ms |
+| First open | 7,511–7,549 ms | 7,557–7,604 ms |
+| Reopen with the saved index | 248–269 ms | 252–257 ms |
+
+A real version bump left the key identical; a changed dependency version changes it.
+
+### Two workers share each chunk
+
+One background job parsed each 32-file chunk and held the saved-index lock for the whole chunk. The lock is now
+taken only for the lookup and the insert, and two of the three workers take a chunk's files one by one from a shared
+list; the third stays free for what the user opens.
+
+| Open to a settled index | One worker | Two workers |
+| --- | ---: | ---: |
+| First open, 5,123 files | 7,751–8,425 ms (median 7,865) | 4,368–4,937 ms (median 4,441) |
+| First open, 548 files | 2,528–3,590 ms (median 2,558) | 1,488–1,720 ms (median 1,524) |
+| Reopen with the saved index, 5,123 files | 250–291 ms | 182–366 ms |
+| Reopen with the saved index, 548 files | 36–42 ms | 26–29 ms |
+| Peak RSS after the first open, 5,123 files | 108–112 MiB | 106–108 MiB |
+| Peak RSS after the first open, 548 files | 58–59 MiB | 75–78 MiB |
+
+The saved records are identical in every round (one digest per folder over content keys and declarations). A file
+opened once a second while the pass runs loaded in 0.3–2.1 ms before and 0.4–3.0 ms after; pinned to two CPU cores,
+0.2–3.7 ms and 0.4–3.4 ms. The 17–19 MiB rise on the 548-file folder (two parsers at once on very large files) is a
+deliberate, accepted tradeoff.
+
+Not measured: the desktop and terminal apps themselves (frames while indexing), the time to syntax colours for a
+file opened while indexing, a slow disk and native macOS. No test fails if only one worker runs.

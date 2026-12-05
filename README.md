@@ -36,7 +36,7 @@ One `lenz` command opens both, each a separate executable:
 (or `lenz-diff-tui`), and git difftool and mergetool configurations change as shown in
 [git difftool](#git-difftool) and [git mergetool](#git-mergetool).
 
-**Status:** beta ([0.0.25](docs/releases/0.0.25.md)). Diff is tested on Linux and macOS (Apple Silicon), with automated
+**Status:** beta ([0.0.26](docs/releases/0.0.26.md)). Diff is tested on Linux and macOS (Apple Silicon), with automated
 GUI interaction coverage on Linux. Lenz Code and the launcher are verified on Linux;
 native macOS validation is pending. Lenz Code edits existing files in its window on Linux (X11 and Wayland) and macOS, and in the terminal on both. It has desktop and terminal adapters. See the [Diff macOS figures and known costs](docs/performance.md#macos).
 
@@ -629,6 +629,14 @@ other declaration grammars. On generated 1,200-file corpora, saved declarations 
 versus **164–347 ms** with reuse disabled (three samples per case). First-time cache creation adds **5–16 ms**.
 Ten real-server scenarios pass definition, changed-content, rebuild and opt-out checks. These are local-index
 timings and focused semantic checks; full language-server indexing and native macOS performance remain separate.
+
+Since 0.0.26 the saved index is written every five seconds while a folder is still being indexed, a new release
+keeps it unless the declaration extractor or a dependency changed, and two of the three background workers parse
+each chunk. In the [saved-index and two-worker comparison](docs/code/performance.md#saved-index-kept-and-two-index-workers-2026-12-05),
+a first open of 5,123 Rust files reached a complete index in **7.87→4.44 seconds** (medians of five), and an open
+after closing six seconds into indexing in **7.5→2.7 seconds**. Peak RSS after the first open of a 548-file folder
+with very large files rose **58–59→75–78 MiB**, an accepted tradeoff. The apps' frames while indexing, a slow disk
+and native macOS remain unmeasured.
 
 Further [isolated experiments](docs/code/performance.md#further-indexing-experiments-2026-10-21) reduce
 content-validated overflow recovery **5.50→0.81 seconds**, but extra directory scanning regresses routine
