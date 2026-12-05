@@ -1,6 +1,6 @@
 [package]
 name = "lenz-gpui"
-description = "Single-pane GPUI text presentation shared by Lenz and its code reader"
+description = "Single-pane GPUI text presentation shared by Lenz Diff and Lenz Code"
 license = "MIT"
 edition.workspace = true
 version.workspace = true

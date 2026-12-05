@@ -1,6 +1,6 @@
 [package]
 name = "lenz-content"
-description = "Single-document decoding, line offsets, syntax highlighting and themes shared by Lenz and its code reader"
+description = "Single-document decoding, line offsets, syntax highlighting and themes shared by Lenz Diff and Lenz Code"
 license = "MIT"
 edition.workspace = true
 version.workspace = true
