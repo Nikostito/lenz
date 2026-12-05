@@ -719,6 +719,10 @@ struct PreviewView {
     settle: Option<gpui::Task<()>>,
     /// Selected rendered text: anchor and head, bytes of the preview's text (adapter state: layout coordinates).
     selection: Option<(usize, usize)>,
+    /// The outline rail's own scroll, once the wheel or its thumb moved it.
+    rail: Option<preview::RailScroll>,
+    /// While the rail's thumb is dragged: where on the thumb it was taken.
+    rail_grab: Option<f32>,
 }
 
 /// How long a new width must hold before the preview is reshaped for it, as in Lenz's Preview.
@@ -3458,8 +3462,10 @@ impl ReaderView {
                 let row = self.session.state().tree_rows().nth(at).map(|row| (row.path.clone(), row.dir.is_none()));
                 self.activate_row(at, false, cx);
                 if let Some((path, file)) = row {
-                    // an opened file takes the keys, as in the terminal (browse/retry/up rows keep them)
-                    if file && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
+                    // An opened file leaves the keys in the explorer, as IntelliJ's Project view does (Escape gives
+                    // them to the text). A narrow window shows the explorer only while it has the keys, so there the
+                    // opened file takes them; browse/retry/up rows always keep them.
+                    if file && self.width < 320.0 && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
                     self.focus_archive_member(&path);
                 }
             }
@@ -3586,6 +3592,16 @@ impl ReaderView {
                 ScrollDelta::Pixels(p) => -f32::from(p.y),
                 ScrollDelta::Lines(l) => -l.y * 3.0 * line_h(),
             };
+            // Over the outline rail the wheel scrolls its headings, not the page.
+            if let (Some(layout), Some(b)) = (m.layout.clone(), self.text_bounds)
+                && layout.on_rail(f32::from(ev.position.x) - f32::from(b.origin.x)) && b.contains(&ev.position)
+            {
+                let (top, h) = (m.top, f32::from(b.size.height));
+                let rail = layout.rail_scrolled(top, h, layout.rail_scroll(top, h, m.rail) + dy);
+                let pane = self.session.state().focused_pane() as usize;
+                if let Some(m) = self.markdown[pane].as_mut() { m.rail = Some(rail); }
+                return cx.notify();
+            }
             let to = m.top + dy;
             return self.scroll_preview(self.session.state().focused_pane(), to, cx);
         }
@@ -4479,6 +4495,12 @@ impl ReaderView {
                     let pane = self.session.state().focused_pane();
                     return self.scroll_preview(pane, to - preview::PAD / 2.0, cx);
                 }
+                // The outline rail's thumb: dragging it scrolls the rail's headings, not the page.
+                Some(PreviewHit::RailThumb(grab)) => {
+                    let pane = self.session.state().focused_pane() as usize;
+                    if let Some(m) = self.markdown[pane].as_mut() { m.rail_grab = Some(grab); }
+                    return cx.notify();
+                }
                 // Its Copy chooses the block, then runs the shared command; the button says Copied for a moment.
                 Some(PreviewHit::Copy(block, at)) => {
                     if let Some(point) = self.preview_point(at) { self.dispatch(Command::PointPreview(point), cx); }
@@ -4846,6 +4868,7 @@ impl ReaderView {
             self.drag_to(drag, x, y, cx);
             return cx.notify();
         }
+        if self.rail_drag(y, ev.pressed_button == Some(MouseButton::Left)) { return cx.notify(); }
         if self.preview_drag && ev.pressed_button == Some(MouseButton::Left) {
             let anchor = self.focused_markdown().and_then(|m| m.selection).map(|s| s.0);
             if let (Some(anchor), Some(at)) = (anchor, self.preview_byte(x, y)) {
@@ -4905,6 +4928,7 @@ impl ReaderView {
         if self.modal.is_some() { self.drag = None; self.terminal_ui.explorer_drag = None; self.terminal_ui.mouse_capture = None; return; }
         if self.terminal_drag_end(ev, cx) { self.drag = None; self.tab_drop = None; return; }
         self.preview_drag = false;
+        for m in self.markdown.iter_mut().flatten() { m.rail_grab = None; }
         if let Some(Drag::Scrollbar { pane, shown, moved: false, .. }) = self.drag && self.shown_buffer(pane) == Some(shown) { self.scrollbar_release(pane, f32::from(ev.position.y), cx); }
         self.end_drag(cx);
     }
@@ -5043,6 +5067,7 @@ impl ReaderView {
                 selected: i == selected,
                 marked: self.session.state().tree_marks().contains(&r.path),
                 hidden: r.hidden(),
+                tone: self.session.state().row_tone(r),
                 status: self.session.state().row_status(r),
                 dirty: self.session.state().row_dirty(r),
             }).collect()
@@ -5133,7 +5158,7 @@ impl ReaderView {
             return Vec::new();
         }
         let id = CommandId::LocateFile;
-        vec![(self.sidebar_w - 4.0 - line_h(), self.sidebar_w - 4.0, id, self.session.disabled(id).is_none(), String::new())]
+        vec![(self.sidebar_w - 4.0 - line_h() * 1.2, self.sidebar_w - 4.0, id, self.session.disabled(id).is_none(), String::new())]
     }
 
     /// Scroll the preview to `to` pixels (clamped), reporting the reading line it now shows to the core.
@@ -5319,6 +5344,21 @@ impl ReaderView {
         style
     }
 
+    /// While the outline rail's thumb is held: the rail follows the pointer. False when no thumb is held (or the
+    /// button was released outside the window, which lets go of it).
+    fn rail_drag(&mut self, y: f32, pressed: bool) -> bool {
+        let pane = self.session.state().focused_pane() as usize;
+        let Some(b) = self.text_bounds else { return false };
+        let Some(m) = self.markdown[pane].as_mut() else { return false };
+        let Some(grab) = m.rail_grab else { return false };
+        if !pressed { m.rail_grab = None; return false; }
+        let Some(layout) = m.layout.clone() else { return false };
+        let h = f32::from(b.size.height);
+        let offset = layout.rail_offset_at(y - f32::from(b.origin.y) - grab, m.top, h, m.rail);
+        m.rail = Some(layout.rail_scrolled(m.top, h, offset));
+        true
+    }
+
     /// What of the focused preview's own controls is at a point: a heading of its outline rail (the place its
     /// section starts), or a code block's Copy (the code).
     fn preview_hit(&self, x: f32, y: f32) -> Option<PreviewHit> {
@@ -5326,7 +5366,10 @@ impl ReaderView {
         let layout = m.layout.as_ref()?;
         let (lx, ly) = (x - f32::from(b.origin.x), y - f32::from(b.origin.y));
         if lx < 0.0 || ly < 0.0 || ly >= f32::from(b.size.height) { return None; }
-        if let Some(item) = layout.outline_at(lx, ly, m.top, f32::from(b.size.height)) {
+        if let Some(grab) = layout.on_rail_thumb(lx, ly, m.top, f32::from(b.size.height), m.rail) {
+            return Some(PreviewHit::RailThumb(grab));
+        }
+        if let Some(item) = layout.outline_at(lx, ly, m.top, f32::from(b.size.height), m.rail) {
             return Some(PreviewHit::Section(item.y));
         }
         let block = layout.copy_at(lx, ly + m.top)?;
@@ -5367,8 +5410,9 @@ impl ReaderView {
                 m.doc = Arc::downgrade(&p.doc);
                 m.selection = None;
                 m.resized = None;
+                m.rail = None; // its headings may have moved
             }
-            _ => self.markdown[i] = Some(PreviewView { tab, doc: Arc::downgrade(&p.doc), layout: None, building: None, top: 0.0, line: usize::MAX, textures: Default::default(), resized: None, settle: None, selection: None }),
+            _ => self.markdown[i] = Some(PreviewView { tab, doc: Arc::downgrade(&p.doc), layout: None, building: None, top: 0.0, line: usize::MAX, textures: Default::default(), resized: None, settle: None, selection: None, rail: None, rail_grab: None }),
         }
         let style = self.reading_style(window);
         let m = self.markdown[i].as_mut()?;
@@ -5445,8 +5489,9 @@ impl ReaderView {
             }
         }
         let selection = m.selection.map(|(a, h)| a.min(h)..a.max(h));
+        let rail = m.rail;
         let copied = self.preview_copied.filter(|_| pane == self.session.state().focused_pane() && self.copied.is_some_and(|t| t.elapsed() < COPIED_SHOWN));
-        Some((layout, m.top, shown, selection, copied))
+        Some((layout, m.top, shown, selection, copied, rail))
     }
 
     /// The preview's rows in view, for tests: each row's source line and text.
@@ -7186,7 +7231,7 @@ impl Render for ReaderView {
                             }
                             let color = if *enabled { palette.fg } else { palette.dim };
                             if drawn {
-                                paint_symbol(window, *id, x0 + (bx0 + bx1) / 2.0, by + bh / 2.0, sidebar_w > 0.0, color);
+                                paint_symbol(window, *id, x0 + (bx0 + bx1) / 2.0, by + bh / 2.0, (bx1 - bx0).min(bh), sidebar_w > 0.0, color);
                             } else {
                                 let width = lenz_content::wrap::width(label) as f32 * char_w;
                                 lenz_gpui::text(window, cx, m, x0 + bx0 + (bx1 - bx0 - width) / 2.0, by + (bh - line_h()) / 2.0, label, color);
@@ -7304,7 +7349,7 @@ impl Render for ReaderView {
                                     let (match_bg, match_fg) = match_colors(&palette);
                                     let bg: Vec<_> = line.highlight.iter().map(|range| (range.clone(), match_bg)).collect();
                                     let fg: Vec<_> = line.highlight.iter().map(|range| (range.clone(), match_fg)).collect();
-                                    lenz_gpui::colored_text(window, cx, m, if line.error { palette.error } else if line.hidden { palette.dim } else { palette.fg }, x + 1.5 * char_w + icon_w, y, &line.name, &fg, &bg);
+                                    lenz_gpui::colored_text(window, cx, m, line.tone.color(&palette), x + 1.5 * char_w + icon_w, y, &line.name, &fg, &bg);
                                     // At the row's end, right to left: the Compare Selected check, the Git status letter (its
                                     // color is extra) and the unsaved-draft mark, each over the name if it is long.
                                     let row_bg = if line.selected { if tree_focus { palette.selected_bg } else { palette.fold_bg } } else if line.marked { palette.fold_bg } else { palette.sidebar_bg };
@@ -7430,12 +7475,13 @@ impl Render for ReaderView {
                                     let area = Bounds { origin: gpui::point(px(ix), px(iy)), size: gpui::size(px(dw), px(dh)) };
                                     let _ = window.paint_image(text, area, Default::default(), texture.clone(), 0, false);
                                 }
-                                if let Some((layout, top, textures, selection, copied)) = &f.markdown {
+                                if let Some((layout, top, textures, selection, copied, rail)) = &f.markdown {
                                     layout.paint(window, cx, text, *top, selection.clone(), *copied, |window, b, at| {
                                         if let Some((_, t)) = textures.iter().find(|(i, _)| *i == b) {
                                             let _ = window.paint_image(text, at, Default::default(), t.clone(), 0, false);
                                         }
                                     });
+                                    layout.paint_rail(window, cx, text, *top, *rail);
                                 } else if f.pending {
                                     lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, "Rendering the preview…", palette.dim);
                                 }
@@ -7834,10 +7880,12 @@ enum PreviewHit {
     Section(f32),
     /// A code block's Copy: the block, and the rendered byte its code starts at.
     Copy(usize, usize),
+    /// The outline rail's scrollbar thumb, taken this far below its top.
+    RailThumb(f32),
 }
 
 /// A Markdown preview's layout, its scroll and its visible images' textures.
-type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>, Option<usize>);
+type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>, Option<usize>, Option<preview::RailScroll>);
 /// A tab in its bar: title, kept, shown, x range, unsaved draft marker.
 /// And its Git status letter.
 type TabCell = (String, bool, bool, f32, f32, bool, Option<lenz_content::branches::FileStatus>, bool);
@@ -8073,7 +8121,15 @@ fn paint_decor<'a>(window: &mut Window, m: Metrics, lx: f32, ty: f32, row_at: im
 
 /// A toolbar button drawn rather than labelled, centred on `(cx, cy)`: the explorer's switch (a window with its
 /// side panel, filled while `shown`) or the select-opened-file target.
-fn paint_symbol(window: &mut Window, id: CommandId, cx: f32, cy: f32, shown: bool, color: u32) {
+/// The Select Opened File target's proportions in a button `side` px square: its half-extent (the ticks' outer
+/// ends), the ring's radius, the stroke and the centre dot's diameter. It scales with the font, as the run marks do.
+fn locate_icon(side: f32) -> (f32, f32, f32, f32) {
+    let half = (side * 0.42).clamp(6.0, 14.0);
+    let stroke = (half / 6.0).clamp(1.2, 2.2);
+    (half, half * 0.6, stroke, half * 0.4)
+}
+
+fn paint_symbol(window: &mut Window, id: CommandId, cx: f32, cy: f32, side: f32, shown: bool, color: u32) {
     let fill = |window: &mut Window, x: f32, y: f32, w: f32, h: f32| lenz_gpui::fill(window, (cx + x).round(), (cy + y).round(), w, h, color);
     match id {
         CommandId::ToggleExplorer => {
@@ -8085,12 +8141,38 @@ fn paint_symbol(window: &mut Window, id: CommandId, cx: f32, cy: f32, shown: boo
             }
         }
         _ => {
-            // A ring with four ticks and a centre dot.
-            for (x, y, w, h) in [(-4.0, -4.0, 8.0, 1.0), (-4.0, 3.0, 8.0, 1.0), (-4.0, -4.0, 1.0, 8.0), (3.0, -4.0, 1.0, 8.0), (-7.0, -0.5, 3.0, 1.0), (4.0, -0.5, 3.0, 1.0), (-0.5, -7.0, 1.0, 3.0), (-0.5, 4.0, 1.0, 3.0), (-1.0, -1.0, 2.0, 2.0)] {
-                fill(window, x, y, w, h);
+            // A crosshair, anti-aliased: a ring, four ticks outside it and a round centre dot, clear of each other.
+            let (half, ring, stroke, dot) = locate_icon(side);
+            let hsla = lenz_gpui::color(color);
+            let circle = |window: &mut Window, d: f32, bg: gpui::Hsla, border: f32| {
+                let bounds = Bounds { origin: gpui::point(px(cx - d / 2.0), px(cy - d / 2.0)), size: gpui::size(px(d), px(d)) };
+                window.paint_quad(gpui::quad(bounds, px(d / 2.0), bg, px(border), hsla, Default::default()));
+            };
+            circle(window, ring * 2.0, gpui::transparent_black(), stroke);
+            circle(window, dot, hsla, 0.0);
+            let inner = ring - stroke / 2.0;
+            let mut ticks = gpui::PathBuilder::stroke(px(stroke));
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                ticks.move_to(gpui::point(px(cx + dx * inner), px(cy + dy * inner)));
+                ticks.line_to(gpui::point(px(cx + dx * half), px(cy + dy * half)));
             }
+            if let Ok(path) = ticks.build() { window.paint_path(path, hsla); }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_locate_target_fits_its_button_and_keeps_its_parts_apart() {
+    for side in [12.0, 20.0, 24.0, 40.0, 80.0] {
+        let (half, ring, stroke, dot) = locate_icon(side);
+        assert!(half * 2.0 <= side.max(12.0), "{side}: fits");
+        assert!(ring < half && ring - stroke > dot / 2.0 + 1.0, "{side}: the dot sits clear inside the ring");
+        assert!(half - ring >= 2.0, "{side}: the ticks show outside the ring");
+        assert!(stroke >= 1.2, "{side}: never thinner than the old 1 px drawing");
+    }
+    let (half, ring, ..) = locate_icon(20.0);
+    assert!(half > 7.0 && ring * 2.0 > 8.0, "larger than the old 7 px reach and 8 px ring");
 }
 
 /// A runtime row in `cols` cells: its name (cut in the middle past three fifths of the row), and where it lives in
@@ -8183,8 +8265,10 @@ pub struct TreeLine {
     pub selected: bool,
     /// Marked for Compare Selected (Ctrl+click).
     pub marked: bool,
-    /// A dotfile, or inside a dot-folder: its name is greyed out.
+    /// A dotfile, or inside a dot-folder.
     pub hidden: bool,
+    /// Its name's colour, as the core decides it (problems, untracked, ignored, hidden).
+    pub tone: code_core::project::NameTone,
     /// Its Git status against HEAD, shown as a letter.
     pub status: Option<lenz_content::branches::FileStatus>,
     /// Unsaved changes in a tab: a mark independent of the Git status.

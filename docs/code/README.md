@@ -416,7 +416,9 @@ adapters:
 - **Quotations** are italic (larger and set in, in the GUI; behind a bar in the terminal); an image's description is
   its caption.
 - **Outline.** A GUI pane wide enough for it beside the whole column shows the document's headings at its right:
-  the section being read is marked, a bar runs beside the sections in view, and a click goes to one. In the
+  the section being read is marked, a bar runs beside the sections in view, and a click goes to one. When the
+  headings do not fit, the rail has its own scrollbar: the wheel over the rail scrolls its headings (not the page)
+  and its thumb drags them; once the reading moves to another section the rail keeps that one in view again. In the
   terminal, and in a narrower pane, **File Outline** (Ctrl+Shift+O) lists the same headings and Enter goes to one;
   it works in the GUI too.
 
@@ -550,7 +552,12 @@ Java, Kotlin and Ruby files of the open folder. One target opens with its name s
 superclass and its mixins, in the order written) list in the results panel as **Supers**. A method's super is the
 method of that name in the nearest supertypes that define it; in Ruby, the one its `super` calls (the modules a class
 includes, the last included first, before its superclass); in a Rust `impl Trait for Type`, the trait's method
-(its signature too). Targets come from the project's symbol index, so code outside the folder (an installed gem, a
+(its signature too). A supertype's written name is looked up as the language does, through the namespaces around
+it: in `module Api; module V1; class Users < Base`, `Base` is `Api::V1::Base`, else `Api::Base`, else a top-level
+`Base`, so a same-named class in another module (a test's `Base`, an `Admin::Base`) is not taken; a mixin is first
+looked up inside the class itself, and a name no enclosing namespace holds is matched as written (by its last
+segments) as before. Subtypes and hierarchy markers resolve the same way. Targets come from the project's
+symbol index, so code outside the folder (an installed gem, a
 crate in the registry) is not followed: a type whose supertypes are not indexed asks the server's type hierarchy for
 them where it has one (ruby-lsp, JDT LS), and a method that overrides one outside the folder says so. The index reads
 saved files: at a caret in a file it has not read yet, or whose unsaved edits it has not seen, Go to Super says so, and
@@ -671,7 +678,10 @@ it does so by itself whenever the active file changes: opening a file, switching
 a hidden explorer stays hidden and shows that file selected when it opens. Opening a folder whose only entry is a folder opens that one too, down to a folder with more. Folders list
 before files; the command menu's "Explorer: All by Name" switches to plain name order ("Explorer: Folders First" back) (bytewise:
 capitals first), saved in `$XDG_CONFIG_HOME/lenz-code/settings.json`. Explorer rows and tabs show the Git status
-letter (M, A, D, R, U, C) apart from the `●` unsaved mark, as in the [terminal editor](tui.md).
+letter (M, A, D, R, U, C) apart from the `●` unsaved mark, as in the [terminal editor](tui.md). In a Git repository the
+explorer also colours names as IntelliJ's Project view does: untracked files (and those inside an untracked folder) in
+the theme's red, ignored ones in a dull olive, hidden ones dim; a file with problems stays red. Ignored files are not
+changes and get no letter; Git is asked for them without reading into ignored folders.
 The explorer, the file finder (Shift Shift) and Find in Files share one inventory of the project's files. Folders the
 ignore rules exclude (`target/`, `node_modules/`, `.venv/`; `.gitignore`, `.ignore` and `.git/info/exclude`, also outside
 Git) are not entered, but every file in a folder that is entered is listed, ignored or not: `.env`, `.env.local` and
@@ -680,7 +690,9 @@ other hidden or ignored files show beside `.env.example`.
 A single click selects a directory. Click its arrow or double-click its name to expand or collapse it;
 keyboard Left/Right and Enter remain available in both frontends. Left on a file or a closed folder closes the folder
 enclosing it and selects that folder; Right on a file does nothing. Arrow keys in the explorer never move the text's caret;
-Enter on a file opens it and gives the keys to its text (a click keeps them in the explorer).
+Enter on a file opens it and, like a click, leaves the keys in the explorer, as IntelliJ's Project view does; Escape
+gives them to the opened text. A window too narrow to show the explorer beside the text (the desktop below 320 px,
+the terminal below 36 columns) gives them to the text at once, and an archive member always takes them.
 
 **New File** (Ctrl+N) asks for a name inside Lenz and creates in the highlighted explorer folder when a project
 is open. Without a project it starts an untitled document; the first Save asks for its path inside Lenz.
@@ -803,9 +815,10 @@ The gutter also marks the draft's own changes. Left of the line numbers, a line 
 modified-file blue and a line it adds shows **A** in the added-file green; a second cell shows **D** where the draft
 deleted lines just above, with their count in **Status details…**. The letters are the identification, so a terminal
 without colour, or `NO_COLOR`, loses nothing. The baseline is named and never guessed: tracked files are compared
-against **HEAD**'s version of the file (`vs HEAD (main · a1b2c3c)`, in Status details), new and
-untracked files against nothing — every line is added, labelled `new file (untracked)` or `new file (added to Git)` —
-and files outside Git against the last confirmed save. Unsaved edits count, so saving a tracked file leaves its
+against **HEAD**'s version of the file (`vs HEAD (main · a1b2c3c)`, in Status details), and files outside Git against
+the last confirmed save. A file Git has no version of (untracked, added to the index but not committed, or ignored) is
+new as a whole, as in IntelliJ: no line is marked, and Status details names it `new file (untracked)`,
+`new file (added to Git)` or `not in Git (ignored or untracked)`. Unsaved edits count, so saving a tracked file leaves its
 repository markers and only a new HEAD clears them; outside Git, Save becomes the new baseline. The caret's line names
 its change in the status line (`Modified from HEAD (main · a1b2c3c)`), except while blame annotates that line, whose
 commit it names instead. The comparison runs in the background once the

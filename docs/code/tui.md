@@ -61,8 +61,9 @@ for limits and concurrent-window behavior.
 Dependency definitions reveal the same lazy **Libraries** section as the GUI, including when no project folder
 is open. A single click selects a folder; click its arrow or double-click its name to expand or collapse it.
 Ctrl+Shift+E focuses the explorer; arrows expand or collapse folders and Enter opens a file. Left on a file or a
-closed folder closes the folder enclosing it and selects that folder, as in the desktop. A click on a file
-opens it and leaves the keys in the explorer, as in the desktop. Drag the explorer's edge (the `│` in its last column) to resize it; the
+closed folder closes the folder enclosing it and selects that folder, as in the desktop. Enter or a click on a file
+opens it and leaves the keys in the explorer, as in the desktop; Esc gives them to the text. Below 36 columns,
+where the explorer cannot show beside the text, the opened file takes them. Drag the explorer's edge (the `│` in its last column) to resize it; the
 width is remembered and the text keeps at least 24 columns. With two panes, drag the divider (`│`, the first pane's
 last column), or the lower pane's tab bar past its tabs, to share the space differently; the share
 is the desktop's, remembered, and each pane keeps 4 rows or 12 columns (the first pane's last one is the divider). Drag the results panel's heading, past its
@@ -83,7 +84,8 @@ Explorer rows and tabs show the file's Git status against HEAD as a letter: **M*
 `●` and no letter, and Save leaves the letter to Git. Both adapters read the status in the background, once per
 change: after the repository is found, on file changes, and when the index or HEAD changes (checked on the
 five-second tick). Refreshing never touches drafts or history. At most 20,000 changed paths are read; folders show
-only their own untracked status.
+only their own untracked status. Names are coloured as in the desktop and IntelliJ: untracked in the theme's red,
+ignored in a dull olive (with no letter: ignoring is not a change), hidden dim, a file with problems red.
 
 The gutter marks the draft's changes too, left of the line numbers: **M** in the modified-file blue for a line the
 draft modifies and **A** in the added-file green for a line it adds, each identified by its letter rather than its
@@ -91,8 +93,9 @@ colour (`NO_COLOR` loses only the colours); a second cell shows **D** where the 
 line. The baseline is named in **Status details…** (Shift+F2,
 `vs HEAD (main · 1a2b3c3): 2 added, 1 modified`), and the caret's line names its change there
 (`Modified from HEAD (main · 1a2b3c3)`) unless blame annotates that line. Tracked files are compared with HEAD's version — unsaved edits included, so
-Save leaves them — new and untracked files are compared with nothing and say so (`new file (untracked)`, or
-`new file (added to Git)`), and files outside Git with the last confirmed save. Blame keeps its column further left,
+Save leaves them — and files outside Git with the last confirmed save. A file Git has no version of (untracked, only
+added to the index, or ignored) is new as a whole, as in IntelliJ: no line is marked, and Status details names it
+(`new file (untracked)`, `new file (added to Git)` or `not in Git (ignored or untracked)`). Blame keeps its column further left,
 bookmarks their cell, and folds and line numbers keep theirs; pinned (sticky) lines carry their letters too. The comparison is made
 once the draft rests (about a third of a second after the last keystroke) for the files on screen only, so typing
 starts no work of its own: the last result stays drawn until the newer one is ready.
@@ -611,7 +614,8 @@ core's Copy Text command. An SVG can switch between image and source. Images use
 In the Markdown preview, task boxes are □ and ▣ (terminals draw ☑ as a double-width emoji), code blocks sit on a
 band whose first row names the language and holds a clickable **Copy**, tables draw their column separators and a
 rule under the header, and prose wraps at 100 columns at most. Headings differ by weight and underline, not size;
-quotations keep their bar; the outline is **File Outline** (Ctrl+Shift+O) rather than a rail. Reading fonts are the
+quotations keep their bar; the outline is **File Outline** (Ctrl+Shift+O), a list that scrolls, rather than a rail (so the desktop rail's
+scrollbar has no terminal counterpart). Reading fonts are the
 terminal's: `reading_font` and the embedded fonts apply to the GUI only.
 A binary file that is not an image (git's rule: a NUL in its first 8,000 bytes, a UTF-16 BOM aside) opens as
 "Binary file, *size*: contents not shown" in both adapters, never as its bytes decoded as text.
