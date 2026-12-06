@@ -34,7 +34,15 @@ anywhere and put that folder on `PATH`; keep the executables together, since `le
 started from a terminal (or by `lenz` or git) they print `--version`, `--help` and diagnostics to that terminal.
 A terminal does not wait for them unless started through `lenz`, which waits for the app it starts.
 The C runtime is linked in (`+crt-static`), so nothing else needs installing; `check-package.py` fails an executable
-that imports `vcruntime140` or `msvcp140`. The executables are not code-signed, so SmartScreen may warn on first run.
+that imports `vcruntime140` or `msvcp140`. The executables are not code-signed, so SmartScreen ("Windows protected
+your PC") or an antivirus may warn on first run. Check the download first, then either choose **More info → Run
+anyway**, or unblock the zip before unpacking (right-click → **Properties** → **Unblock** → **OK**) so the
+executables inside start without the prompt:
+
+```powershell
+certutil -hashfile lenz-<version>-x86_64-pc-windows-msvc.zip SHA256   # compare with the .sha256 file
+Unblock-File lenz-<version>-x86_64-pc-windows-msvc.zip                 # PowerShell's equivalent of Unblock
+```
 
 `packaging/package.sh <version>` builds it in Git Bash on Windows with the MSVC Rust toolchain (Visual Studio's C++ build tools and Windows SDK; the README's [build steps](../README.md#diff-binaries) list them). MSVC's C compiler
 cannot map source paths, so the build refuses executables that name the user profile: set `CARGO_HOME` to a folder
@@ -53,6 +61,20 @@ cargo clippy -p lenz-content --tests --locked --target x86_64-pc-windows-gnu --f
 
 `LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh` runs these too; the default gate does not. GPUI is
 Zed's own Windows backend at the pinned tag.
+
+The target's standard library comes from rustup; a distribution's own Rust package may not ship it. On Arch Linux,
+the `rust` package has no Windows target, and `rustup` replaces it:
+
+```sh
+sudo pacman -S rustup mingw-w64-gcc   # replaces the `rust` package
+rustup default 1.100.1                # the version releases were validated with; `rustup update` moves it later
+rustup target add x86_64-pc-windows-gnu
+```
+
+Run the Windows lint before pushing changes that touch files, processes, paths or other OS code. A release's
+publisher requires the Windows package to build, so a Windows compile error that reaches `main` holds up the next
+release. Without the target installed, run the release workflow's Windows-only test build (below) on the branch
+before merging instead.
 
 On Windows itself, `.github/workflows/release.yml` builds `x86_64-pc-windows-msvc` on `windows-2022`: it runs the
 write-path tests in `crates/content/src/write/portable_tests.rs`, packages the `.zip`, and runs
