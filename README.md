@@ -36,7 +36,7 @@ One `lenz` command opens both, each a separate executable:
 (or `lenz-diff-tui`), and git difftool and mergetool configurations change as shown in
 [git difftool](#git-difftool) and [git mergetool](#git-mergetool).
 
-**Status:** beta ([0.0.27](docs/releases/0.0.27.md)). Diff is tested on Linux and macOS (Apple Silicon), with automated
+**Status:** beta ([0.0.28](docs/releases/0.0.28.md)). Diff is tested on Linux and macOS (Apple Silicon), with automated
 GUI interaction coverage on Linux. Lenz Code and the launcher are verified on Linux;
 native macOS validation is pending. Lenz Code edits existing files in its window on Linux (X11 and Wayland) and macOS, and in the terminal on both. It has desktop and terminal adapters. See the [Diff macOS figures and known costs](docs/performance.md#macos). Windows x64 [compiles and is packaged as a portable zip, but is not yet verified there](docs/windows.md).
 
@@ -163,7 +163,7 @@ Builds for macOS (Apple Silicon) and Linux (x86_64, aarch64) are on the [GitHub 
   ```
 - **Arch Linux**: `packaging/aur/PKGBUILD` builds `lenz-bin` from the release tarball: `curl -LO https://raw.githubusercontent.com/aantoniadis/lenz/main/packaging/aur/PKGBUILD && makepkg -si`. It will be submitted to the AUR as `lenz-bin` once account registration there reopens.
 - **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, this README and the licences; put the five executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
-- **Windows x64** (from the next release; not yet verified there): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
+- **Windows x64** (from 0.0.28; not yet verified on a Windows machine): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
 - **From source**: build the release package with `packaging/package.sh <version>` and put the five executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
 
 Every package installs all five executables; `lenz` finds the others beside it. Linux binaries need glibc 2.35 or later; the GUI also loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime (Debian/Ubuntu: `libxkbcommon-x11-0 libxcb1 libvulkan1`), which desktop installations already have.
