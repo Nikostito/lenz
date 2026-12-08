@@ -249,13 +249,25 @@ pub fn test(server: Server, password: Password, redshift: bool, test: u64, event
                 let version = rows.iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned), _ => None }).unwrap_or_default();
                 let tls = if server.tls == Tls::Disable { "not encrypted" } else { "encrypted" };
                 let product = if redshift { format!("Redshift {}", redshift_version(&version)) } else { format!("PostgreSQL {version}") };
-                Ok(format!("Connected: {product}, {tls}, read-only"))
+                // The databases the user may choose from; a server that will not say lists none.
+                let databases = client.simple_query(DATABASES).await.map(|rows| rows.iter().filter_map(|m| match m {
+                    SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned),
+                    _ => None,
+                }).collect()).unwrap_or_default();
+                Ok((format!("Connected: {product}, {tls}, read-only"), databases))
             }));
-            let _ = events.send_blocking(Event::Tested { test, outcome });
+            let (outcome, databases) = match outcome {
+                Ok((text, databases)) => (Ok(text), databases),
+                Err(e) => (Err(e), Vec::new()),
+            };
+            let _ = events.send_blocking(Event::Tested { test, outcome, databases });
         }
     });
-    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()) }); }
+    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()), databases: Vec::new() }); }
 }
+
+/// The server's databases a user can connect to, by name: PostgreSQL's and Redshift's `pg_database` alike.
+const DATABASES: &str = "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname";
 
 /// Redshift's version in `SELECT version()`'s text ("… Redshift 1.0.12103"), or that text.
 fn redshift_version(text: &str) -> &str {
@@ -513,7 +525,7 @@ impl Session {
         let names: Vec<String> = prepared.columns().iter().map(|c| c.name().to_owned()).collect();
         let types: Vec<Type> = prepared.columns().iter().map(|c| c.type_().clone()).collect();
         let (pending, file) = export::Pending::create(target).map_err(|e| e.to_string())?;
-        let mut writer = export::Writer::new(file, format, &names).map_err(|e| e.to_string())?;
+        let mut writer = export::Writer::new(file, format, &names, &export::table_for(target)).map_err(|e| e.to_string())?;
         let mut write = |messages: Vec<SimpleQueryMessage>| -> Result<usize, String> {
             let mut n = 0;
             for message in messages {
@@ -546,7 +558,6 @@ impl Session {
             }
             Err(e) => return Err(error(&e)),
         }
-        drop(write);
         let (n, file) = writer.finish().map_err(|e| e.to_string())?;
         pending.keep(file).map_err(|e| e.to_string())?;
         Ok(n)

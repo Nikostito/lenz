@@ -95,6 +95,12 @@ pub struct Form {
     pub refused: Option<String>,
     /// Where the edited connection's password was kept: typing none keeps it there.
     stored: Option<Secret>,
+    /// The server's databases, as the last Test or List Databases read them: the Database field's dropdown.
+    pub databases: Vec<String>,
+    /// The Database field's dropdown is open, with this row of [`Form::databases`] highlighted.
+    pub picking: Option<usize>,
+    /// The running Test was asked for by List Databases: its databases open the dropdown.
+    pub(crate) list_after_test: bool,
 }
 
 impl Form {
@@ -102,7 +108,8 @@ impl Form {
     pub fn add() -> Self {
         let values = vec![(Field::Port, "5432".to_owned()), (Field::Secret, Secret::Keyring.key().to_owned()), (Field::Tls, Tls::VerifyFull.key().to_owned()),
             (Field::Production, "no".to_owned())];
-        Self { editing: None, kind: Kind::Sqlite, values, focus: Stop::Field(Field::Name), errors: Vec::new(), test: Probe::Idle, refused: None, stored: None }
+        Self { editing: None, kind: Kind::Sqlite, values, focus: Stop::Field(Field::Name), errors: Vec::new(), test: Probe::Idle, refused: None, stored: None,
+            databases: Vec::new(), picking: None, list_after_test: false }
     }
 
     /// The form for `connection`, with its path as the list writes it. Its password is not shown: leaving the field
@@ -179,6 +186,8 @@ impl Form {
             (Field::Tls, "require") => Some("Encrypts without checking the server's certificate"),
             (Field::Tls, "disable") => Some("Sends everything, the password too, unencrypted"),
             (Field::Production, "yes") => Some("Shown in red; Allow Writes asks for the connection's name"),
+            (Field::Database, _) if self.databases.is_empty() => Some("F4 or Alt+Down lists the server's databases"),
+            (Field::Database, _) => Some("F4 or Alt+Down chooses one of the server's databases"),
             _ => None,
         }
     }
@@ -244,6 +253,7 @@ impl Form {
         }
         self.errors.clear();
         self.test = Probe::Idle;
+        (self.databases, self.picking, self.list_after_test) = (Vec::new(), None, false);
         if self.stop_ready(self.focus).is_err() { self.focus = Stop::Kind; }
     }
 
@@ -252,7 +262,49 @@ impl Form {
         let Stop::Field(field) = self.focus else { return };
         self.errors.retain(|(f, _)| *f != field);
         if !matches!(field, Field::Name | Field::Id) { self.test = Probe::Idle; }
+        // Another server or sign-in lists other databases.
+        if !matches!(field, Field::Name | Field::Id | Field::Database | Field::Production) { self.databases.clear(); }
+        self.picking = None;
         self.put(field, text);
+    }
+
+    /// The database List Databases signs in to while the Database field is empty: every PostgreSQL server has
+    /// `postgres`, every Redshift cluster `dev`.
+    pub fn default_database(&self) -> &'static str { if self.kind == Kind::Redshift { "dev" } else { "postgres" } }
+
+    /// Whether List Databases can run, else why not.
+    pub fn list_ready(&self) -> Result<(), &'static str> {
+        if self.kind.file() { return Err("A database file has no others to list"); }
+        if matches!(self.test, Probe::Testing(_)) { return Err("Testing…"); }
+        Ok(())
+    }
+
+    /// Checks the fields List Databases needs, signing in to [`Form::default_database`] while Database is empty.
+    pub(crate) fn check_list(&mut self, list_folder: &Path) -> Result<Server, String> {
+        let empty = self.value(Field::Database).trim().is_empty();
+        if empty { self.put(Field::Database, self.default_database().to_owned()); }
+        let checked = self.check_server(list_folder);
+        if empty { self.put(Field::Database, String::new()); }
+        match checked {
+            Ok(server) => { self.errors.clear(); Ok(server) }
+            Err(errors) => Err(self.refuse(errors)),
+        }
+    }
+
+    /// Opens the Database dropdown on the value typed, or the first database.
+    pub(crate) fn open_databases(&mut self) {
+        if self.databases.is_empty() { return; }
+        self.focus = Stop::Field(Field::Database);
+        self.picking = Some(self.databases.iter().position(|d| d == self.value(Field::Database).trim()).unwrap_or(0));
+    }
+
+    /// The dropdown's database `i` becomes the Database field's value; the dropdown closes.
+    pub(crate) fn pick_database(&mut self, i: usize) {
+        let Some(name) = self.databases.get(i).cloned() else { return };
+        self.errors.retain(|(f, _)| *f != Field::Database);
+        self.test = Probe::Idle;
+        self.put(Field::Database, name);
+        self.picking = None;
     }
 
     /// The password typed, if any.

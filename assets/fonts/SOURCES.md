@@ -17,3 +17,15 @@ Fetched 2026-11-29.
 | `Literata-Italic.ttf` | same | `198f70cc9a17bab578553fa274b81984d58c440efe26bc06f1d841c194b6691a` |
 | `Literata-SemiBold.ttf` | same | `ee8f9413ebc974e1c1cfc76f6bdb9d08ddaadc66eeddd7320a65f8c581284d6d` |
 | `Literata-SemiBoldItalic.ttf` | same | `bf22f3e03804210abc5ee62362eb80fdd20829f69ef73fe1213347022b26963d` |
+
+## Icon font
+
+`codicon.ttf` is the Codicons icon font, embedded by `crates/sql-gui/src/glyphs.rs` for Lenz SQL's
+toolbar, results pane and Database panel icons when no Nerd Font is installed (Nerd Fonts carry the same glyphs at the
+same code points). One change from upstream: U+006D (`m`) maps to the font's existing `blank` glyph, because
+GPUI refuses a primary face without an `m` (it measures with it); made once with fontTools
+(`cmap` formats 4 and 12), never at runtime. Licensed under Creative Commons Attribution 4.0 International ([notice](../../LICENSE-FONTS)).
+
+| File | Upstream | SHA-256 |
+|---|---|---|
+| `codicon.ttf` | `microsoft/vscode-codicons` 0.0.46-24 (npm `@vscode/codicons`), `dist/`, upstream SHA-256 `3819e4ae4b87350e7c37a5d8f24e71ada2f1f2ee58f7ce5ebc1f88e3c8c38c80`, with the `m` mapping above | `2af41e8da201edd27f337b849d3d28e3e54d5fc6e8657d3084e2c5033e90429b` |

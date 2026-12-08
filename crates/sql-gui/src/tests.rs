@@ -903,8 +903,8 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     assert_eq!(plot(&mut f).unwrap().kind, sql_core::chart::Kind::Scatter, "the chart as it was left");
     f.v.simulate_keystrokes("c");
     assert!(plot(&mut f).is_none());
-    // The CSV button opens the export with CSV chosen and its path given: Enter saves.
-    click(&mut f, "export-csv");
+    // The Export button opens the export with CSV chosen and its path given: Enter saves.
+    click(&mut f, "export");
     let dir = read(&mut f, |w, _| w.sql.consoles().to_owned()).ancestors().nth(3).unwrap().to_owned();
     let Some(Dialog::Export(e)) = dialog(&mut f) else { panic!("the export dialog") };
     assert_eq!((e.format, e.path.clone()), (sql_core::export::Format::Csv, dir.join("console-1.csv").display().to_string()));
@@ -924,7 +924,7 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
 }
 
-/// A result of text alone: the Chart segment is drawn disabled and a click says why; the CSV button still works.
+/// A result of text alone: the Chart segment is drawn disabled and a click says why; the Export button still works.
 #[gpui::test]
 fn the_chart_segment_says_why_a_result_of_text_has_no_chart(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(SALES));
@@ -934,7 +934,7 @@ fn the_chart_segment_says_why_a_result_of_text_has_no_chart(cx: &mut TestAppCont
     click(&mut f, "view-chart");
     assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some(sql_core::chart::NO_NUMBERS));
     assert!(f.v.debug_bounds("chart").is_none());
-    click(&mut f, "export-csv");
+    click(&mut f, "export");
     assert!(matches!(dialog(&mut f), Some(Dialog::Export(_))));
 }
 

@@ -395,7 +395,7 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("a line again", Step::Keys("c enter home right right escape",
             vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
         ("the table", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
-        ("the CSV button", Step::Click("export-csv", Command::ExportResult)),
+        ("the Export button", Step::Click("export", Command::ExportResult)),
         ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
         ("the export dialog, JSON", Step::Keys("e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)])),
         ("exporting", Step::Keys("down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)])),

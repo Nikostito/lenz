@@ -1,9 +1,8 @@
-//! The results pane's chart view: the Table | Chart toggle and the CSV button in the pane's heading, the chart painted
+//! The results pane's chart view: the Table | Chart toggle and the Export button in the pane's toolbar, the chart painted
 //! from the core's plot, and the side bar beside it that changes the chart (its kind, X, series and Y columns), each
 //! change drawn at once. The settings and their availability are the core's; this module presents them.
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use code_gui::icons;
 use gpui::{AnyElement, Bounds, Context, Corners, Div, MouseMoveEvent, SharedString, Stateful, div, point, prelude::*, px, size};
 use lenz_content::theme::{Palette, mix};
 use lenz_gpui::color;
@@ -14,11 +13,10 @@ use sql_core::{
 
 use crate::SqlWindow;
 
-/// Material Design glyphs of the installed Nerd Font: the toggle's, the CSV button's and the kinds'.
-const TABLE: char = '\u{f04eb}';
-const CHART: char = '\u{f0128}';
-const SAVE: char = '\u{f01da}';
-const KINDS: [(Kind, char); 4] = [(Kind::Bar, '\u{f0128}'), (Kind::Line, '\u{f012a}'), (Kind::Scatter, '\u{f0e92}'), (Kind::Histogram, '\u{f0129}')];
+/// Codicons: the toggle's, the Export button's and the kinds'.
+use crate::glyphs::{EXPORT as SAVE, GRAPH as CHART, TABLE};
+const KINDS: [(Kind, char); 4] = [(Kind::Bar, crate::glyphs::GRAPH), (Kind::Line, crate::glyphs::GRAPH_LINE), (Kind::Scatter, crate::glyphs::GRAPH_SCATTER),
+    (Kind::Histogram, crate::glyphs::GRAPH_LEFT)];
 /// The side bar's width in character cells, and the narrowest pane that keeps it beside the chart.
 const SIDE: f32 = 24.0;
 const WIDE: f32 = 64.0;
@@ -35,13 +33,15 @@ pub(crate) struct Frame {
 pub(crate) type Shared = Rc<Cell<Option<Frame>>>;
 
 impl SqlWindow {
-    /// The installed Nerd Font, looked up once; without one the toggle and buttons show their words alone.
+    /// The font codicons are drawn in, looked up once: an installed Nerd Font, else the embedded Codicons. Always
+    /// one, so the toggle's, the buttons' and the panel's icons always draw.
     pub(crate) fn glyphs(&mut self, window: &mut gpui::Window) -> Option<gpui::Font> {
-        self.icon_font.get_or_insert_with(|| icons::nerd_font(&window.text_system().all_font_names())).clone()
+        self.icon_font.get_or_insert_with(|| Some(crate::glyphs::font(window.text_system()))).clone()
     }
 
-    /// The heading's Table | Chart toggle and CSV button for the shown result, or nothing without columns.
-    pub(crate) fn view_controls(&self, s: &Statement, glyphs: Option<gpui::Font>, palette: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+    /// The toolbar's Table | Chart toggle, Filter and Export buttons for the shown result, or nothing without columns.
+    /// A `compact` toolbar shows their icons alone.
+    pub(crate) fn view_controls(&self, s: &Statement, glyphs: Option<gpui::Font>, palette: &Palette, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
         if s.rows.columns().is_empty() { return None; }
         let font_size = self.font_size;
         let charted = s.plot.is_some();
@@ -55,17 +55,19 @@ impl SqlWindow {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .px_2()
+                .px(px(if compact { 5.0 } else { 8.0 }))
+                .py(px(1.0))
                 .whitespace_nowrap()
-                .when(on, |d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)))
+                .when(on, |d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)).font_weight(gpui::FontWeight::SEMIBOLD))
                 .when(!on && ready, |d| d.text_color(color(palette.dim)).cursor_pointer().hover(move |d| d.bg(color(hover)).text_color(color(palette.fg))))
                 .when(!ready && !on, |d| d.text_color(color(mix(palette.dim, palette.header_bg, 0.45))))
-                .when_some(glyphs.clone(), |d, font| d.child(div().font(font).text_size(px(font_size * 1.1)).child(glyph.to_string())))
-                .child(label)
+                .when_some(glyphs.clone(), |d, font| d.child(div().font(font).text_size(px(font_size * 1.1))
+                    .text_color(color(if on { palette.accent } else if ready { palette.dim } else { mix(palette.dim, palette.header_bg, 0.45) })).child(glyph.to_string())))
+                .when(!compact || glyphs.is_none(), |d| d.child(label))
+                .tooltip(crate::tip_view(label.to_owned(), palette))
                 .when(!on, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx))))
         };
         let chart_ready = self.sql.ready(&Command::ShowChart, session).is_ok();
-        let csv_ready = self.sql.ready(&Command::ExportResult, session).is_ok();
         let toggle = div()
             .flex()
             .flex_row()
@@ -74,29 +76,14 @@ impl SqlWindow {
             .overflow_hidden()
             .border_1()
             .border_color(color(palette.border))
+            .shadow_sm()
+            .bg(color(mix(palette.status_bg, palette.bg, 0.35)))
             .child(segment("view-table", TABLE, "Table", !charted, Command::ShowTable, true, cx))
             .child(div().w(px(1.0)).bg(color(palette.border)))
             .child(segment("view-chart", CHART, "Chart", charted, Command::ShowChart, chart_ready, cx));
-        let hover = mix(palette.header_bg, palette.selected_bg, 0.55);
-        let csv = div()
-            .id("export-csv")
-            .debug_selector(|| "export-csv".into())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .rounded_md()
-            .border_1()
-            .border_color(color(palette.border))
-            .whitespace_nowrap()
-            .text_color(color(if csv_ready { palette.fg } else { mix(palette.dim, palette.header_bg, 0.45) }))
-            .when(csv_ready, |d| d.cursor_pointer().hover(move |d| d.bg(color(hover))))
-            .when_some(glyphs, |d, font| d.child(div().font(font).text_size(px(font_size * 1.1)).child(SAVE.to_string())))
-            .child("CSV")
-            .on_click(cx.listener(|this, _, window, cx| this.command(Command::ExportResult, window, cx)));
-        Some(div().flex().flex_row().flex_none().items_center().gap_2().child(toggle).child(csv))
+        let filter = self.tool("filter", crate::glyphs::FILTER, palette.dim, Command::EditFilter, compact, palette, &glyphs, cx);
+        let export = self.tool("export", SAVE, palette.accent, Command::ExportResult, compact, palette, &glyphs, cx);
+        Some(div().flex().flex_row().flex_none().items_center().gap_1().child(toggle).child(filter).child(export))
     }
 
     /// The chart and its side bar, the bar above the chart when the pane is narrow.

@@ -12,17 +12,18 @@ use gpui::{
     MouseUpEvent, ScrollEvent, ScrollHandle, SharedString, Stateful, Subscription, Task, TitlebarOptions, Window,
     WindowHandle, WindowOptions, div, point, prelude::*, px,
 };
-use lenz_content::{appearance::FontPreferences, theme::Palette, tree::Row};
+use lenz_content::{appearance::FontPreferences, theme::{Palette, mix}, tree::Row};
 use lenz_gpui::{color, tree};
 use lenz_content::field_edit::{Command as FieldEdit, Cursor};
-use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
+use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Field, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 
 mod chart;
+mod glyphs;
 #[cfg(test)]
 mod tests;
 
 /// The height of the edge between Lenz Code's view and the results pane, dragged to resize the pane.
-const EDGE: f32 = 4.0;
+const EDGE: f32 = 6.0;
 /// The text fields a paint drew: each with its bounds and the caret it was drawn with.
 type FieldBoxes = std::rc::Rc<std::cell::RefCell<Vec<(TextField, gpui::Bounds<gpui::Pixels>, Cursor)>>>;
 /// The grid's statement, first shown row and the cursor then.
@@ -113,6 +114,7 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 menu: ScrollHandle::new(),
                 pane_h: line * 12.0,
                 resizing: None,
+                window_h: 0.0,
                 selecting: false,
                 widths: Default::default(),
                 column_drag: None,
@@ -198,6 +200,8 @@ pub struct SqlWindow {
     /// The results pane's height in pixels, and where a drag of its edge started (pointer y, height).
     pub(crate) pane_h: f32,
     resizing: Option<(f32, f32)>,
+    /// The window's height at the last paint, for the pane's share.
+    window_h: f32,
     /// A drag over the grid extends its selection.
     selecting: bool,
     /// Grid column widths the user dragged, per statement and column, and the drag (statement, column, start x,
@@ -327,7 +331,8 @@ impl SqlWindow {
         self.settle_focus(window, cx);
         match self.sql.dialog() {
             Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
-                | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. }) | Dialog::Compare(sql_core::Compare { selected, .. }))
+                | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. }) | Dialog::Compare(sql_core::Compare { selected, .. })
+                | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. })
                 => self.menu.scroll_to_item(*selected),
             // The form's note is its first item, the kind its second, then its fields; the buttons stay below.
             Some(Dialog::Form(form)) => match form.focus {
@@ -368,6 +373,10 @@ impl SqlWindow {
             // A dialog holds every key: none reaches the results pane or Lenz Code's view under it. Stop still stops
             // a run; other chords do nothing (Ctrl+Enter is not Enter).
             if Command::Stop.key(false) == Some(chord(k).as_str()) { self.command(Command::Stop, window, cx); }
+            // Run Statement again runs the choice it offered, as Enter does.
+            else if matches!(dialog, Dialog::RunTargets { .. }) && Command::Run.key(false) == Some(chord(k).as_str()) { self.command(Command::MenuRun, window, cx); }
+            // Alt+Down opens the Database field's dropdown, as a combo box's does.
+            else if let Dialog::Form(form) = &dialog && form.focus == Stop::Field(Field::Database) && alt && !ctrl && key == "down" { self.command(Command::ListDatabases, window, cx); }
             else if let Some(edit) = self.field_key(&dialog, event, cx) { self.command(Command::Edit(edit), window, cx); }
             else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
             return true;
@@ -451,6 +460,7 @@ impl SqlWindow {
         let (len, selected, reveal) = (self.sql.panel().rows().len(), self.sql.panel().selected(), self.sql.panel().reveal());
         self.panel_top = lenz_content::tree::scroll(self.panel_top, selected.unwrap_or(0), len, page, reveal != self.panel_seen && selected.is_some());
         (self.panel_seen, self.panel_page) = (reveal, page);
+        let nerd = self.glyphs(window);
         let p = self.sql.panel();
         let focus = self.sql.area() == Area::Panel;
         let logo_px = (icons::SIZE * window.scale_factor()).round() as u32;
@@ -458,8 +468,6 @@ impl SqlWindow {
             self.logos.clear();
             self.logo_px = logo_px;
         }
-        if self.icon_font.is_none() { self.icon_font = Some(icons::nerd_font(&window.text_system().all_font_names())); }
-        let nerd = self.icon_font.clone().flatten();
         // A Nerd Font Mono draws a glyph one cell wide: drawn a little under Lenz Code's folder size, it stays inside
         // the row and close to a logo's width.
         let glyph_px = 0.8 * nerd.as_ref().map_or(icons::SIZE, |f| icons::glyph_size(icons::Icon { glyph: ' ', rgb: 0, folder: true, logo: None }, &f.family));
@@ -584,12 +592,25 @@ impl SqlWindow {
                 })))
     }
 
-    /// The grid rows the pane has room for: under its tab row, an open transaction's row, the grid's top line and
-    /// header, and above the summary. Those rows of text take GPUI's text line height, the grid's rows a line each.
+    /// GPUI's line height for text at `size`.
+    fn text_h(size: f32) -> f32 {
+        f32::from(gpui::phi().to_pixels(px(size).into(), px(size)))
+    }
+
+    /// The results pane's tab strip and toolbar heights: the strip a line and a margin, the toolbar room for a raised
+    /// button holding a glyph a tenth larger than the text.
+    fn heading_h(&self) -> (f32, f32) {
+        (self.line_h() + 8.0, Self::text_h(self.font_size * 1.1) + 12.0)
+    }
+
+    /// The grid rows the pane has room for: under its tab strip (and its border), toolbar and an open transaction's
+    /// row, the grid's top line and header, and above the summary. Those rows of text take GPUI's text line height,
+    /// the grid's rows a line each.
     fn rows_shown(&self, cx: &App) -> usize {
-        let text = f32::from(gpui::phi().to_pixels(px(self.font_size).into(), px(self.font_size)));
-        let bars = if self.sql.transaction(self.session(cx)).is_some() { 3.0 } else { 2.0 };
-        ((self.pane_h - bars * text - 1.0) / self.line_h() - 1.0).floor().max(1.0) as usize
+        let text = Self::text_h(self.font_size);
+        let (strip, toolbar) = self.heading_h();
+        let bars = if self.sql.transaction(self.session(cx)).is_some() { 2.0 } else { 1.0 };
+        ((self.pane_h - strip - 1.0 - toolbar - bars * text - 1.0) / self.line_h() - 1.0).floor().max(1.0) as usize
     }
 
     fn result_key(&mut self, key: &str, typed: Option<&str>, (ctrl, shift): (bool, bool), window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -729,7 +750,10 @@ impl SqlWindow {
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key),
+            Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } | Dialog::RunTargets { .. } => list(key),
+            // Space toggles the selected schema too, as in a list of checkboxes.
+            Dialog::Schemas { .. } if key == "space" => Some(Command::MenuRun),
+            Dialog::Schemas { .. } => list(key),
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key, typed, dialog) {
                 ("left", ..) => Some(Command::MenuCycle(false)),
                 ("right", ..) => Some(Command::MenuCycle(true)),
@@ -765,20 +789,40 @@ impl SqlWindow {
         if let Some(command) = command { self.command(command, window, cx); }
     }
 
-    /// A button for `command`, with its core label and key, dimmed when unavailable; `id` names it for tests.
+    /// A button for `command`, with its core label and key, dimmed when unavailable; `id` names it for tests. Raised
+    /// with a border and a shadow, lit under the pointer and pressed while clicked.
     fn button(&self, id: &'static str, command: Command, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let ready = self.sql.ready(&command, self.session(cx)).is_ok();
         let label = match command.key(false) { Some(key) => format!("{} {key}", command.label()), None => command.label().to_owned() };
-        div()
-            .id(id)
-            .debug_selector(move || id.into())
-            .px_2()
-            .rounded_sm()
-            .cursor_pointer()
+        raised(div().id(id).debug_selector(move || id.into()).px_2(), palette, ready)
             .whitespace_nowrap()
-            .bg(color(palette.status_bg))
-            .when(!ready, |b| b.text_color(color(palette.dim)))
             .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
+    }
+
+    /// A toolbar button: `glyph` in `tone`, then the command's label unless `compact`; its label and key show under
+    /// the pointer. Dimmed, and its reason under the pointer, when the command cannot run now.
+    #[allow(clippy::too_many_arguments)]
+    fn tool(&self, id: &'static str, glyph: char, tone: u32, command: Command, compact: bool, palette: &Palette, font: &Option<gpui::Font>,
+        cx: &mut Context<Self>) -> Stateful<Div> {
+        let ready = self.sql.ready(&command, self.session(cx));
+        let label = command.label().trim_end_matches('…').to_owned();
+        let tip = match (&ready, command.key(false)) {
+            (Err(why), _) => format!("{} — {why}", command.label()),
+            (Ok(()), Some(key)) => format!("{}  {key}", command.label()),
+            (Ok(()), None) => command.label().to_owned(),
+        };
+        let shade = if ready.is_ok() { tone } else { mix(palette.dim, palette.header_bg, 0.35) };
+        raised(div().id(id).debug_selector(move || id.into()).px(px(if compact { 5.0 } else { 8.0 })), palette, ready.is_ok())
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .whitespace_nowrap()
+            .when_some(font.clone(), |b, f| b.child(div().font(f).text_size(px(self.font_size * 1.1)).text_color(color(shade)).child(glyph.to_string())))
+            .when(!compact || font.is_none(), |b| b.child(label))
+            .tooltip(tip_view(tip, palette))
             .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
     }
 
@@ -884,6 +928,42 @@ impl SqlWindow {
         div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(rows)
     }
 
+    /// A list of checkboxes: each row's box drawn checked or not, a row without one (Done) as a plain row.
+    fn checklist(&self, id: &'static str, rows: Vec<(String, Option<bool>)>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let size = px((self.font_size * 0.95).round());
+        let items = rows.into_iter().enumerate().map(|(i, (label, checked))| {
+            let tick = checked.map(|on| div()
+                .flex_none()
+                .size(size)
+                .rounded_sm()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(self.font_size * 0.8))
+                .font_weight(FontWeight::BOLD)
+                .border_color(color(if on { palette.accent } else { palette.dim }))
+                .when(on, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).child("✓")));
+            div()
+                .id((id, i))
+                .debug_selector(move || format!("{id}-{i}"))
+                .mx_1()
+                .px_2()
+                .py(px(2.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .when(i == selected, |row| row.bg(color(lenz_gpui::popup::selected(palette))))
+                .hover(|row| row.bg(color(palette.selected_bg)))
+                .children(tick)
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))
+        }).collect::<Vec<_>>();
+        div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(items)
+    }
+
     /// The connection form: its note, kind and fields scroll; its outcome and buttons stay below them.
     fn form(&self, form: &Form, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (dim, error) = (color(palette.dim), color(palette.error));
@@ -933,6 +1013,54 @@ impl SqlWindow {
             };
             // A click on a focused field with choices takes the next one.
             let next = form.cycled(field, true).filter(|_| focused);
+            // The Database field's ▾ lists the server's databases; open, the list drops below it.
+            let drop = (field == Field::Database).then(|| {
+                let open = form.picking.is_some();
+                let ready = form.list_ready().is_ok();
+                div()
+                    .id("list-databases")
+                    .debug_selector(|| "list-databases".into())
+                    .flex_none()
+                    .px_2()
+                    .ml_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(color(palette.border))
+                    .bg(color(if open { palette.selected_bg } else { palette.status_bg }))
+                    .shadow_sm()
+                    .when(ready, |b| b.cursor_pointer().hover(|b| b.bg(color(palette.selected_bg))))
+                    .when(!ready, |b| b.text_color(dim))
+                    .child(if matches!(form.test, Probe::Testing(_)) && form.databases.is_empty() { "…" } else { "▾" })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.command(if open { Command::Dismiss } else { Command::ListDatabases }, window, cx);
+                    }))
+            });
+            let dropdown = (field == Field::Database).then_some(form.picking).flatten().map(|at| {
+                let rows = form.databases.iter().enumerate().map(|(i, name)| div()
+                    .id(("database", i))
+                    .debug_selector(move || format!("database-{i}"))
+                    .px_2()
+                    .cursor_pointer()
+                    .when(i == at, |r| r.bg(color(lenz_gpui::popup::selected(palette))))
+                    .hover(|r| r.bg(color(palette.selected_bg)))
+                    .child(name.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.command(Command::PickDatabase(i), window, cx); })))
+                    .collect::<Vec<_>>();
+                div()
+                    .id("databases")
+                    .debug_selector(|| "databases".into())
+                    .ml(label_w)
+                    .mt_1()
+                    .max_h(px(self.line_h() * 8.0))
+                    .overflow_y_scroll()
+                    .border_1()
+                    .border_color(color(palette.accent))
+                    .rounded_md()
+                    .shadow_md()
+                    .bg(color(palette.bg))
+                    .children(rows)
+            });
             div()
                 .id(SharedString::from(format!("field-{name}")))
                 .debug_selector(move || format!("field-{name}"))
@@ -942,7 +1070,10 @@ impl SqlWindow {
                 .when(focused, |row| row.bg(focus_bg))
                 .when(ready.is_err(), |row| row.text_color(dim))
                 .child(div().flex().items_start().child(div().w(label_w).flex_none().child(field.label()))
-                    .child(value.flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border))))
+                    .child(value.flex_1().min_w(px(0.0)).px_1().border_1().rounded_sm()
+                        .border_color(color(if focused { palette.accent } else { palette.border })))
+                    .children(drop))
+                .children(dropdown)
                 .when_some(below, |row, (text, c)| row.child(div().pl(label_w).text_size(small).text_color(c).child(text)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let command = next.clone().map_or(Command::FormFocus(Stop::Field(field)), Command::FormText);
@@ -995,34 +1126,86 @@ impl SqlWindow {
         let results = self.sql.results(self.session(cx));
         let filtering = self.sql.filtering(self.session(cx)).map(str::to_owned);
         let more = self.sql.ready(&Command::FetchMore, self.session(cx)).is_ok();
+        // The result tabs: one per statement of the last run, its outcome's icon in its colour, then its number and
+        // its SQL on one line. The shown tab joins the result under it (the window's background, an accent line on
+        // top, bold); the others are dimmed and light up under the pointer.
+        let font = glyphs.clone();
         let tabs = results.into_iter().flat_map(|r| r.statements.iter().enumerate().map(move |(n, s)| (n, s, n == r.shown))).map(|(n, s, shown)| {
-            let mark = match &s.state { State::Done => "✓", State::Failed(_) => "✗", State::Running => "…", State::Stopped => "■", State::Queued | State::Skipped => "–" };
-            let sql: String = s.sql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(24).collect();
+            let (icon, tone) = match &s.state {
+                State::Done => (glyphs::PASS, palette.syntax.string),
+                State::Failed(_) => (glyphs::ERROR, palette.error),
+                State::Running => (glyphs::LOADING, palette.accent),
+                State::Stopped => (glyphs::CIRCLE_SLASH, palette.dim),
+                State::Queued | State::Skipped => (glyphs::CIRCLE_SLASH, palette.dim),
+            };
+            let sql: String = s.sql.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(28).collect();
+            let tip = s.sql.split_whitespace().collect::<Vec<_>>().join(" ");
+            let hover = mix(palette.header_bg, palette.selected_bg, 0.5);
             div()
                 .id(("tab", n))
                 .debug_selector(move || format!("result-{n}"))
-                .px_1()
-                .rounded_sm()
-                .cursor_pointer()
+                .relative()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .h_full()
+                .px_3()
+                .border_r_1()
                 .whitespace_nowrap()
-                .when(shown, |t| t.bg(color(palette.selected_bg)))
-                .child(format!("{} {mark} {sql}", n + 1))
+                .cursor_pointer()
+                .border_color(color(palette.border))
+                // The shown tab joins the pane below it: the pane's colour, its words bold, an accent bar on top.
+                .when(shown, |t| t.bg(color(palette.bg)).font_weight(FontWeight::SEMIBOLD)
+                    .child(div().absolute().top_0().left_0().right_0().h(px(2.0)).bg(color(palette.accent))))
+                .when(!shown, |t| t.text_color(color(palette.dim))
+                    .hover(move |t| t.bg(color(hover)).text_color(color(palette.fg))))
+                .when_some(font.clone(), |t, f| t.child(div().font(f).text_size(px(self.font_size * 1.05)).text_color(color(tone)).child(icon.to_string())))
+                .child(div().text_color(color(if shown { palette.accent } else { palette.dim })).child(format!("{}", n + 1)))
+                .child(sql)
+                .tooltip(tip_view(tip, palette))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ShowResult(n), window, cx)))
         }).collect::<Vec<_>>();
-        let header = div()
+        let strip = div()
+            .id("result-tabs")
+            .debug_selector(|| "result-tabs".into())
             .flex()
             .flex_row()
+            .flex_none()
+            .h(px(self.heading_h().0))
+            .overflow_x_scroll()
+            .bg(color(palette.header_bg))
+            .border_b_1()
+            .border_color(color(palette.border))
+            .children(tabs);
+        // The toolbar: running, the shown result's view and export, then the pane's own controls. A narrow pane keeps
+        // the icons and drops the words; every button names itself and its key under the pointer.
+        let compact = pane_w < 90.0 * lenz_gpui::cell_w(self.font_size);
+        let maximized = self.sql.panel().maximized();
+        let separator = || div().flex_none().w(px(1.0)).h(px(self.line_h() * 0.8)).mx_1().bg(color(palette.border));
+        let toolbar = div()
+            .id("toolbar")
+            .debug_selector(|| "toolbar".into())
+            .flex()
+            .flex_row()
+            .flex_none()
             .items_center()
             .gap_1()
             .px_2()
+            .h(px(self.heading_h().1))
+            .overflow_x_scroll()
             .bg(color(palette.header_bg))
-            .child(div().id("result-tabs").flex_1().min_w(px(0.0)).flex().flex_row().gap_1().overflow_x_scroll().children(tabs))
-            .children(results.and_then(Results::shown).and_then(|s| self.view_controls(s, glyphs.clone(), palette, cx)))
-            .child(self.button("Run", Command::Run, palette, cx))
-            .child(self.button("RunFile", Command::RunFile, palette, cx))
-            .child(self.button("Stop", Command::Stop, palette, cx))
-            .child(self.button("Panel", Command::FocusPanel, palette, cx))
-            .child(self.button("Commands", Command::ShowCommands, palette, cx));
+            .child(self.tool("Run", glyphs::PLAY, palette.syntax.string, Command::Run, compact, palette, &glyphs, cx))
+            .child(self.tool("RunFile", glyphs::RUN_ALL, palette.syntax.string, Command::RunFile, compact, palette, &glyphs, cx))
+            .child(self.tool("Stop", glyphs::STOP, palette.error, Command::Stop, compact, palette, &glyphs, cx))
+            .child(separator())
+            .children(results.and_then(Results::shown).and_then(|s| self.view_controls(s, glyphs.clone(), palette, compact, cx)))
+            .child(div().flex_1())
+            .child(self.tool("Maximize", if maximized { glyphs::SCREEN_NORMAL } else { glyphs::SCREEN_FULL }, palette.dim, Command::MaximizeResults, true, palette, &glyphs, cx))
+            .child(self.tool("Panel", glyphs::LAYOUT_SIDEBAR_RIGHT, palette.dim, Command::FocusPanel, true, palette, &glyphs, cx))
+            .child(self.tool("Commands", glyphs::MENU, palette.dim, Command::ShowCommands, true, palette, &glyphs, cx));
+        let header = div().flex().flex_col().flex_none().child(strip).child(toolbar);
         // An open write transaction keeps a row with Commit and Rollback first, whatever file is active; its text
         // takes the room left.
         let header = match self.sql.transaction(self.session(cx)).map(|(name, tx)| (name.to_owned(), tx)) {
@@ -1197,7 +1380,20 @@ fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<
         let at = Kind::ALL.iter().position(|k| *k == form.kind).unwrap_or(0);
         Command::FormKind(Kind::ALL[(at + by) % Kind::ALL.len()])
     };
+    // The Database dropdown, while open, takes the arrows, Enter and Escape; typing closes it.
+    if let Some(at) = form.picking {
+        match key {
+            "up" => return Some(Command::DatabaseMove(Move::Up)),
+            "down" => return Some(Command::DatabaseMove(Move::Down)),
+            "home" | "pageup" => return Some(Command::DatabaseMove(Move::First)),
+            "end" | "pagedown" => return Some(Command::DatabaseMove(Move::Last)),
+            "enter" | "tab" => return Some(Command::PickDatabase(at)),
+            "escape" => return Some(Command::Dismiss),
+            _ => {}
+        }
+    }
     match (key, typed) {
+        ("f4", _) if field == Some(Field::Database) => Some(Command::ListDatabases),
         ("tab", _) if shift => Some(Command::FormPrevious),
         ("tab" | "down", _) => Some(Command::FormNext),
         ("up", _) => Some(Command::FormPrevious),
@@ -1226,13 +1422,47 @@ fn chord(k: &gpui::Keystroke) -> String {
     out
 }
 
+/// A button's look: a rounded box with a border and a soft shadow on the status bar's colour, lit under the pointer
+/// and pressed while clicked; `ready`: it can run now, else dimmed and flat.
+pub(crate) fn raised(d: Stateful<Div>, palette: &Palette, ready: bool) -> Stateful<Div> {
+    let (bg, hover, press) = (mix(palette.status_bg, palette.bg, 0.35), mix(palette.status_bg, palette.selected_bg, 0.6), palette.selected_bg);
+    let d = d.py(px(1.0)).rounded_md().border_1().border_color(color(palette.border)).bg(color(bg));
+    if ready {
+        d.cursor_pointer().shadow_sm().text_color(color(palette.fg))
+            .hover(move |b| b.bg(color(hover)).border_color(color(mix(palette.border, palette.accent, 0.5))))
+            .active(move |b| b.bg(color(press)).shadow_none())
+    } else {
+        d.text_color(color(mix(palette.dim, palette.header_bg, 0.35)))
+    }
+}
+
+/// A tooltip's builder: `text` in a small box in the dialog's colours.
+pub(crate) fn tip_view(text: String, palette: &Palette) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let palette = *palette;
+    move |_, cx| cx.new(|_| Tip { text: text.clone().into(), palette }).into()
+}
+
+struct Tip {
+    text: SharedString,
+    palette: Palette,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        lenz_gpui::popup::dialog(div(), &self.palette).px_2().py_1().text_size(px(12.0)).child(self.text.clone())
+    }
+}
+
 impl Render for SqlWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.field_boxes.borrow_mut().clear();
         let palette = self.session(cx).state().palette().clone();
-        // The pane keeps at least three lines and leaves Lenz Code's view room, also after a resize.
+        // The pane takes the core's share of the height (as dragged, while a drag lasts), keeps at least three lines and
+        // leaves Lenz Code's view room, also after a resize.
         let height = f32::from(window.viewport_size().height);
+        if self.resizing.is_none() { self.pane_h = (height * f32::from(self.sql.panel().pane()) / 1000.0).round(); }
         self.pane_h = self.pane_h.min(height - 6.0 * self.line_h()).max(3.0 * self.line_h());
+        self.window_h = height;
         // The Database panel on the right keeps a third of the window at most; Lenz Code's view, its menu and
         // Back/Forward first, starts at the window's left edge.
         let total_w = f32::from(window.viewport_size().width);
@@ -1250,30 +1480,47 @@ impl Render for SqlWindow {
             self.logos.clear();
             self.logo_uploads.keep(Vec::new(), window);
         }
+        let panel_dragging = self.panel_drag.is_some();
         let panel_edge = self.sql.panel().shown.then(|| div()
             .id("panel-edge")
             .debug_selector(|| "panel-edge".into())
+            .group("panel-edge")
             .w(px(EDGE))
             .h_full()
             .flex_none()
+            .flex()
+            .flex_row()
+            .justify_center()
             .cursor_col_resize()
-            .bg(color(palette.border))
+            .bg(color(palette.sidebar_bg))
+            .child(div().w(px(1.0)).h_full().bg(color(if panel_dragging { palette.accent } else { palette.border }))
+                .group_hover("panel-edge", |d| d.w(px(2.0)).bg(color(palette.accent))))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
         let (pane, grid) = self.pane(&palette, (total_w - right).max(0.0), window, cx);
         if let Some(grid) = grid { self.grid = grid; }
+        // The edge between the editor and the pane: a hairline that lights up under the pointer and while dragged; a
+        // double click maximizes the pane or restores it.
+        let dragging = self.resizing.is_some();
         let divider = div()
             .id("pane-edge")
             .debug_selector(|| "pane-edge".into())
+            .group("pane-edge")
             .h(px(EDGE))
             .flex_none()
+            .flex()
+            .flex_col()
+            .justify_center()
             .cursor_row_resize()
-            .bg(color(palette.border))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                this.resizing = Some((f32::from(ev.position.y), this.pane_h));
+            .bg(color(palette.header_bg))
+            .child(div().h(px(1.0)).w_full().bg(color(if dragging { palette.accent } else { palette.border }))
+                .group_hover("pane-edge", |d| d.h(px(2.0)).bg(color(palette.accent))))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
+                if ev.click_count >= 2 { return this.command(Command::MaximizeResults, window, cx); }
+                this.resizing = Some((f32::from(ev.position.y), this.pane_h));
             }));
         let root = div()
             .id("sql")
@@ -1297,7 +1544,11 @@ impl Render for SqlWindow {
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                this.resizing = None;
+                // A dragged pane keeps its share of the height.
+                if this.resizing.take().is_some() && this.window_h > 0.0 {
+                    let share = (this.pane_h / this.window_h * 1000.0).round().clamp(0.0, f32::from(u16::MAX)) as u16;
+                    this.command(Command::PaneHeight(share), window, cx);
+                }
                 this.selecting = false;
                 this.column_drag = None;
                 this.panel_drag = None;
@@ -1332,6 +1583,15 @@ impl Render for SqlWindow {
             Dialog::Connections { selected, to } => {
                 let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), None)).collect();
                 div().id("connections").child(Self::title(to.title())).child(self.list("connection", rows, *selected, &palette, cx))
+            }
+            Dialog::Schemas { selected, .. } => {
+                let (title, rows) = self.sql.schema_choices().unwrap_or_default();
+                div().id("schemas").child(Self::title(title)).child(self.checklist("schema", rows, *selected, &palette, cx))
+            }
+            Dialog::RunTargets { .. } => {
+                let (labels, selected) = self.sql.run_targets(self.session(cx), 70).unwrap_or_default();
+                let rows = labels.into_iter().map(|label| (label, None)).collect();
+                div().id("run-targets").child(Self::title("Run")).child(self.list("target", rows, selected, &palette, cx))
             }
             Dialog::Delete { selected, name, .. } => {
                 let rows = self.sql.delete_choices(self.session(cx)).iter().map(|(label, ready)| (label.to_string(), ready.err())).collect();

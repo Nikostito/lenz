@@ -28,6 +28,7 @@ pub mod secrets;
 pub mod split;
 pub mod sqlite;
 pub mod statement;
+pub mod targets;
 pub mod wizard;
 
 use code_core::session::{Command as Code, CommandId, Session};
@@ -269,6 +270,12 @@ pub enum Command {
     FormKind(connections::Kind),
     /// Open the form's database read-only once, to see that it works.
     FormTest,
+    /// The Database field's dropdown of the server's databases: opened, read from the server first when not yet known.
+    ListDatabases,
+    /// Move the open Database dropdown's highlight.
+    DatabaseMove(Move),
+    /// Choose the Database dropdown's row at this index (Enter on the highlighted one, or a click).
+    PickDatabase(usize),
     /// Check the form and write it to the connection list.
     FormSave,
     /// Enter: the focused button, else Save.
@@ -289,12 +296,18 @@ pub enum Command {
     PanelSearch(lenz_content::tree::SearchInput),
     /// The panel's width in character cells (a drag of its edge).
     PanelWidth(u16),
+    /// The results pane's share of the window's height in thousandths (a drag of its edge), kept.
+    PaneHeight(u16),
+    /// Maximize the results pane, or return it to its height before (a double click on its edge).
+    MaximizeResults,
     /// The menu of the connection of the panel's row at this index (a right-click, Shift+F10): its row is selected.
     PanelMenu(usize),
     /// Edit the connection of the panel's row at this index, a connection's own row (its Edit mark, F2).
     PanelEdit(usize),
     /// Read the target connection's schema and consoles again.
     RefreshSchema,
+    /// Choose which of the target server connection's schemas the Database panel shows, with checkboxes.
+    ChooseSchemas,
     /// A new console file in the target connection's folder, opened.
     NewConsole,
     /// Select the active console in the Database panel.
@@ -323,7 +336,7 @@ pub type Ready = Result<(), &'static str>;
 
 /// The rows of a connection's menu in the Database panel ([`Dialog::RowMenu`]), each acting on that row's connection.
 pub const PANEL_MENU: &[Command] = &[
-    Command::EditConnection, Command::NewConsole, Command::RefreshSchema, Command::AllowWrites, Command::ReadOnly, Command::DeleteConnection,
+    Command::EditConnection, Command::NewConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::AllowWrites, Command::ReadOnly, Command::DeleteConnection,
 ];
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -363,7 +376,7 @@ pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
     Command::CopyWithHeaders, Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
-    Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
+    Command::History, Command::MaximizeResults, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema, Command::ChooseSchemas,
     Command::CompareSchemas,
     Command::Reload, Command::About, Command::Quit,
 ];
@@ -423,6 +436,9 @@ impl Command {
             Command::FormText(_) => "Type in Field",
             Command::FormKind(_) => "Choose Kind",
             Command::FormTest => "Test",
+            Command::ListDatabases => "List Databases",
+            Command::DatabaseMove(_) => "Move in Databases",
+            Command::PickDatabase(_) => "Choose Database",
             Command::FormSave => "Save",
             Command::FormSubmit => "Submit",
             Command::FocusPanel => "Database Panel",
@@ -432,9 +448,12 @@ impl Command {
             Command::PanelActivate(_) => "Open in Database Panel",
             Command::PanelSearch(_) => "Search Database Panel",
             Command::PanelWidth(_) => "Resize Database Panel",
+            Command::PaneHeight(_) => "Resize Results",
+            Command::MaximizeResults => "Maximize / Restore Results",
             Command::PanelMenu(_) => "Connection Menu",
             Command::PanelEdit(_) => "Edit Connection…",
             Command::RefreshSchema => "Refresh Schema",
+            Command::ChooseSchemas => "Choose Schemas…",
             Command::NewConsole => "New Console",
             Command::LocateConsole => "Select Opened Console",
             Command::AllowWrites => "Allow Writes…",
@@ -496,6 +515,13 @@ pub enum Dialog {
     Compare(Compare),
     /// Allow Writes on a Production connection: its name must be typed first.
     AllowWrites { id: String, name: String, typed: String },
+    /// Run Statement's choice, with no selection, between the statement at the caret and the queries nested in it
+    /// there ([`targets::targets`]): the statement first. The file's text as it was when asked: an edit since makes
+    /// the choice stale.
+    RunTargets { selected: usize, file: PathBuf, key: code_core::text::SnapshotKey, targets: Vec<targets::Target> },
+    /// Choose Schemas: "All schemas", then a row per schema of the connection, each checked when the panel shows it,
+    /// then Done ([`Sql::schema_choices`]). Choosing a row toggles it; Done closes.
+    Schemas { selected: usize, connection: String },
     About,
 }
 
@@ -554,6 +580,9 @@ pub struct TextView<'a> {
 /// A list dialog's title, rows (each with why it cannot be chosen) and selected row.
 pub type Choices = (String, Vec<(String, Result<(), &'static str>)>, usize);
 
+/// A checklist row: its label and whether it is checked, or `None` for a row without a box (Done).
+pub type Choice = (String, Option<bool>);
+
 /// What a choice in the connection list does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Choose {
@@ -590,10 +619,12 @@ struct Link {
     ending: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunKind {
-    /// The statement at the caret.
+    /// The statement at the caret, or a choice between it and the queries nested in it there.
     Statement,
+    /// This range of the active file, chosen from [`Dialog::RunTargets`].
+    Range(Range<usize>),
     /// The statement starting at this offset (its gutter control).
     At(usize),
     Selection,
@@ -990,10 +1021,49 @@ impl Sql {
         self.links.iter().find(|l| &l.connection.name == name)
     }
 
+    /// Whether the active file can run a statement now, else why not.
+    fn runnable(&self, editor: &Session) -> Result<(), &'static str> {
+        let file = active_file(editor).filter(|f| is_sql(f)).ok_or(NO_FILE)?;
+        let connection = self.connection_of(&file).ok_or(NO_CONNECTION)?;
+        if self.run.is_some() { return Err(RUNNING); }
+        if self.exporting.is_some() { return Err(EXPORTING); }
+        if self.failed.contains_key(&connection.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
+        match self.links.iter().find(|l| l.connection.id == connection.id) {
+            Some(l) if l.tx == Tx::Aborted => Err(ABORTED),
+            Some(l) if l.catalog.is_some() => Ok(()),
+            _ => Err("Still connecting"),
+        }
+    }
+
+    /// Whether Run Statement's open choice can run: the file can run and is as it was when the choice was offered.
+    fn run_target_ready(&self, editor: &Session) -> Result<(), &'static str> {
+        self.runnable(editor)?;
+        match &self.dialog {
+            Some(Dialog::RunTargets { file, key, .. }) if active_file(editor).as_ref() == Some(file) && self.snapshot_key(editor) == Some(*key) => Ok(()),
+            _ => Err(STALE_TARGETS),
+        }
+    }
+
+    /// The active file's text version.
+    fn snapshot_key(&self, editor: &Session) -> Option<code_core::text::SnapshotKey> {
+        let state = editor.state();
+        state.active().and_then(|t| state.view(t.id())).map(|v| v.snapshot().key())
+    }
+
+    /// Run Statement's open choice: its rows' labels, cut to `width` characters, and the row selected.
+    pub fn run_targets(&self, editor: &Session, width: usize) -> Option<(Vec<String>, usize)> {
+        let Some(Dialog::RunTargets { selected, file, targets, .. }) = &self.dialog else { return None };
+        let state = editor.state();
+        let tab = state.tabs().iter().find(|t| t.source() == file.as_path())?;
+        let snapshot = state.view(tab.id())?.snapshot();
+        let text = snapshot.copy_range(0..snapshot.len_bytes())?;
+        Some((targets.iter().map(|t| t.label(&text, width)).collect(), *selected))
+    }
+
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
-            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)));
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. }));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -1005,7 +1075,8 @@ impl Sql {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
                     (_, Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
-                        | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))) => *selected,
+                        | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
+                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. })) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
@@ -1014,6 +1085,8 @@ impl Sql {
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
+                    Some(Dialog::RunTargets { targets, .. }) => targets.get(pick).map_or(Err("No such choice"), |_| self.run_target_ready(editor)),
+                    Some(Dialog::Schemas { .. }) => self.schema_choices().filter(|(_, rows)| pick < rows.len()).map(|_| ()).ok_or("No such choice"),
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
                         self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
                     _ => Err("No list is open"),
@@ -1036,7 +1109,7 @@ impl Sql {
                 _ => Err("Nothing to change here"),
             },
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
-                | Command::FormSave | Command::FormSubmit => {
+                | Command::FormSave | Command::FormSubmit | Command::ListDatabases | Command::DatabaseMove(_) | Command::PickDatabase(_) => {
                 let Some(Dialog::Form(form)) = &self.dialog else { return Err(NO_FORM) };
                 match command {
                     Command::FormFocus(stop) => form.stop_ready(*stop),
@@ -1046,6 +1119,10 @@ impl Sql {
                     },
                     Command::FormTest => form.stop_ready(Stop::Test),
                     Command::FormSave => form.stop_ready(Stop::Save),
+                    Command::ListDatabases => form.list_ready(),
+                    Command::DatabaseMove(_) => form.picking.map(|_| ()).ok_or("The Database dropdown is closed"),
+                    Command::PickDatabase(_) if form.picking.is_none() => Err("The Database dropdown is closed"),
+                    Command::PickDatabase(i) => form.databases.get(*i).map(|_| ()).ok_or("No such database"),
                     Command::FormSubmit => match form.focus { Stop::Cancel => Ok(()), Stop::Test => form.stop_ready(Stop::Test), _ => form.stop_ready(Stop::Save) },
                     _ => Ok(()),
                 }
@@ -1060,18 +1137,7 @@ impl Sql {
     pub fn ready(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let results = self.results(editor);
         let shown = results.and_then(Results::shown);
-        let runnable = || -> Result<(), &'static str> {
-            let file = active_file(editor).filter(|f| is_sql(f)).ok_or(NO_FILE)?;
-            let connection = self.connection_of(&file).ok_or(NO_CONNECTION)?;
-            if self.run.is_some() { return Err(RUNNING); }
-            if self.exporting.is_some() { return Err(EXPORTING); }
-            if self.failed.contains_key(&connection.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
-            match self.links.iter().find(|l| l.connection.id == connection.id) {
-                Some(l) if l.tx == Tx::Aborted => Err(ABORTED),
-                Some(l) if l.catalog.is_some() => Ok(()),
-                _ => Err("Still connecting"),
-            }
-        };
+        let runnable = || self.runnable(editor);
         match command {
             Command::Quit | Command::ShowCommands | Command::Reload | Command::About => Ok(()),
             Command::ChooseConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
@@ -1088,7 +1154,7 @@ impl Sql {
             Command::EditConnection | Command::DeleteConnection if self.links.iter().any(|l| l.tx != Tx::None) => Err(IN_TRANSACTION),
             Command::EditConnection | Command::DeleteConnection => Ok(()),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
-                | Command::FormSave | Command::FormSubmit => Err(NO_FORM),
+                | Command::FormSave | Command::FormSubmit | Command::ListDatabases | Command::DatabaseMove(_) | Command::PickDatabase(_) => Err(NO_FORM),
             Command::ChooseConnection => match active_file(editor) {
                 None => Err(NO_FILE),
                 Some(f) if consoles::folder_of(&self.consoles, &f).is_some() => Err("A console's connection is its folder"),
@@ -1152,7 +1218,7 @@ impl Sql {
             Command::History => editor.state().active().and_then(|t| editor.state().view(t.id())).and_then(|v| v.edit_disabled()).map_or(Ok(()), Err),
             Command::Dismiss => Err("No dialog is open"),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
-            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
+            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) | Command::PaneHeight(_) | Command::MaximizeResults => Ok(()),
             Command::PanelKey(..) | Command::PanelSearch(_) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
                 | Command::PanelMenu(_) | Command::PanelEdit(_) if !self.panel.shown => Err(PANEL_HIDDEN),
             Command::PanelKey(..) | Command::PanelSearch(_) => Ok(()),
@@ -1186,6 +1252,15 @@ impl Sql {
                 None => Err("Select a connection in the Database panel first"),
                 Some(c) if command == &Command::RefreshSchema && self.links.iter().any(|l| l.connection.id == c.id && l.tx == Tx::Aborted) => Err(ABORTED),
                 Some(_) => Ok(()),
+            },
+            Command::ChooseSchemas => match self.target(editor) {
+                None => Err("Select a connection in the Database panel first"),
+                Some(c) if c.kind.file() => Err("Only a server's connection has schemas to choose"),
+                Some(c) => match self.schemas_of(&c.id) {
+                    None => Err("Expand its Schema first, to read it"),
+                    Some(schemas) if schemas.is_empty() => Err("It has no schemas with tables or views"),
+                    Some(_) => Ok(()),
+                },
             },
             Command::LocateConsole => match active_file(editor) {
                 Some(f) if consoles::folder_of(&self.consoles, &f).is_some() => Ok(()),
@@ -1248,6 +1323,15 @@ impl Sql {
                 }
             }
             Command::FormTest => self.test_form(),
+            Command::ListDatabases => {
+                if let Some(Dialog::Form(form)) = &mut self.dialog && !form.databases.is_empty() { form.open_databases(); }
+                else { self.list_databases(); }
+            }
+            Command::DatabaseMove(to) => if let Some(Dialog::Form(form)) = &mut self.dialog && let Some(at) = &mut form.picking {
+                let last = form.databases.len().saturating_sub(1);
+                *at = match to { Move::Up => at.saturating_sub(1), Move::Down => (*at + 1).min(last), Move::First => 0, Move::Last => last };
+            },
+            Command::PickDatabase(i) => if let Some(Dialog::Form(form)) = &mut self.dialog { form.pick_database(i); },
             Command::FormSave => self.save_form(),
             Command::FormSubmit => match &self.dialog {
                 Some(Dialog::Form(form)) if form.focus == Stop::Cancel => self.dialog = None,
@@ -1258,6 +1342,10 @@ impl Sql {
             Command::Reload => self.reload(),
             Command::About => self.dialog = Some(Dialog::About),
             Command::Quit => return Effect::Quit,
+            // An open Database dropdown closes first, the form staying.
+            Command::Dismiss if matches!(&self.dialog, Some(Dialog::Form(form)) if form.picking.is_some()) => {
+                if let Some(Dialog::Form(form)) = &mut self.dialog { form.picking = None; }
+            }
             Command::Dismiss => {
                 if let Some(Dialog::AllowWrites { name, .. }) = self.dialog.take() { self.notice = Some(format!("{name} stays read-only")); }
             }
@@ -1291,11 +1379,14 @@ impl Sql {
                     Some(Dialog::RowMenu { .. }) => PANEL_MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
+                    Some(Dialog::RunTargets { targets, .. }) => targets.len(),
+                    Some(Dialog::Schemas { .. }) => self.schema_choices().map_or(0, |(_, rows)| rows.len()),
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
                 if let Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
-                    | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))
+                    | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
+                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. })
                     = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
@@ -1305,6 +1396,10 @@ impl Sql {
                         Move::Last => last,
                     };
                 }
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Schemas { .. })) => {
+                if let (Command::MenuPick(i), Some(Dialog::Schemas { selected, .. })) = (&command, &mut self.dialog) { *selected = *i; }
+                self.choose_schema();
             }
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_))) => {
                 if let (Command::MenuPick(i), Some(Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })))
@@ -1335,6 +1430,11 @@ impl Sql {
                             }
                             Choose::Delete => self.dialog = Some(Dialog::Delete { selected: 0, id: connection.id, name: connection.name }),
                         }
+                    }
+                    Some(Dialog::RunTargets { selected, file, key, targets }) => {
+                        let fresh = active_file(editor.session()).is_some_and(|f| f == file) && self.snapshot_key(editor.session()) == Some(key);
+                        if let (true, Some(target)) = (fresh, targets.get(pick(selected))) { self.start(RunKind::Range(target.range.clone()), editor.session()); }
+                        else { self.notice = Some(STALE_TARGETS.into()); }
                     }
                     Some(Dialog::Delete { selected, id, name }) => match pick(selected) {
                         0 => self.delete(&id, &name, false),
@@ -1508,6 +1608,8 @@ impl Sql {
                 if let Some(i) = self.panel.search_input(input) { return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None); }
             }
             Command::PanelWidth(width) => self.panel.set_width(width),
+            Command::PaneHeight(share) => self.panel.set_pane(share),
+            Command::MaximizeResults => self.panel.toggle_maximized(),
             Command::PanelMenu(i) => {
                 self.area = Area::Panel;
                 self.panel.select(i);
@@ -1529,6 +1631,10 @@ impl Sql {
                     None => { self.failed.remove(&c.id); self.open(&c.id); }
                 }
                 self.notice = Some(format!("Refreshing {}…", c.name));
+            }
+            Command::ChooseSchemas => {
+                let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
+                self.dialog = Some(Dialog::Schemas { selected: 0, connection: c.id });
             }
             Command::NewConsole => {
                 let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
@@ -1778,6 +1884,26 @@ impl Sql {
         }
     }
 
+    /// List Databases in the connection form: signs in as Test does (to the default database while Database is empty)
+    /// and opens the dropdown with what the server lists.
+    fn list_databases(&mut self) {
+        let (folder, secrets) = (self.list_folder(), self.secrets());
+        let Some(Dialog::Form(form)) = &mut self.dialog else { return };
+        let server = match form.check_list(&folder) {
+            Ok(server) => server,
+            Err(e) => { self.notice = Some(e); return; }
+        };
+        self.serial += 1;
+        form.test = Probe::Testing(self.serial);
+        form.list_after_test = true;
+        let password = match (form.password(), &form.editing, form.stored()) {
+            (Some(typed), _, _) => postgres::Password::Given(Some(typed)),
+            (None, Some(id), Some(stored)) if stored == server.secret => postgres::Password::Stored(id.clone(), secrets),
+            (None, _, _) => postgres::Password::Given(None),
+        };
+        postgres::test(server, password, form.kind == connections::Kind::Redshift, self.serial, self.outbox.clone());
+    }
+
     /// Save in the connection form: the list keeps its comments and other entries; a refused field keeps the form
     /// open with its reason, and the file its bytes.
     fn save_form(&mut self) {
@@ -1814,6 +1940,42 @@ impl Sql {
         self.dialog = None;
         self.refresh();
         self.notice = Some(notice);
+    }
+
+    /// The schemas of connection `id`'s catalog, once read.
+    fn schemas_of(&self, id: &str) -> Option<Vec<String>> {
+        self.links.iter().find(|l| l.connection.id == id)?.catalog.as_deref().map(panel::schemas)
+    }
+
+    /// Choose Schemas' title and rows, each with whether it is checked: "All schemas" (checked when none is hidden), a
+    /// row per schema, then Done (`None`).
+    pub fn schema_choices(&self) -> Option<(String, Vec<Choice>)> {
+        let Some(Dialog::Schemas { connection, .. }) = &self.dialog else { return None };
+        let name = self.connections.iter().find(|c| &c.id == connection)?.name.clone();
+        let schemas = self.schemas_of(connection).unwrap_or_default();
+        let mut rows = vec![("All schemas".to_owned(), Some(schemas.iter().all(|s| !self.panel.is_hidden(connection, s))))];
+        rows.extend(schemas.iter().map(|s| (s.clone(), Some(!self.panel.is_hidden(connection, s)))));
+        rows.push(("Done".to_owned(), None));
+        Some((format!("Schemas of {name}"), rows))
+    }
+
+    /// Choose Schemas' selected row chosen: a schema shown or hidden, all of them, or the dialog closed.
+    fn choose_schema(&mut self) {
+        let Some(Dialog::Schemas { selected, connection }) = self.dialog.clone() else { return };
+        let schemas = self.schemas_of(&connection).unwrap_or_default();
+        match selected {
+            0 => {
+                let all_shown = schemas.iter().all(|s| !self.panel.is_hidden(&connection, s));
+                self.panel.set_all_hidden(&connection, &schemas, all_shown);
+            }
+            i if i <= schemas.len() => {
+                let schema = &schemas[i - 1];
+                let hidden = self.panel.is_hidden(&connection, schema);
+                self.panel.set_hidden(&connection, schema, !hidden);
+            }
+            _ => self.dialog = None,
+        }
+        self.panel_dirty = true;
     }
 
     /// The open row menu's connection name and its rows, each with whether it can run now.
@@ -2009,7 +2171,7 @@ impl Sql {
             }
             Dialog::Export(e) => match e.selected {
                 1 => {
-                    e.format = export::Format::ALL[step(export::Format::ALL.iter().position(|f| *f == e.format).unwrap_or(0), 4)];
+                    e.format = export::Format::ALL[step(export::Format::ALL.iter().position(|f| *f == e.format).unwrap_or(0), export::Format::ALL.len())];
                     // A path ending in an export's extension takes the new one.
                     if let Some((stem, ext)) = e.path.rsplit_once('.') && export::Format::ALL.iter().any(|f| f.extension() == ext) {
                         e.path = format!("{stem}.{}", e.format.extension());
@@ -2283,14 +2445,26 @@ impl Sql {
         let Some((file, view)) = state.active().and_then(|t| Some((t.source().to_path_buf(), state.view(t.id())?))) else { return };
         let snapshot = view.snapshot();
         let Some(text) = snapshot.copy_range(0..snapshot.len_bytes()) else { return };
-        let (offset, part) = match (kind, selection(editor)) {
+        let (offset, part) = match (&kind, selection(editor)) {
             (RunKind::Selection, Some(r)) => (r.start, text.get(r).unwrap_or_default()),
             _ => (0, text.as_str()),
         };
         let dialect = self.connection_of(&file).map_or(connections::Kind::Sqlite, |c| c.kind);
         let mut ranges = split::statements(part, dialect);
         match kind {
-            RunKind::Statement => ranges = at_caret(&ranges, state.selection().map_or(0, |s| s.head)).into_iter().collect(),
+            RunKind::Statement => {
+                let caret = state.selection().map_or(0, |s| s.head);
+                ranges = at_caret(&ranges, caret).into_iter().collect();
+                // Queries nested at the caret: the choice is the user's.
+                if let Some(statement) = ranges.first() && self.connection_of(&file).is_some() {
+                    let targets = targets::targets(&text, statement.clone(), caret, dialect);
+                    if targets.len() > 1 {
+                        self.dialog = Some(Dialog::RunTargets { selected: 0, file, key: snapshot.key(), targets });
+                        return;
+                    }
+                }
+            }
+            RunKind::Range(range) => ranges = text.get(range.clone()).map(|_| range).into_iter().collect(),
             RunKind::At(start) => ranges = gutter::starting(&ranges, start).into_iter().collect(),
             RunKind::Selection | RunKind::File => {}
         }
@@ -2432,10 +2606,17 @@ impl Sql {
                 return;
             }
             Event::Tested { .. } => {
-                let Event::Tested { test, outcome } = event else { return };
+                let Event::Tested { test, outcome, databases } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
                 if let Some(Dialog::Form(form)) = &mut self.dialog && form.test == Probe::Testing(test) {
-                    form.test = match outcome { Ok(text) => Probe::Passed(text), Err(e) => Probe::Failed(e) };
+                    let listing = std::mem::take(&mut form.list_after_test);
+                    if !databases.is_empty() { form.databases = databases; }
+                    form.test = match outcome {
+                        Ok(_) if listing && form.databases.is_empty() => Probe::Failed("The server listed no databases".into()),
+                        Ok(_) if listing => { form.open_databases(); Probe::Idle }
+                        Ok(text) => Probe::Passed(text),
+                        Err(e) => Probe::Failed(e),
+                    };
                 }
                 return;
             }
@@ -2593,6 +2774,9 @@ fn selection(editor: &Session) -> Option<Range<usize>> {
     editor.state().active()?;
     editor.state().selection().map(|s| s.range()).filter(|r| !r.is_empty())
 }
+
+/// Run Statement's choice no longer matches the file.
+const STALE_TARGETS: &str = "The file changed since the choice was offered: run it again";
 
 /// The statement the caret is in or right after; between statements, the one before it; before the first, the first.
 pub fn at_caret(statements: &[Range<usize>], caret: usize) -> Option<Range<usize>> {

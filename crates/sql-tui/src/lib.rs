@@ -26,7 +26,7 @@ use ratatui::{
 use lenz_content::tree::Row;
 use lenz_content::field_edit::Command as FieldEdit;
 use lenz_terminal_ui::tree;
-use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
+use sql_core::{Area, Command, Config, Dialog, Effect, Field, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod chart;
@@ -193,8 +193,10 @@ pub struct App {
     dialog_top: usize,
     dialog_max: usize,
     dialog_page: usize,
-    /// The results pane's rows as last dragged; 0 until then (a share of the screen).
+    /// The results pane's rows while its heading is dragged; the core keeps its share of the screen once released.
     pane_rows: u16,
+    /// The screen rows Lenz Code's view and the pane shared at the last draw.
+    pane_room: u16,
     /// The pane at the last draw, its result tabs' columns, and whether its heading is being dragged.
     pane_at: Rect,
     tabs_at: Vec<(std::ops::Range<u16>, usize)>,
@@ -243,6 +245,7 @@ impl App {
             dialog_max: 0,
             dialog_page: 1,
             pane_rows: 0,
+            pane_room: 0,
             pane_at: Rect::default(),
             tabs_at: Vec::new(),
             dragging: false,
@@ -302,6 +305,8 @@ impl App {
         if let Some(dialog) = self.sql.dialog().cloned() {
             // Stop reaches a run through any dialog of Lenz SQL's.
             if host_command(key) == Some(Command::Stop) { return self.command(Command::Stop); }
+            // Run Statement again runs the choice it offered, as Enter does.
+            if matches!(dialog, Dialog::RunTargets { .. }) && host_command(key) == Some(Command::Run) { return self.command(Command::MenuRun); }
             return self.dialog_key(&dialog, key);
         }
         if self.editor.0.modal() { self.editor.0.handle(Event::Key(key)); return; }
@@ -497,7 +502,14 @@ impl App {
                 self.pane_rows = self.pane_at.bottom().saturating_sub(mouse.row).max(3);
                 return;
             }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging => { self.dragging = false; return; }
+            MouseEventKind::Up(MouseButton::Left) if self.dragging => {
+                self.dragging = false;
+                // The share is kept, as the window keeps its pane's.
+                // Rounded both ways, so the rows dragged to are the rows drawn.
+                let room = u32::from(self.pane_room.max(1));
+                let share = (u32::from(self.pane_rows) * 1000 + room / 2) / room;
+                return self.command(Command::PaneHeight(u16::try_from(share).unwrap_or(u16::MAX)));
+            }
             MouseEventKind::Up(MouseButton::Left) if self.selecting => { self.selecting = false; return; }
             MouseEventKind::Drag(MouseButton::Left) if self.selecting => {
                 if let Some(Cell::Value(row, column)) = self.cell_at(mouse) {
@@ -531,7 +543,7 @@ impl App {
                 if mouse.row == pane.y {
                     match self.tabs_at.iter().find(|(x, _)| x.contains(&mouse.column)).map(|(_, i)| *i) {
                         Some(i) => self.command(Command::ShowResult(i)),
-                        None => self.dragging = true,
+                        None => { self.dragging = true; self.pane_rows = pane.height; }
                     }
                 } else if self.sql.area() == Area::Editor && self.sql.ready(&Command::SwitchArea, self.editor.session()).is_ok() {
                     self.command(Command::SwitchArea);
@@ -624,7 +636,10 @@ impl App {
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
+            Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } | Dialog::RunTargets { .. } => list(key.code),
+            // Space toggles the selected schema too, as in a list of checkboxes.
+            Dialog::Schemas { .. } if key.code == KeyCode::Char(' ') => Some(Command::MenuRun),
+            Dialog::Schemas { .. } => list(key.code),
             // Export's path and Compare's folder take typing from any row, and the arrows, Home and End on their own.
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key.code, dialog) {
                 (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End, _) if field_keys => lenz_terminal_ui::command(key).map(Command::Edit),
@@ -642,7 +657,19 @@ impl App {
                     let at = all.iter().position(|k| *k == form.kind).unwrap_or(0);
                     Command::FormKind(all[(at + by) % all.len()])
                 };
-                match key.code {
+                let alt = key.modifiers.contains(KeyModifiers::ALT);
+                match (form.picking, key.code) {
+                    // The Database dropdown, while open, takes the arrows, Enter and Escape.
+                    (Some(_), KeyCode::Up) => Some(Command::DatabaseMove(Move::Up)),
+                    (Some(_), KeyCode::Down) => Some(Command::DatabaseMove(Move::Down)),
+                    (Some(_), KeyCode::Home | KeyCode::PageUp) => Some(Command::DatabaseMove(Move::First)),
+                    (Some(_), KeyCode::End | KeyCode::PageDown) => Some(Command::DatabaseMove(Move::Last)),
+                    (Some(at), KeyCode::Enter | KeyCode::Tab) => Some(Command::PickDatabase(at)),
+                    (Some(_), KeyCode::Esc) => Some(Command::Dismiss),
+                    (_, KeyCode::F(4)) if field == Some(Field::Database) => Some(Command::ListDatabases),
+                    (_, KeyCode::Down) if alt && field == Some(Field::Database) => Some(Command::ListDatabases),
+                    _ => None,
+                }.or_else(|| match key.code {
                     KeyCode::BackTab => Some(Command::FormPrevious),
                     KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => Some(Command::FormPrevious),
                     KeyCode::Tab | KeyCode::Down => Some(Command::FormNext),
@@ -656,7 +683,7 @@ impl App {
                         field.and_then(|f| form.cycled(f, key.code != KeyCode::Left)).map(Command::FormText),
                     _ if field.and_then(|f| form.choices(f)).is_some() => None,
                     _ => field.and_then(|_| lenz_terminal_ui::command(key)).map(Command::Edit),
-                }
+                })
             }
             Dialog::AllowWrites { .. } => match key.code {
                 KeyCode::Enter => Some(Command::ConfirmWrites),
@@ -717,9 +744,11 @@ impl App {
         let empty = self.sql.connections().is_empty();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
         let rows = if shown {
-            let wanted = if self.pane_rows == 0 { area.height * 2 / 5 } else { self.pane_rows };
+            let share = (u32::from(area.height) * u32::from(self.sql.panel().pane()) + 500) / 1000;
+            let wanted = if self.dragging { self.pane_rows } else { u16::try_from(share).unwrap_or(area.height) };
             wanted.max(3).min(area.height.saturating_sub(3))
         } else if empty { 2.min(area.height / 2) } else { 0 };
+        self.pane_room = area.height;
         let code = Rect { height: area.height - rows, ..area };
         let pane = Rect { y: code.bottom(), height: rows, ..area };
         self.pane_at = pane;
@@ -1059,6 +1088,20 @@ impl App {
                 let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), true)).collect();
                 list(rows, *at, &to.title(), None, frame);
             }
+            Dialog::Schemas { selected: at, .. } => {
+                let (title, rows) = self.sql.schema_choices().unwrap_or_default();
+                let rows = rows.into_iter().map(|(label, checked)| (match checked {
+                    Some(true) => format!("[x] {label}"),
+                    Some(false) => format!("[ ] {label}"),
+                    None => label,
+                }, true)).collect();
+                list(rows, *at, &title, None, frame);
+            }
+            Dialog::RunTargets { .. } => {
+                let width = usize::from(area.width.saturating_sub(16)).clamp(20, 90);
+                let (labels, at) = self.sql.run_targets(session, width).unwrap_or_default();
+                list(labels.into_iter().map(|label| (label, true)).collect(), at, "Run", None, frame);
+            }
             Dialog::Delete { selected: at, name, .. } => {
                 let rows = self.sql.delete_choices(session).iter().map(|(label, ready)| match ready {
                     Ok(()) => (label.to_string(), true),
@@ -1094,7 +1137,7 @@ impl App {
                 let label_w = match 15.min(width.saturating_sub(8)) { w if w < 4 => 0, w => w };
                 let room = width.saturating_sub(label_w).max(1);
                 // A row: its label and value, wrapped beside the label; the focused row is kept in view.
-                let mut field = |lines: &mut Vec<Line>, label: &str, value: &str, stop: Stop, ready: bool, below: Option<(String, Style)>| {
+                let mut field = |lines: &mut Vec<Line>, label: &str, value: &str, stop: Stop, ready: bool, below: Option<(String, Style)>, extra: Vec<Line<'static>>| {
                     let style = if form.focus == stop { selected } else if ready { base } else { dim };
                     let start = lines.len();
                     let label = clip(label, label_w.saturating_sub(1));
@@ -1102,11 +1145,13 @@ impl App {
                         let head = if n == 0 { label.as_ref() } else { "" };
                         lines.push(Line::styled(format!("{head:<label_w$}{part}"), style));
                     }
+                    // The Database dropdown, open, under its field.
+                    lines.extend(extra);
                     if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:label_w$}{l}", ""), st))); }
                     if form.focus == stop { chosen = start..lines.len(); }
                     rows.push((start, stop, style));
                 };
-                field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, None);
+                field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, None, Vec::new());
                 for f in form.fields() {
                     let ready = form.field_ready(*f);
                     let below = match (form.error(*f), ready) {
@@ -1119,7 +1164,14 @@ impl App {
                         Some(_) => format!("‹ {} ›", form.value(*f)),
                         None => String::new(),
                     };
-                    field(&mut lines, f.label(), &value, Stop::Field(*f), ready.is_ok(), below);
+                    let extra = match form.picking.filter(|_| *f == Field::Database) {
+                        Some(at) => form.databases.iter().enumerate().map(|(i, name)| {
+                            let (mark, st) = if i == at { ("▸ ", selected) } else { ("  ", base.fg(Color::from_u32(p.accent))) };
+                            Line::styled(format!("{:label_w$}{mark}{}", "", clip(name, room.saturating_sub(2))), st)
+                        }).collect(),
+                        None => Vec::new(),
+                    };
+                    field(&mut lines, f.label(), &value, Stop::Field(*f), ready.is_ok(), below, extra);
                 }
                 lines.push(Line::raw(""));
                 match &form.test {
