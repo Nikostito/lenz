@@ -166,7 +166,8 @@ jobs:
           }
           function Open($name, $exe, [string[]] $arguments) {
             # One app failing to start must not keep the others from their screenshots.
-            try { $process = Start-Process (Join-Path $app $exe) -ArgumentList $arguments -PassThru }
+            # Start-Process refuses an empty -ArgumentList.
+            try { $process = if ($arguments) { Start-Process (Join-Path $app $exe) -ArgumentList $arguments -PassThru } else { Start-Process (Join-Path $app $exe) -PassThru } }
             catch { "$name ($exe): did not start: $_" | Tee-Object -Append "$shots\status.txt"; return }
             Start-Sleep -Seconds 20
             $state = if ($process.HasExited) { "exited with $($process.ExitCode)" } else { 'running' }
@@ -179,6 +180,8 @@ jobs:
           Open 'code' 'lenz-code.exe' @($fx)
           Open 'diff-tui' 'lenz-diff-tui.exe' @('--no-index', "$fx\left.rs", "$fx\right.rs")
           Open 'code-tui' 'lenz-code-tui.exe' @($fx)
+          Open 'sql' 'lenz-sql.exe' @()
+          Open 'sql-tui' 'lenz-sql-tui.exe' @()
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os == 'Windows' && inputs.test_only && always()

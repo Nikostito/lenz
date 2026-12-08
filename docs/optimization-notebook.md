@@ -4,6 +4,146 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Lenz SQL release validation — 2026-12-07
+
+The first full measurement of Lenz SQL (SQLite, DuckDB through the CLI, PostgreSQL, Redshift untested), and Lenz Code
+and Lenz Diff against `main` (`a09ceac`), which has no Lenz SQL. Candidate: the Lenz SQL branch with every ticket in
+(code as `2e9ea05`). Normal release profiles, each terminal app built alone; private Xvfb with lavapipe, owned PTYs
+of 120 × 36. Lenz SQL has no earlier baseline, so its figures are absolute, three rounds each.
+
+Lenz Code and Lenz Diff, three runs in alternating order (baseline, candidate; candidate, baseline; baseline,
+candidate) of the ticket 12 collectors and the terminal Diff's `tui-bench.py`:
+
+- Code GUI warm launch median of 20: baseline 158.5–160.7 ms, candidate 158.0–160.5 ms; fresh-cache 156.5–160.6
+  against 158.6–160.5 ms. Ten tabs settled RSS 216.9–220.2 against 218.6–219.1 MiB.
+- Code GUI edit 15.9 ms, Undo 2.2 ms (one baseline run 3.3 ms) and Save 13.3 ms in both.
+- Code TUI first content 11.9–12.5 against 10.8–12.9 ms; input first byte median 0.70–0.96 against 0.76–1.03 ms;
+  stress median 0.83–0.86 against 0.78–0.84 ms; idle CPU 0 in both. Settled RSS first read 45.4, 53.1, 45.4
+  against 53.4 MiB in all three; three more pairs read 53.4–53.5 against 53.2–53.7 MiB (peak 61.6–62.7 against
+  61.3–62.7 MiB). So `main` read the lower level in 2 of 6 runs and the candidate in none; the typical level is
+  the same (53.1–53.5 against 53.2–53.7 MiB). The lower level is not the baseline's alone: ticket 16's branch
+  candidate read 45.8 MiB in one of its three runs. What selects it was not found.
+- Diff TUI first paint 3.2–4.5 against 3.2–4.5 ms, first content 19.8–22.5 against 20.7–23.1 ms, input first byte
+  median 0.50–0.60 against 0.55–0.86 ms, idle output and CPU 0, settled RSS 50.2–51.0 against 50.4–50.5 MiB.
+- Diff GUI (`startup-bench.py`, a two-file comparison, ten alternating launches each after a warm-up): first paint
+  118–129 against 118–125 ms (medians 121.5 and 119.5); RSS 3 s after paint 207.6–208.5 against 208.9–210.4 MiB
+  (medians 208.1 and 209.5), higher in every candidate launch. Eight more alternating pairs read from
+  `smaps_rollup` put all of it in file-backed pages: anonymous memory 63.4–64.0 against 63.2–64.3 MiB, the
+  executable's own resident pages 27.4–28.1 against 29.1–29.5 MiB (stripped executables, six pairs). The sections
+  barely changed (`.text` +3.7 KB, `.rodata` equal); consistent with the touched code spreading over more pages
+  after the shared crates changed (not measured). Such pages are page cache shared between processes.
+- Stripped executables against `main`: `lenz-code` +459 KB, `lenz-code-tui` +557 KB (the host profile, the shared
+  tree and the run gutter's host controls), `lenz-diff` +3.8 KB, `lenz-diff-tui` +0.9 KB.
+
+Lenz SQL (ad-hoc probes beside the raw samples; a 200,000-row table `big(id, label, value)`; PostgreSQL 18 in a
+disposable local container without TLS):
+
+| Workload | SQLite | DuckDB (CLI) | PostgreSQL |
+|---|---|---|---|
+| Terminal first content (PTY) | 4.6–5.5 ms | 5.1–5.4 ms | 5.3–5.4 ms |
+| Terminal F9 to first page shown | 2.1–2.5 ms | 7.9–8.8 ms | 12.2–17.1 ms |
+| GUI Ctrl+Enter to first damage | 28.6–29.7 ms | 9.5–11.8 ms | 9.5–11.7 ms |
+| Terminal RSS with 200,000 rows fetched | 89.0–89.6 MiB | 83.5–84.4 MiB | 87.2–87.6 MiB |
+| GUI RSS after 400 Fetch More | 271.8–272.5 MiB | 266.6–267.1 MiB | 270.1 MiB |
+| Run/Stop cycles in 60 s (terminal) | 238–239 | 232 | 237 |
+| Ctrl+F2 to "Stopped" shown, p50 / max | 0.9 / 1.6 ms | 8.7 / 10.8 ms | 2.4 / 6.0 ms |
+| RSS over the cycles, start → end | 44.4–44.8 → 44.9–45.2 MiB | 40.1–40.5 → 40.3–40.7 MiB | 43.8–44.2 → 44.0–44.4 MiB |
+| Idle, CPU ticks per 10 s (GUI / terminal) | 2–3 / 0 | 2–3 / 0 | 2 / 0 |
+| Idle RSS (GUI / terminal) | 246 / 43–44 MiB | 242–243 / 40 MiB | 245 / 43–44 MiB |
+
+- GUI startup: window mapped 29–33 ms, first damage 82–91 ms, settled (last damage before 0.5 s quiet) 600–610 ms
+  in every kind. After Ctrl+Enter the GUI's last damage before quiet is 122–125 ms in every kind: the run timer's
+  repaint, not result arrival, so only first damage is reported above.
+- Fetching the 200,000 rows page by page took 0.20–0.23 s in the terminal (400 Fetch More, each until its count
+  shows). The GUI loop waits for 0.12 s without damage after each key and does not read the count; one more SQLite
+  run's screenshot showed "200000 (truncated at the result bound) rows". Holding the rows adds about 45 MiB over
+  idle in the terminal and about 26 MiB in the GUI; why they differ was not investigated.
+- The cycles ran 60.0–60.3 s each (actual), three rounds per kind: 2,122 stops in all, every one shown. Each DuckDB
+  Stop restarts its CLI process (about 52 MiB of its own, not counted above).
+- Stripped `lenz-sql` 107.8 MB and `lenz-sql-tui` 80.1 MB: 9.8 MB (+10.0%) and 10.5 MB (+15.1%) above this
+  `lenz-code` and `lenz-code-tui`, from the TLS, async runtime, PostgreSQL client and keyring code (ticket 04
+  accepted +4.8 and +7.0 MB for that) and Lenz SQL's own core.
+
+No optimization was tried in this round, so nothing succeeded or failed. Not measured: Lenz SQL first paint (no
+marker exists; GUI startup and Ctrl+Enter end at XDamage), the GUI's row count (except in that one screenshot), GUI
+Run/Stop cycles and Stop latency (terminal only), the Diff GUI beyond startup, and the cost of the dialect-aware
+statement splitter on its own (not isolated; Lenz SQL was measured on the candidate only). Inconclusive: Lenz Code's
+terminal settled RSS levels (above); the Diff GUI's executable page layout was measured, not changed.
+
+XDamage and PTY feedback are not physical display latency; RSS samples are not GPU memory or leak proof. Lenz SQL
+idle uses a connected console with the panel shown (the earlier tickets' probe). Native macOS and Windows remain
+unmeasured; Redshift was not measured. Raw samples, probes, run scripts, `config.txt` (source commits) and each
+build's `SHA256SUMS` are in ignored `perf-results/lenz-sql-10/`.
+
+## Shared tree component — 2026-12-07
+
+Lenz Code's explorer moved onto a tree component shared with Lenz SQL: row model, key actions, scrolling and speed
+search in `lenz-content`, painting and key mapping in the GPUI and terminal toolkit crates. Baseline `be5376c` against
+the candidate `5d80ed4`, normal release profiles (the terminal app built alone), six rounds in ABBA order (baseline,
+candidate, candidate, baseline, baseline, candidate) of the ticket 12 collectors plus two ad-hoc explorer probes: a
+folder of 20 subfolders × 50 files and 2,000 root files; with the explorer focused, Home, expand, collapse, Down, End
+and a one-letter speed search (the terminal also Page Up/Down), 30 measured rounds after 3 warm-up rounds.
+
+- GUI warm launch median of 20: baseline 158.3–158.8 ms, candidate 156.3–158.6 ms; fresh-cache 157.6–160.5 against
+  156.4–158.4 ms. Ten tabs settled RSS 218.0–220.7 against 217.9–219.3 MiB.
+- GUI explorer keys: every key's first damage 15.0–16.0 ms in both builds. That is the frame cadence, so this probe
+  only shows that no key misses a frame; it cannot show sub-frame work.
+- GUI edit 15.9 ms and Save 13.3 ms in both. Undo medians first read 2.2 ms against 2.7–5.4 ms; three more pairs read
+  2.2–6.5 against 2.2–2.8 ms. Undo samples spread from 1 to 16 ms in both builds, so this shows no difference.
+- TUI first content 10.5–11.7 against 10.8–12.9 ms; input first byte median 0.75–1.17 against 0.73–0.95 ms; stress
+  median 0.83–0.85 against 0.80–0.97 ms; idle CPU 0 in both; settled RSS 53.5–55.9 against 45.8–53.8 MiB.
+- TUI explorer first PTY bytes (per-run medians): Down 0.57–0.60 against 0.60–0.64 ms, Page Down 0.65–0.80 against
+  0.69–0.89 ms, expand 1.10–1.17 against 1.12–1.26 ms, speed search 0.72–0.88 against 0.71–0.89 ms; RSS after the
+  probe 22.3–23.3 against 23.2–23.5 MiB, process CPU 0.22–0.23 against 0.22–0.25 s. Down leans about 0.05 ms slower
+  in every run (the terminal explorer now builds the visible rows' list each frame); within the run-to-run spread elsewhere.
+- Stripped executables: `lenz-code` +26.9 KB, `lenz-code-tui` −8.1 KB.
+
+Both builds open the terminal explorer on this folder scrolled down to about `file_0945.rs` rather than at the top;
+that predates the change and is left open. XDamage and PTY feedback are not physical display latency; RSS samples are
+not GPU memory or leak proof. Native macOS and Windows remain unmeasured. Raw samples, the probes and the run script
+are in ignored `perf-results/lenz-sql-16/`.
+
+## Host profile for Lenz SQL's workspace — 2026-12-07
+
+Lenz SQL now hosts Lenz Code's whole view; the hosted-pane seams below were removed again and `code-core` gained a
+host profile (hidden commands and status items, SQL context and a marked range per file path). Baseline `a09ceac`
+(the same binaries as below) against the ticket 12 tree, normal release profiles, three rounds in alternating order
+(baseline first, candidate first, baseline first) of the same three collectors.
+
+- GUI warm launch median of 20: baseline 158.6, 160.4, 158.7 ms; candidate 157.6, 158.3, 159.6 ms. Fresh-cache
+  launch 158.7–159.7 against 157.1–158.7 ms. Ten tabs settled RSS 218.8–219.3 against 217.7–218.7 MiB.
+- GUI edit 15.9 ms in every run; Undo 2.2–2.3 ms and Save 13.3–13.4 ms in both.
+- TUI first content 12.9–14.8 against 13.6–14.7 ms; input first byte median 0.76–0.92 against 0.77–0.92 ms;
+  stress median 0.84–0.91 against 0.86–0.89 ms; idle CPU 0 in both; settled RSS 54.7–55.7 against 53.2–54.9 MiB.
+- No difference beyond the run-to-run spread. Stripped executables against the baseline: `lenz-code` +485 KiB,
+  `lenz-code-tui` +525 KiB (the SQLite dialect, the host profile and the `code-tui` library target together).
+
+Lenz SQL itself has no earlier baseline. Native macOS and Windows remain unmeasured. Raw samples are in ignored
+`perf-results/lenz-sql-12/`.
+
+## Editor seams for hosted panes — 2026-12-06
+
+The GUI's per-pane frame building and paint moved out of `ReaderView::render` into `pane_frame` and `paint_pane`,
+the TUI's source rows into `draw_source`, and `code-tui` became a library plus binary; `code-core` gained host-owned
+buffers. Baseline `a09ceac` against the candidate `4241074` (painter-only intermediate `d8aa073`; review fixes
+`85624d5` measured for launch only), normal release profiles, alternated on one machine:
+`code-launch-bench.py --trials 20` (perf-probe build), `code-tui-bench.py --lines 100000 --rounds 30
+--stress-seconds 10` and `code-editor-gui-bench.py --rounds 30`, three runs each, plus three more launch-only pairs.
+
+- GUI warm launch to readable, median of 20: baseline 154.3–160.5 ms, candidate 158.7–168.9 ms, with paired
+  differences +3.9, +9.7, +4.0, +2.1, +11.4, −1.8 ms, but those pairs always ran the baseline first. Four rounds in
+  rotated order (baseline, `d8aa073`, `85624d5`) measured 157.8–164.0, 157.6–162.7 and 157.5–167.3 ms (medians
+  159.7, 158.2 and 161.8), with per-round differences to the baseline of +0.7, +9.5, −0.8 and −2.2 ms for
+  `85624d5`: inconclusive, ranges overlap. Fresh-cache launch also overlapped.
+- Ten tabs settled RSS 219.3–220.8 MiB against 218.1–219.2 MiB; GUI edit 15.9 ms in every run. GUI Undo and Save
+  latencies are bimodal in both builds (Undo about 2 or 10 ms, Save about 5 or 13 ms), so they show no difference.
+- TUI first content 11.3–14.9 against 12.2–13.1 ms; input first byte median 0.71–0.86 against 0.57–0.64 ms; settled
+  RSS 54.6–55.4 against 54.2–55.2 MiB; peak 62.8–63.4 against 62.1–65.3 MiB.
+- Stripped executables: `lenz-code` +640 bytes, `lenz-code-tui` +9.7 KB.
+
+XDamage and PTY feedback are not physical display latency; RSS samples are not GPU memory or leak proof. Native
+macOS and Windows remain unmeasured. Raw samples are in ignored `perf-results/lenz-sql-01/`.
+
 ## Release 0.0.14 comparison layout — 2026-11-10
 
 The combined candidate `efe382d` failed the existing normal-release 100k-line
@@ -3011,3 +3151,33 @@ chunk's files one by one from a shared list; the third stays for visible work. S
 - **Not measured:** the desktop and terminal apps themselves (frames while indexing), time to syntax colours for a
   file opened while indexing (the probe times its load), a slow disk, native macOS.
 - **Not tried:** a third worker, a dedicated pool sized to the machine, larger chunks.
+
+## Lenz SQL notebooks: idle cost and Lenz Code preserved — 2026-12-07
+
+Baseline: the Lenz SQL app shell (empty window, no notebooks), whose Lenz Code equals the ticket before it. Change:
+SQLite notebooks with a hosted Lenz Code editor in the focused cell, plus shared popup painters and a wheel for
+hosted panes in Lenz Code. Release builds of both, one Linux machine; 3 rotated rounds for Lenz Code, 3 runs of
+10 s each for idle (after 3 s settling, private display or owned terminal). Raw samples in the ignored
+`perf-results/lenz-sql-03/`.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Lenz SQL desktop idle, CPU per 10 s | 0.01–0.02 s | 0.02 s (with a notebook, too) |
+| Lenz SQL desktop idle, wakeups per second | 66.5–66.6 | 66.7–67.0 |
+| Lenz SQL terminal idle, wakeups per second / bytes written per 10 s | 0 / 0 | 0.4 / 0 (one run; 50 bytes before the fix) |
+| Lenz Code launch to readable, median of 20 | 154.5–156.5 ms | 156.4–162.7 ms |
+| Lenz Code ten tabs, settled RSS | 213.2–214.1 MiB | 213.0–214.1 MiB |
+| Lenz Code terminal, first content / input median | 12.0–12.8 / 0.56–0.85 ms | 12.8–13.0 / 0.62–1.02 ms |
+| Lenz Code editor, edit / save median | 15.9 / 6.9–13.4 ms | 15.9 / 13.3–13.4 ms |
+| Lenz Code editor, RSS sample median | 204–210 MiB | 209–217 MiB |
+
+- **Fixed: terminal redraws while idle.** The hosted editor's 5 s tick woke the terminal app, which redrew the
+  screen each time (50 bytes per 10 s). It now draws only when something changed; the tick's own wakeups remain,
+  as in Lenz Code's terminal app.
+- **Caret blink: not measured.** The caret blinks (two repaints a second) only while the window is active and the
+  cell's editor has focus; the private display had no window manager, so the window was never active. The idle
+  rise of about 0.3 wakeups a second matches Lenz Code's 5 s tick instead.
+- **Inconclusive:** Lenz Code's launch was 2–7 ms slower in two of three rounds, and the editor workload's RSS
+  3–7 MiB higher with wide spread. Nothing changed runs at launch; further rounds were stopped before they
+  settled it. The demo app was open on the desktop during these rounds.
+- **Not measured:** notebook workloads (run, fetch, scroll of large results), memory of a long session, native macOS.

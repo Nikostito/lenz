@@ -61,7 +61,9 @@ for limits and concurrent-window behavior.
 Dependency definitions reveal the same lazy **Libraries** section as the GUI, including when no project folder
 is open. A single click selects a folder; click its arrow or double-click its name to expand or collapse it.
 Ctrl+Shift+E focuses the explorer; arrows expand or collapse folders and Enter opens a file. Left on a file or a
-closed folder closes the folder enclosing it and selects that folder, as in the desktop. Enter or a click on a file
+closed folder closes the folder enclosing it and selects that folder, as in the desktop. Two keys differ from the
+desktop's explorer: Right on a file opens it here (the desktop leaves it), and Page Up/Down page the explorer here (the
+desktop's reach the text). Enter or a click on a file
 opens it and leaves the keys in the explorer, as in the desktop; Esc gives them to the text. Below 36 columns,
 where the explorer cannot show beside the text, the opened file takes them. Drag the explorer's edge (the `│` in its last column) to resize it; the
 width is remembered and the text keeps at least 24 columns. With two panes, drag the divider (`│`, the first pane's
@@ -322,8 +324,8 @@ Formatting** (F10 or Find Action) writes it as it is. Lenz formats through the l
 the project configures is used when that server runs it.
 
 **SQL Dialect** (F10 → SQL, in both adapters) declares which SQL dialect an `.sql` file is written for.
-**Project SQL Dialect: PostgreSQL / DuckDB / Not Set** is the project default; **SQL Dialect for This File:
-PostgreSQL / DuckDB / Follow Project Default** overrides it for one file, including a file outside the open
+**Project SQL Dialect: PostgreSQL / DuckDB / SQLite / Not Set** is the project default; **SQL Dialect for This
+File: PostgreSQL / DuckDB / SQLite / Follow Project Default** overrides it for one file, including a file outside the open
 folder. The footer keeps the active choice visible next to the LSP status — `SQL: PostgreSQL (this file)`,
 `SQL: DuckDB (project)` or `SQL: not set` — and clicking it, or **SQL Dialect…**, shows the effective
 choice, the project default and what offline assistance this build has. An unset dialect stays unset: Lenz
@@ -664,6 +666,26 @@ Results panel and terminal differences from the desktop, by design of a characte
   the desktop's read `Stop`, `×`, `Hide`, `+`, `‹` and `›`. Both run the same commands. Native GUI text shaping and operating-system primary selection
 are not available in the terminal. The terminal restores raw mode, mouse/focus/paste reporting and the alternate
 screen when it exits normally or returns an I/O error; an uncatchable process kill cannot run cleanup.
+
+## Hosting Lenz Code's view
+
+Lenz SQL hosts Lenz Code's whole view, both adapters, on its consoles folder. `Command::SetHost` gives the session a
+host profile (`code_core::host::Host`): the command groups and commands it hides leave both command menus, Find
+Action, the toolbar, the tab, editor and explorer menus and the keymaps, and `Session::disabled` refuses them from any
+other path; a plain profile also hides Lenz Code's language server, SQL, Restricted, Logs and Details items and the start
+screen's heading and text, and the status bar's SQL item shows the host's text (`Command::SetHostStatus`). A profile
+with `panel` set draws its own panel on the left: Lenz Code's explorer, its toggle, width and entry commands are
+hidden (`State::shows_explorer`) while the folder still serves Quick Open. The host supplies each file's SQL dialect and
+catalog by path (`Command::SetHostSql`; Lenz Code's own SQL Dialect and metadata do not apply there) and marks a
+range of a file (`Command::SetHostMark`, Lenz SQL's running statement), painted under occurrence marks in both
+adapters. Files whose tab and status item take the theme's error colour are named with `Command::SetHostWarn`
+(Lenz SQL's Production consoles; `State::host_warned`, `State::host_warns_active`). Its run controls for a file (`Command::SetHostRuns`, each a `code_core::host::HostRun` line, mark and
+tooltip) replace that file's test controls in the test-run column of both adapters; a click on one starts no test
+run but counts in `State::host_run_click`, which the host acts on once per count. The terminal adapter's `code_tui::Editor` draws the view into a part of the host's screen, takes the
+events the host leaves it and runs Lenz Code's close flow on quit; the host enters and restores the terminal with
+`code_tui::take_terminal`. On the desktop the host places `ReaderView` in its own layout, gives it that area
+(`ReaderView::host_frame`) and its window's theme and close flow (`ReaderView::host_in`), and runs commands through
+`ReaderView::host_dispatch`. Lenz Code without a host is unchanged.
 
 ## Verification
 

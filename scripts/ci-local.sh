@@ -3,6 +3,8 @@
 #   scripts/ci-local.sh            # lint, panic-site ratchet, tests, GUI adapter tests, release build size
 #   LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh  # also lint the Windows build (docs/windows.md: Rust target, MinGW-w64)
 #   scripts/ci-local.sh --old-git  # also the core tests against git 2.30 (Debian bullseye) in podman or docker
+#   LENZ_CHECK_POSTGRES=1 scripts/ci-local.sh  # also Lenz SQL against a disposable PostgreSQL container (docker,
+#                                              openssl) and the OS keyring on a private Secret Service bus
 # Skip once with `git push --no-verify`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +21,7 @@ fi
 
 step "clippy, warnings as errors"
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test -- -D warnings
+cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test,sql-tui/gui-test -- -D warnings
 if [[ ${LENZ_CHECK_WINDOWS:-} == 1 ]]; then
     step "Windows x64 lint (docs/windows.md)"
     cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
@@ -29,6 +31,7 @@ step "panic-prone sites"
 python3 scripts/panic-sites.py
 python3 scripts/panic-sites.py --code
 python3 scripts/panic-sites.py --code-tui
+python3 scripts/panic-sites.py --sql
 step "tests"
 cargo test --workspace --locked
 # They read the whole process's memory, which concurrent tests' allocations skew.
@@ -39,14 +42,21 @@ cargo test -p lenz-content --lib --locked -- --ignored --exact --test-threads=1 
     highlight::tests::fold_parses_return_the_trees_memory_to_the_system \
     highlight::tests::selection_steps_return_the_trees_memory_to_the_system \
     syntax_arena::tests::ending_a_scope_returns_touched_pages
+if [[ ${LENZ_CHECK_POSTGRES:-} == 1 ]]; then
+    step "Lenz SQL: PostgreSQL in a disposable container, the keyring on a private bus"
+    LENZ_PG_TESTS=1 cargo test -p sql-core --lib --locked postgres::
+    scripts/sql-keyring-test.sh
+fi
 step "GUI adapter tests"
 cargo test -p lenz --features gui-test --locked gui_
 cargo test -p code-gui --features test-support --locked
 cargo test -p code-tui --features gui-test --locked
+cargo test -p sql-gui --locked
+cargo test -p sql-tui --features gui-test --locked
 step "collector tests"
 python3 -m unittest discover -s scripts -p 'test_*.py'
 step "standalone terminal release builds (without GUI features)"
-cargo build --release --locked -p lenz-tui -p code-tui
+cargo build --release --locked -p lenz-tui -p code-tui -p sql-tui
 step "release build and stripped size (≤ 85,000,000 bytes)"
 cargo build --release --locked -p lenz
 stripped=$(mktemp)

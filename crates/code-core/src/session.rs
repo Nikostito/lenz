@@ -155,6 +155,10 @@ pub const COMPLETIONS: usize = 64;
 pub const RECENT_ROOTS: usize = 10;
 /// How often idle language servers are checked and their memory sampled.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
+/// Why a command the host app hides does not run.
+pub const HOST_HIDDEN: &str = "Not available in this app";
+/// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
+pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
 pub const LOADING_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long a symbol search waits for the slowest server it asked.
@@ -232,6 +236,21 @@ pub enum Command {
     ChooseReplace { ticket: u64, choice: crate::save::ReplaceChoice },
     /// A new untitled document, retained in the focused pane.
     NewDocument,
+    /// A host app's view of the session (Lenz SQL): the commands it hides and whether Lenz Code's own status shows;
+    /// `None` is Lenz Code's own.
+    SetHost(Option<crate::host::Host>),
+    /// The SQL dialect and catalog snapshot the host supplies for the file at `path`: never read from settings or a
+    /// database, and not expired. Both `None` forget the file.
+    SetHostSql { path: PathBuf, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>> },
+    /// The range of the file at `path` the host marks (the running statement), or none.
+    SetHostMark { path: PathBuf, range: Option<std::ops::Range<usize>> },
+    /// The host's status item (its connection's state), shown where Lenz Code's SQL item goes.
+    SetHostStatus(String),
+    /// The run controls the host puts in the gutter of the file at `path`, in place of test controls; empty: none.
+    SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
+    /// The files the host warns about (Lenz SQL's Production connections): their tabs, and the host's status item
+    /// while one is active, take the error colour.
+    SetHostWarn(Vec<PathBuf>),
     /// Create a durable personal file in app-owned storage.
     NewScratch(String),
     /// A new scratch file of [`crate::scratch::KINDS`]`[kind]`, named `scratch_N.<extension>` (the next free N), opened
@@ -1072,10 +1091,12 @@ pub enum CommandId {
     /// This file's own SQL dialect choice, above the project default.
     SqlDialectPostgreSql,
     SqlDialectDuckDb,
+    SqlDialectSqlite,
     SqlDialectFollowProject,
     /// The open project's SQL dialect default.
     ProjectSqlDialectPostgreSql,
     ProjectSqlDialectDuckDb,
+    ProjectSqlDialectSqlite,
     ProjectSqlDialectUnset,
     /// Every command's chord, its preset origin and any binding an override displaced.
     Keymap,
@@ -1119,7 +1140,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 295] = [
+    pub const ALL: [CommandId; 297] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1375,9 +1396,11 @@ impl CommandId {
         Self::CloseChange,
         Self::SqlDialectPostgreSql,
         Self::SqlDialectDuckDb,
+        Self::SqlDialectSqlite,
         Self::SqlDialectFollowProject,
         Self::ProjectSqlDialectPostgreSql,
         Self::ProjectSqlDialectDuckDb,
+        Self::ProjectSqlDialectSqlite,
         Self::ProjectSqlDialectUnset,
         Self::Keymap,
         Self::KeymapIntelliJ,
@@ -1417,9 +1440,11 @@ impl CommandId {
             Self::CloseChange => "Close Change Inspector",
             Self::SqlDialectPostgreSql => "SQL Dialect for This File: PostgreSQL",
             Self::SqlDialectDuckDb => "SQL Dialect for This File: DuckDB",
+            Self::SqlDialectSqlite => "SQL Dialect for This File: SQLite",
             Self::SqlDialectFollowProject => "SQL Dialect for This File: Follow Project Default",
             Self::ProjectSqlDialectPostgreSql => "Project SQL Dialect: PostgreSQL",
             Self::ProjectSqlDialectDuckDb => "Project SQL Dialect: DuckDB",
+            Self::ProjectSqlDialectSqlite => "Project SQL Dialect: SQLite",
             Self::ProjectSqlDialectUnset => "Project SQL Dialect: Not Set",
             Self::Keymap => "Keymap…",
             Self::KeymapIntelliJ => "Keymap: IntelliJ (Default)",
@@ -2059,6 +2084,19 @@ pub struct Effect {
 
 /// The state adapters present.
 pub struct State {
+    /// A host app's view of the session (Lenz SQL); `None` for Lenz Code's own.
+    host: Option<crate::host::Host>,
+    /// The SQL context the host supplies per file.
+    host_sql: std::collections::HashMap<PathBuf, HostSql>,
+    /// The host's marked range (the running statement) and its file.
+    host_mark: Option<(PathBuf, std::ops::Range<usize>)>,
+    /// The host's status item.
+    host_status: String,
+    /// The files the host warns about.
+    host_warn: Vec<PathBuf>,
+    /// The host's run controls per file, by line, and the last one clicked: a count of clicks, its file and line.
+    host_runs: std::collections::HashMap<PathBuf, Vec<crate::host::HostRun>>,
+    host_run_click: Option<(u64, PathBuf, usize)>,
     /// The start screen's keyboard selection (see [`State::start_selected`]).
     start_selected: usize,
     /// The git branch of each recent project, as last read off the UI thread.
@@ -2365,6 +2403,12 @@ struct CurrentSource {
     saved: Option<SemanticSource>,
     draft: Option<crate::draft::Draft>,
     save: crate::save::State,
+}
+/// The SQL dialect and catalog a host supplies for one of its files.
+#[derive(Default, PartialEq)]
+struct HostSql {
+    dialect: Option<crate::sql_dialect::Dialect>,
+    catalog: Option<Arc<crate::sql_metadata::Catalog>>,
 }
 impl CurrentSource {
     fn pinned(&self) -> bool { self.untitled || self.save.status.busy() || self.save.status.blocked() || self.draft.as_ref().is_some_and(|draft| draft.dirty() || draft.can_undo() || draft.can_redo()) }
@@ -2736,6 +2780,40 @@ impl State {
     }
 
     fn source(&self, id: TabId) -> Option<&Arc<crate::text::TextSnapshot>> { Some(self.view(id)?.snapshot) }
+    /// The host app's view of the session (`None`: Lenz Code's own).
+    pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
+    /// Whether the host hides command `id` from menus and keys.
+    pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
+    /// Whether Lenz Code's own status items and start text stay hidden for the host's.
+    pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
+    /// The `duckdb_executable` setting: the DuckDB CLI to run instead of the one on `PATH`.
+    pub fn duckdb_executable(&self) -> Option<&Path> { self.settings.duckdb_executable.as_deref() }
+    /// Whether Lenz Code's explorer can show: a folder or library is open and no host draws its own panel there.
+    pub fn shows_explorer(&self) -> bool { self.has_tree() && !self.host.as_ref().is_some_and(|h| h.panel) }
+    /// The range of `tab` its host marks (the running statement).
+    pub fn host_mark(&self, tab: &Tab) -> Option<std::ops::Range<usize>> {
+        self.host_mark.as_ref().filter(|(path, _)| *path == tab.source).map(|(_, range)| range.clone())
+    }
+    /// Whether the host warns about the file `tab` shows: its title, and the host's status item while it is active,
+    /// take the error colour.
+    pub fn host_warned(&self, tab: &Tab) -> bool { self.host_warn.contains(&tab.source) }
+    /// Whether the host warns about the active tab's file.
+    pub fn host_warns_active(&self) -> bool { self.active().is_some_and(|t| self.host_warned(t)) }
+    /// The host's run control last clicked: how many were clicked so far (a host acts on each count once), its file and
+    /// its 0-based line.
+    pub fn host_run_click(&self) -> Option<(u64, &Path, usize)> {
+        self.host_run_click.as_ref().map(|(n, path, line)| (*n, path.as_path(), *line))
+    }
+    /// Tab `id`'s run controls from the host, when it supplied any for its file.
+    pub(crate) fn host_runs(&self, id: TabId) -> Option<&[crate::host::HostRun]> {
+        let tab = self.tabs.iter().find(|t| t.id == id)?;
+        self.host_runs.get(&tab.source).map(Vec::as_slice)
+    }
+    /// Tab `id`'s SQL context from the host (`None`: no host, or none supplied for its file).
+    fn host_sql(&self, id: TabId) -> Option<&HostSql> {
+        let tab = self.tabs.iter().find(|t| t.id == id)?;
+        self.host_sql.get(&tab.source)
+    }
     fn location(&self, tab: &Tab) -> Location { tab.location(self.source(tab.id).map(Arc::as_ref)) }
 
     fn current(&self) -> Option<Arc<crate::text::TextSnapshot>> {
@@ -2823,12 +2901,6 @@ impl State {
     /// Cached project and library rows, with stable identities shared by both explorers.
     pub fn tree_rows(&self) -> impl DoubleEndedIterator<Item = &project::TreeRow> + Clone {
         self.project.as_ref().map_or(&[][..], |p| p.rows()).iter().chain(self.libraries.rows()).chain(self.archive_tree.rows().iter())
-    }
-    /// The row of the folder enclosing tree row `at` (Left on a file or a closed folder closes it); `None` at the top.
-    pub fn tree_parent(&self, at: usize) -> Option<usize> {
-        let depth = self.tree_rows().nth(at)?.depth.checked_sub(1)?;
-        // rows run depth-first: the nearest earlier row one level up is the enclosing folder
-        self.tree_rows().take(at).enumerate().filter(|(_, r)| r.depth == depth && r.dir == Some(true)).last().map(|(i, _)| i)
     }
     pub fn has_tree(&self) -> bool { self.project.is_some() || !self.libraries.rows().is_empty() || !self.archive_tree.rows().is_empty() }
     pub fn archive_tree(&self) -> &crate::archive_tree::Tree { &self.archive_tree }
@@ -3008,6 +3080,8 @@ impl State {
         self.sql_dialect_for(self.active()?)
     }
     fn sql_dialect_for(&self, tab: &Tab) -> Option<crate::sql_dialect::Selection> {
+        // A host's files take only the dialect it supplies; Lenz Code's per-file and project choices do not apply.
+        if self.host.is_some() { return Some(crate::sql_dialect::Selection::resolve(self.host_sql(tab.id).and_then(|h| h.dialect), None)); }
         let file = if tab.is_file() { self.settings.sql_dialects.get(&tab.source).copied() } else { None };
         let project = self.project.as_ref().filter(|p| tab.source.starts_with(p.root())).and(self.project_preferences());
         Some(crate::sql_dialect::Selection::resolve(file, project.and_then(|p| p.sql_dialect)))
@@ -3111,20 +3185,22 @@ impl State {
                 Some(indent == match id { CommandId::IndentTabs => Some(Indent::Tabs), CommandId::IndentTwoSpaces => Some(Indent::Spaces(2)), CommandId::IndentFourSpaces => Some(Indent::Spaces(4)), _ => None })
             }
             CommandId::FormatOnSave => Some(self.project_preferences()?.format_on_save),
-            CommandId::SqlDialectFollowProject | CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb => {
+            CommandId::SqlDialectFollowProject | CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb | CommandId::SqlDialectSqlite => {
                 self.active().filter(|t| t.is_file())?;
                 let file = self.sql_dialect_override();
                 Some(match id {
                     CommandId::SqlDialectPostgreSql => file == Some(crate::sql_dialect::Dialect::PostgreSql),
                     CommandId::SqlDialectDuckDb => file == Some(crate::sql_dialect::Dialect::DuckDb),
+                    CommandId::SqlDialectSqlite => file == Some(crate::sql_dialect::Dialect::Sqlite),
                     _ => file.is_none(),
                 })
             }
-            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectUnset => {
+            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectSqlite | CommandId::ProjectSqlDialectUnset => {
                 let dialect = self.project_preferences()?.sql_dialect;
                 Some(match id {
                     CommandId::ProjectSqlDialectPostgreSql => dialect == Some(crate::sql_dialect::Dialect::PostgreSql),
                     CommandId::ProjectSqlDialectDuckDb => dialect == Some(crate::sql_dialect::Dialect::DuckDb),
+                    CommandId::ProjectSqlDialectSqlite => dialect == Some(crate::sql_dialect::Dialect::Sqlite),
                     _ => dialect.is_none(),
                 })
             }
@@ -3574,7 +3650,10 @@ const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, o
 /// `lenz-diff`; in a Cargo build folder (marked by Cargo's `CACHEDIR.TAG` above the profile folder), where `lenz-code`
 /// runs straight from `target/release`, it keeps its build name `lenz` (`lenz-tui`). Only there: installed, `lenz` is
 /// the launcher.
-pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> {
+pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> { lenz_diff_beside(exe, terminal, what, "Lenz Code") }
+
+/// [`lenz_diff`] for the Lenz app `app` running as `exe`, which its messages name.
+pub fn lenz_diff_beside(exe: &Path, terminal: bool, what: &str, app: &str) -> Result<String, String> {
     // The build name is also the Cargo package's.
     let (installed, built) = if terminal { ("lenz-diff-tui", "lenz-tui") } else { ("lenz-diff", "lenz") };
     let program = exe.with_file_name(installed);
@@ -3583,11 +3662,11 @@ pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String
     }
     let cargo = exe.parent().and_then(Path::parent).is_some_and(|target| target.join("CACHEDIR.TAG").is_file());
     if !cargo {
-        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()));
+        return Err(format!("{what}: Lenz Diff is not beside {app} ({}); reinstall Lenz", program.display()));
     }
     let program = exe.with_file_name(built);
     if !program.is_file() {
-        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); build it with `cargo build --release -p {built}`", program.display()));
+        return Err(format!("{what}: Lenz Diff is not beside {app} ({}); build it with `cargo build --release -p {built}`", program.display()));
     }
     Ok(program.to_string_lossy().into_owned())
 }
@@ -3652,6 +3731,13 @@ impl Session {
             comparison_seq: 0,
             id: crate::close::SessionId::allocate(), external_seq: 0, external_pending: None, reconcile_seq: 0, reconcile: None, close_seq: 0, closing: None, closed: false, last_close: None, projects_info: crate::projects::Info { count: 1, position: 0, layout: crate::projects::Layout::Tabs }, mac_shortcuts: false, line_clipboard: None, open_prompt: None, open_project_seq: 0, project_tab_request: None,
             state: State {
+                host: None,
+                host_sql: Default::default(),
+                host_mark: None,
+                host_status: String::new(),
+                host_warn: Vec::new(),
+                host_runs: Default::default(),
+                host_run_click: None,
                 start_selected: 0,
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
@@ -3919,13 +4005,39 @@ impl Session {
         self.state.view(t.id).is_none_or(|v| v.folds().is_none()).then_some("Folds are not ready yet")
     }
 
-    pub fn actions(&self) -> Vec<Action> {
-        CommandId::ALL.iter().map(|&id| self.menu_action(id)).collect()
+    /// `entries` without the commands a host hides, and without a separator left first, last or doubled.
+    pub(crate) fn shown_entries(&self, entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+        if self.state.host.is_none() { return entries; }
+        let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry {
+                MenuEntry::Command(id) if self.state.hidden(id) => {}
+                MenuEntry::Separator if out.last().is_none_or(|e| matches!(e, MenuEntry::Separator)) => {}
+                entry => out.push(entry),
+            }
+        }
+        if matches!(out.last(), Some(MenuEntry::Separator)) { out.pop(); }
+        out
     }
 
-    /// The full command menu's rows in both adapters: every command, grouped ([`CommandId::grouped`]).
+    /// Whether menu group `g` holds a command the host does not hide, itself or in a group under it.
+    pub(crate) fn group_shown(&self, g: crate::actions::CommandGroup) -> bool {
+        let under = |mut group: crate::actions::CommandGroup| loop {
+            if group == g { return true; }
+            match group.parent() { Some(parent) => group = parent, None => return false }
+        };
+        CommandId::ALL.iter().any(|&id| !self.state.hidden(id) && under(id.group()))
+    }
+
+    /// Every command the menus offer: all of Lenz Code's, less those a host hides.
+    pub fn actions(&self) -> Vec<Action> {
+        CommandId::ALL.iter().filter(|&&id| !self.state.hidden(id)).map(|&id| self.menu_action(id)).collect()
+    }
+
+    /// The full command menu's rows in both adapters: every command, grouped ([`CommandId::grouped`]), less those a
+    /// host hides.
     pub fn command_menu(&self) -> Vec<Action> {
-        CommandId::grouped().into_iter().map(|id| self.menu_action(id)).collect()
+        CommandId::grouped().into_iter().filter(|&id| !self.state.hidden(id)).map(|id| self.menu_action(id)).collect()
     }
 
     fn menu_action(&self, id: CommandId) -> Action {
@@ -3950,6 +4062,7 @@ impl Session {
 
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
+        if self.state.hidden(id) { return Some(HOST_HIDDEN); }
         if self.state.explorer.selected.as_deref().is_some_and(|path| self.state.archive_tree.is_virtual(path)) && matches!(id,
             CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
             | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently | CommandId::CopyExplorerEntry | CommandId::PasteExplorerEntry) {
@@ -3980,7 +4093,7 @@ impl Session {
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
-            CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.has_tree()).then_some("No folder or library is open"),
+            CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
             CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().shown()).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
@@ -3989,7 +4102,7 @@ impl Session {
                 _ => None,
             },
             CommandId::FoldersFirst | CommandId::AllByName => ((id == CommandId::FoldersFirst) == self.state.settings.folders_first).then_some("Already sorted this way"),
-            CommandId::ToggleExplorer => (!self.state.has_tree()).then_some("No folder or library is open"),
+            CommandId::ToggleExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::LocateFile => match self.state.active() {
                 None => Some("No file is open"),
                 _ if self.state.active_in_tree().is_none() => Some("The file is not in the explorer"),
@@ -4040,13 +4153,13 @@ impl Session {
             CommandId::InspectChange | CommandId::ShowChangeDiff | CommandId::RevertChange | CommandId::CloseChange => self.change_action_disabled(id),
             CommandId::ConfigureSqlMetadata | CommandId::ConnectSqlMetadata | CommandId::RefreshSqlMetadata | CommandId::DisconnectSqlMetadata => self.sql_metadata_disabled(id),
             CommandId::EditingPreferences | CommandId::SqlDialect => self.state.current_source().is_none().then_some("No file is open"),
-            CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb | CommandId::SqlDialectFollowProject => match self.state.active() {
+            CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb | CommandId::SqlDialectSqlite | CommandId::SqlDialectFollowProject => match self.state.active() {
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some("Save this document as a file first"),
                 Some(t) if !t.is_file() => Some("Only an opened file has a SQL dialect"),
                 Some(_) => None,
             },
-            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectUnset => {
+            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectSqlite | CommandId::ProjectSqlDialectUnset => {
                 self.state.project.is_none().then_some("Open a folder to choose its SQL dialect")
             }
             CommandId::RebuildIndex => if self.state.project.is_none() { Some("Open a project folder first") } else if self.index_rebuilding { Some("The project index is being cleared") } else { None },
@@ -4491,7 +4604,11 @@ impl Session {
     }
 
     /// The active SQL file's dialect for a status bar (`None`: the file is not SQL). An unset dialect stays visible.
-    pub fn sql_dialect_label(&self) -> Option<String> { self.state.sql_dialect_label().map(|s| format!("{s} · {}", self.sql_metadata_status())) }
+    /// Under a plain host, the host's own status item instead (`None` while it is empty).
+    pub fn sql_dialect_label(&self) -> Option<String> {
+        if self.state.plain() { return Some(self.state.host_status.clone()).filter(|s| !s.is_empty()); }
+        self.state.sql_dialect_label().map(|s| format!("{s} · {}", self.sql_metadata_status()))
+    }
 
     /// The active file's SQL dialect, its project default and what can assist it, each with its source, for either
     /// adapter. Settings and paths only: never document contents, credentials or a connection.
@@ -4713,7 +4830,8 @@ impl Session {
 
     /// The context menu for the active tab: navigation and copying for text; for an image or a Markdown preview
     /// only its path and its place in the explorer. Then opening elsewhere, comparing and splitting.
-    pub fn context_menu(&self) -> Vec<MenuEntry> {
+    pub fn context_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.context_menu_entries()) }
+    fn context_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         let tab = self.state.active();
         if tab.is_some_and(|tab| tab.csv.is_some()) {
@@ -4761,7 +4879,8 @@ impl Session {
 
     /// The explorer's row menu, shared by both adapters: what can be made in the highlighted folder, and what can be
     /// done with the highlighted entry.
-    pub fn tree_menu(&self) -> Vec<MenuEntry> {
+    pub fn tree_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.tree_menu_entries()) }
+    fn tree_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
             C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
@@ -5397,6 +5516,40 @@ impl Session {
             Command::SaveAs { tab, path } => self.save_as(tab, path),
             Command::ChooseReplace { ticket, choice } => self.choose_replace(ticket, choice),
             Command::NewDocument => self.new_document(),
+            Command::SetHost(host) => {
+                let changed = self.state.host != host;
+                if host.is_none() {
+                    // Lenz Code's own again: nothing the host supplied stays.
+                    let s = &mut self.state;
+                    (s.host_sql, s.host_runs, s.host_mark, s.host_warn, s.host_run_click) = Default::default();
+                    s.host_status.clear();
+                }
+                self.state.host = host;
+                if changed { self.sql_generation += 1; self.sql_context_changed(); }
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostSql { path, dialect, catalog } => self.set_host_sql(path, dialect, catalog),
+            Command::SetHostStatus(status) => {
+                let changed = self.state.host_status != status;
+                self.state.host_status = status;
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostWarn(files) => {
+                let changed = self.state.host_warn != files;
+                self.state.host_warn = files;
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostRuns { path, runs } => {
+                let changed = self.state.host_runs.get(&path).map_or(!runs.is_empty(), |old| *old != runs);
+                if runs.is_empty() { self.state.host_runs.remove(&path); } else { self.state.host_runs.insert(path, runs); }
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostMark { path, range } => {
+                let mark = range.map(|r| (path, r));
+                let changed = self.state.host_mark != mark;
+                self.state.host_mark = mark;
+                Effect { repaint: changed, ..Effect::default() }
+            }
             Command::NewScratch(name) => self.new_scratch(name),
             Command::NewScratchFile(kind) => self.new_scratch_file(kind),
             Command::OpenScratch(path) => self.open_scratch(path),
@@ -11283,6 +11436,7 @@ impl Session {
 
     /// The welcome screen's tip, with the project-tab keys as this keymap and platform spell them.
     pub fn welcome_tip(&self) -> String {
+        if self.state.plain() { return String::new(); }
         crate::start::tip(self.key_hint(CommandId::NextProjectTab).as_deref(), self.key_hint(CommandId::PreviousProjectTab).as_deref())
     }
 
@@ -11302,9 +11456,9 @@ impl Session {
         });
     }
 
-    /// The command this key press runs under the current keymap, if any.
+    /// The command this key press runs under the current keymap, if any; none for a command the host hides.
     pub fn key_command(&self, press: &keymap::KeyPress) -> Option<CommandId> {
-        self.keymap.command(press)
+        self.keymap.command(press).filter(|&id| !self.state.hidden(id))
     }
 
     fn set_keymap_preset(&mut self, preset: KeymapPreset) -> Effect {
@@ -11409,6 +11563,7 @@ impl Session {
         let said = match dialect {
             Some(Dialect::PostgreSql) => "PostgreSQL",
             Some(Dialect::DuckDb) => "DuckDB",
+            Some(Dialect::Sqlite) => "SQLite",
             None => "follows the project default",
         };
         self.state.messages.push(format!("SQL dialect for {name}: {said}"));

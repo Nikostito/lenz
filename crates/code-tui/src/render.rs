@@ -205,7 +205,7 @@ impl SourceIdentity {
             top: (tab.top_line(), tab.top_row()), column: tab.column(), cols: state.wrap_cols(tab),
             size: state.text_size(tab.pane()), visible: view.visible(),
             breadcrumbs: state.breadcrumbs(), split: state.split(),
-            explorer: app.tree_shown && state.has_tree(), results: state.results().is_some(),
+            explorer: app.tree_shown && state.shows_explorer(), results: state.results().is_some(),
             terminal: state.terminal().shown(),
             rendering: SourceRendering::new(view), image_source: tab.image_source(),
             hints: view.inlay_hints().cloned(), declarations: view.declarations_handle().cloned(),
@@ -222,7 +222,7 @@ impl SourceIdentity {
             && self.cols == state.wrap_cols(tab) && self.size == state.text_size(tab.pane())
             && Arc::ptr_eq(&self.visible, &view.visible())
             && self.breadcrumbs == state.breadcrumbs() && self.split == state.split()
-            && self.explorer == (app.tree_shown && state.has_tree())
+            && self.explorer == (app.tree_shown && state.shows_explorer())
             && self.results == state.results().is_some()
             && self.terminal == state.terminal().shown()
             && self.rendering.matches(view) && self.image_source == tab.image_source()
@@ -537,8 +537,8 @@ impl App {
             && (self.session.state().active().is_none() || area.width < 36 && self.focus == Focus::Tree
                 && self.session.state().tree_rows().nth(self.tree_at).is_some_and(|row| self.session.state().archive_tree().is_virtual(&row.path)));
         let tree_width =
-            if self.tree_shown && self.session.state().has_tree() && archive_browser { body.width }
-            else if self.tree_shown && self.session.state().has_tree() && area.width >= 36 {
+            if self.tree_shown && self.session.state().shows_explorer() && archive_browser { body.width }
+            else if self.tree_shown && self.session.state().shows_explorer() && area.width >= 36 {
                 let dragged = self.explorer_drag.or_else(|| self.session.state().layout().explorer_columns.map(|w| w.min(u32::from(u16::MAX)) as u16));
                 dragged.map_or((area.width / 4).clamp(16, 32), |w| w.clamp(12, area.width - 24))
             } else {
@@ -805,10 +805,13 @@ impl App {
             line(frame.buffer_mut(), rect, &code_core::chrome::ellipsize(&message, rect.width as usize), style(p.fg, p.status_bg));
             return;
         }
-        let log_width = 10.min(area.width.saturating_sub(commands_width));
+        // A host (Lenz SQL) presents its own status: no log item.
+        let log_width = if self.session.state().plain() { 0 } else { 10.min(area.width.saturating_sub(commands_width)) };
         let log_rect = Rect::new(commands_rect.x.saturating_sub(log_width), area.y, log_width, 1);
-        line(frame.buffer_mut(), log_rect, &format!("Logs ({})", self.session.state().activity_log().len()), style(p.accent, p.status_bg));
-        geometry.controls.push((CommandId::ToggleActivityLog, log_rect));
+        if log_width > 0 {
+            line(frame.buffer_mut(), log_rect, &format!("Logs ({})", self.session.state().activity_log().len()), style(p.accent, p.status_bg));
+            geometry.controls.push((CommandId::ToggleActivityLog, log_rect));
+        }
         // "Details" left of the log: Status Details (Shift+F2), named where it can be found; narrow terminals keep the
         // key and the menus.
         let details_width = if area.width >= 120 { 8u16 } else { 0 };
@@ -828,7 +831,7 @@ impl App {
         let available = area.width.saturating_sub(commands_width + log_width + details_width + results_width);
         let state = self.session.state();
         let (server_label, server_action) = self.session.language_server_control();
-        let lsp = format!(" {server_label} [F2] ");
+        let lsp = if server_label.is_empty() { String::new() } else { format!(" {server_label} [F2] ") };
         let sql = self.session.sql_dialect_label().map(|label| format!(" {label} ")).unwrap_or_default();
         let save_notice = area.width < 60 && state.active().and_then(|tab| state.view(tab.id()))
             .is_some_and(|view| view.save_status().message().is_some());
@@ -870,9 +873,7 @@ impl App {
             style(if attention { p.error } else { p.accent }, p.status_bg)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
-        geometry
-            .controls
-            .push((server_action, lsp_rect));
+        if !state.hidden(server_action) { geometry.controls.push((server_action, lsp_rect)); }
         // The SQL dialect the file is written for, including "not set": never assumed, always visible.
         let sql_width = if save_notice { 0 } else { (sql.width() as u16).min(available.saturating_sub(lsp_width) / 2) };
         let sql_rect = Rect::new(lsp_rect.right(), area.y, sql_width, 1);
@@ -881,9 +882,10 @@ impl App {
                 frame.buffer_mut(),
                 sql_rect,
                 &code_core::chrome::ellipsize(&sql, sql_width as usize),
-                style(p.accent, p.status_bg).add_modifier(Modifier::UNDERLINED),
+                // A host's warning about the active file (Lenz SQL's Production connections) colours it.
+                style(if state.host_warns_active() { p.error } else { p.accent }, p.status_bg).add_modifier(Modifier::UNDERLINED),
             );
-            geometry.controls.push((CommandId::SqlDialect, sql_rect));
+            if !state.hidden(CommandId::SqlDialect) { geometry.controls.push((CommandId::SqlDialect, sql_rect)); }
         }
         // "Restricted" while the open folder is not trusted (Lenz runs no code from it), in the message's room: a click
         // opens the folder-trust dialog.
@@ -944,90 +946,44 @@ impl App {
             )
             .add_modifier(Modifier::BOLD),
         );
+        // A moved highlight comes into view; a wheel-scrolled view keeps it where it is.
         let rows = self.session.state().tree_rows();
-        clamp_moved(
-            &mut self.tree_at,
-            &mut self.tree_top,
-            &mut self.tree_seen,
-            rows.clone().count(),
-            area.height.saturating_sub(1) as usize,
-        );
-        for (i, entry) in rows
-            .enumerate()
-            .skip(self.tree_top)
-            .take(area.height.saturating_sub(1) as usize)
-        {
-            let marked = self.session.state().tree_marks().contains(&entry.path);
-            let bg = if i == self.tree_at && self.focus == Focus::Tree {
-                p.selected_bg
-            } else if marked {
-                p.fold_bg
-            } else {
-                p.sidebar_bg
-            };
-            let r = row(area, (i - self.tree_top + 1) as u16);
-            fill(frame.buffer_mut(), r, style(p.fg, bg));
-            let mark = match entry.dir {
-                Some(true) => "▾",
-                Some(false) => "▸",
-                None => " ",
-            };
-            let icon = match entry.dir {
-                Some(open) => lenz_content::file_icons::folder(open),
-                None => lenz_content::file_icons::file(&entry.name),
-            };
-            let name = icon.label(self.nerd_icons(), &entry.name);
-            let error = self.session.state().row_problem_count(entry) > 0;
-            line(
-                frame.buffer_mut(),
-                r,
-                &format!(" {}{mark} {}", "  ".repeat(entry.depth.min(20)), name),
-                style(self.session.state().row_tone(entry).color(p), bg).add_modifier(
-                    if i == self.tree_at && self.focus == Focus::Tree {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    },
-                ),
-            );
-            let prefix = format!(" {}{mark} {}", "  ".repeat(entry.depth.min(20)), icon.label(self.nerd_icons(), ""));
-            let name_x = r.x.saturating_add(unicode_width::UnicodeWidthStr::width(prefix.as_str()) as u16);
-            for range in self.session.state().explorer_search().ranges(&entry.name) {
-                let Some(matched) = entry.name.get(range.clone()) else { continue };
-                let x = name_x.saturating_add(unicode_width::UnicodeWidthStr::width(entry.name.get(..range.start).unwrap_or_default()) as u16);
-                if x < r.right() {
-                    line(frame.buffer_mut(), Rect { x, width: r.right() - x, ..r }, matched, style(p.bg, p.accent).add_modifier(Modifier::BOLD));
-                }
+        let (len, height) = (rows.clone().count(), area.height.saturating_sub(1) as usize);
+        let moved = self.tree_at.min(len.saturating_sub(1)) != self.tree_seen;
+        self.tree_at = self.tree_at.min(len.saturating_sub(1));
+        self.tree_top = lenz_content::tree::scroll(self.tree_top, self.tree_at, len, height, moved);
+        self.tree_seen = self.tree_at;
+        let state = self.session.state();
+        let visible: Vec<_> = rows.enumerate().skip(self.tree_top).take(height)
+            .map(|(i, entry)| (i, entry, state.explorer_search().ranges(&entry.name).collect::<Vec<_>>())).collect();
+        // At the row's end, right to left: the Compare Selected check, the Git status letter (its color is extra), the
+        // unsaved-draft mark and the problems mark.
+        let painted = visible.iter().map(|(i, entry, highlight)| {
+            let marked = state.tree_marks().contains(&entry.path);
+            lenz_content::tree::Row {
+                id: &entry.path,
+                depth: entry.depth,
+                label: &entry.name,
+                icon: match entry.dir {
+                    Some(open) => lenz_content::file_icons::folder(open),
+                    None => lenz_content::file_icons::file(&entry.name),
+                },
+                expanded: entry.dir,
+                tone: state.row_tone(entry).color(p),
+                highlight,
+                selected: *i == self.tree_at,
+                marked,
+                ends: [
+                    marked.then_some(("✓", p.fg)),
+                    state.row_status(entry).map(|s| (s.letter(), s.color(p))),
+                    state.row_dirty(entry).then_some(("●", p.accent)),
+                    (state.row_problem_count(entry) > 0).then_some(("•", p.error)),
+                ],
+                disabled: None,
             }
-            // At the row's end, right to left: the Compare Selected check, the Git status letter (its color is
-            // extra), and the unsaved-draft mark; each over the name if it is long.
-            let state = self.session.state();
-            let marks = [
-                marked.then_some(("✓", p.fg)),
-                state.row_status(entry).map(|s| (s.letter(), s.color(p))),
-                state.row_dirty(entry).then_some(("●", p.accent)),
-                error.then_some(("•", p.error)),
-            ];
-            // Each mark keeps a blank cell on both sides, so a long name never runs into or past it.
-            let mut at = r.right().saturating_sub(2);
-            let mut drawn = false;
-            for (symbol, fg) in marks.into_iter().flatten() {
-                if at <= r.x {
-                    break;
-                }
-                frame.buffer_mut()[(at, r.y)].set_symbol(symbol).set_style(style(fg, bg));
-                frame.buffer_mut()[(at + 1, r.y)].set_symbol(" ");
-                drawn = true;
-                at -= 2;
-            }
-            if drawn && at + 1 > r.x {
-                frame.buffer_mut()[(at + 1, r.y)].set_symbol(" ");
-            }
-            let icon_x = r.x.saturating_add(3 + 2 * entry.depth.min(20) as u16);
-            if self.nerd_icons() && icon_x < r.right() {
-                frame.buffer_mut()[(icon_x, r.y)].set_fg(color(icon.color_on(p, bg)));
-            }
-        }
+        });
+        let list = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+        lenz_terminal_ui::tree::paint(frame.buffer_mut(), list, painted, p, self.focus == Focus::Tree, self.nerd_icons());
     }
 
     /// The results list's width in a panel `width` wide: a share of it while the preview sits beside the list (64
@@ -2048,7 +2004,11 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
 fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
-    let bars = 1 + u16::from(state.breadcrumbs());
+    text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()))
+}
+
+/// [`text_area`] under `bars` rows of the pane's own bars.
+fn text_below(state: &State, pane: u8, area: Rect, bars: u16) -> Rect {
     let view = state.shown(pane).and_then(|t| Some((t, state.view(t.id())?)));
     let gutter = view
         .as_ref()
@@ -2094,7 +2054,8 @@ fn draw_start(frame: &mut ratatui::Frame, app: &App, items: &[StartItem], geomet
     let x = pane.x + (pane.width - w) / 2;
     let bottom = pane.bottom();
     // A short pane gives its rows to the commands: the name and tagline only show with room for the Start rows too.
-    let compact = (pane.height as usize) < items.len().min(4) + 6;
+    // A host (Lenz SQL) has its own name: no Lenz Code heading.
+    let compact = app.session.state().plain() || (pane.height as usize) < items.len().min(4) + 6;
     let mut y = if compact { pane.y } else { pane.y.saturating_add(1) };
     let buf = frame.buffer_mut();
     let put = |buf: &mut Buffer, y: u16, x: u16, text: &str, width: u16, st: Style| { if y < bottom && width > 0 { buf.set_stringn(x, y, text, width as usize, st); } };
@@ -2289,7 +2250,10 @@ fn draw_pane(
             r,
             &text,
             style(
-                if Some(tab.id()) == active {
+                // A host's warning (Lenz SQL's Production connections) colours the title.
+                if state.host_warned(tab) {
+                    p.error
+                } else if Some(tab.id()) == active {
                     p.accent
                 } else {
                     p.dim
@@ -2560,6 +2524,17 @@ fn draw_pane(
             Rendering::Source => {}
         }
     }
+    draw_source(frame.buffer_mut(), &app.session, &app.source_cache, pane, area, &mut geometry, p);
+    geometry
+}
+
+/// Pane `pane`'s source text in `geometry.text`, its gutter from `area.x`: the rows, sticky lines and marks, without
+/// a tab strip or breadcrumbs. Layout work it finds missing is queued in `cache`.
+#[allow(clippy::too_many_arguments)]
+fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &std::cell::RefCell<crate::source::Cache>, pane: u8, area: Rect, geometry: &mut PaneGeometry, p: &Palette) {
+    let state = session.state();
+    let Some(tab) = state.shown(pane) else { return };
+    let Some(view) = state.view(tab.id()) else { return };
     let cols = state.wrap_cols(tab);
     use code_core::layout::Query;
     let (sticky, sticky_pending) = if state.sticky_scroll() {
@@ -2585,19 +2560,19 @@ fn draw_pane(
     if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier); }
     if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3); }
     if rows.is_empty() && layout.pending.is_some() {
-        line(frame.buffer_mut(), geometry.text, "Preparing text…", style(p.dim, p.bg));
+        line(buf, geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
     let mut extent = Some(0usize);
     for (n, r) in rows.iter().enumerate() {
         let y = geometry.text.y + n as u16;
-        let native = native_source_row(app, pane, &view, r, cols, geometry.text.width);
+        let native = native_source_row(session, cache, pane, &view, r, cols, geometry.text.width);
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
         let control = controls.binary_search_by_key(&r.line, |c| c.line).ok().filter(|_| r.index == 0).and_then(|i| controls.get(i));
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = marks.binary_search_by_key(&r.line, |m| m.line as usize).ok().filter(|_| r.index == 0).map(|i| marks[i]);
         if let Some(m) = mark { geometry.marks.push((y, m)); }
         draw_source_row(
-            frame.buffer_mut(),
+            buf,
             state,
             &view,
             r,
@@ -2616,17 +2591,17 @@ fn draw_pane(
     // Past the last line the number column keeps its background down the pane, without numbers.
     if layout.pending.is_none() {
         for y in geometry.text.y + rows.len() as u16..geometry.text.bottom() {
-            fill(frame.buffer_mut(), Rect::new(area.x, y, geometry.text.x.saturating_sub(area.x), 1), style(p.num_fg, p.gutter_bg));
+            fill(buf, Rect::new(area.x, y, geometry.text.x.saturating_sub(area.x), 1), style(p.num_fg, p.gutter_bg));
         }
     }
     for pinned in sticky.iter() {
         let r = match view.layout_row(pinned.line, 0, cols) {
             Query::Ready(Some(row)) => row,
             Query::Ready(None) => continue,
-            Query::Pending(work) => { app.source_cache.borrow_mut().layout(pane, tab.id(), work); continue; }
+            Query::Pending(work) => { cache.borrow_mut().layout(pane, tab.id(), work); continue; }
         };
         let y = geometry.text.y + pinned.row as u16;
-        let native = native_source_row(app, pane, &view, &r, cols, geometry.text.width);
+        let native = native_source_row(session, cache, pane, &view, &r, cols, geometry.text.width);
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
         geometry.hits.retain(|h| h.y != y);
         geometry.rows.retain(|(cy, ..)| *cy != y);
@@ -2638,10 +2613,10 @@ fn draw_pane(
         if let Some(m) = mark { geometry.marks.push((y, m)); }
         // The pinned line covers the whole row: nothing of the scrolled line beneath shows past its end.
         let row = Rect::new(area.x, y, geometry.text.right().saturating_sub(area.x), 1);
-        ratatui::widgets::Widget::render(ratatui::widgets::Clear, row, frame.buffer_mut());
-        fill(frame.buffer_mut(), row, style(p.fg, p.header_bg));
+        ratatui::widgets::Widget::render(ratatui::widgets::Clear, row, buf);
+        fill(buf, row, style(p.fg, p.header_bg));
         draw_source_row(
-            frame.buffer_mut(),
+            buf,
             state,
             &view,
             &r,
@@ -2657,34 +2632,33 @@ fn draw_pane(
         );
         geometry.rows.push((y, r.line, r.index));
     }
-    mark_problems(frame.buffer_mut(), state, tab.id(), &geometry.hits, p);
+    mark_problems(buf, state, tab.id(), &geometry.hits, p);
     if let Some(work) = layout.pending.or(sticky_pending) {
-        app.source_cache.borrow_mut().layout(pane, tab.id(), work);
+        cache.borrow_mut().layout(pane, tab.id(), work);
     }
     if layout_complete && let Some(extent) = extent {
-        app.source_cache.borrow_mut().clamp(app.session.native_viewport(pane), &view, geometry.text.width as usize, extent);
+        cache.borrow_mut().clamp(session.native_viewport(pane), &view, geometry.text.width as usize, extent);
     }
-    geometry
 }
 
-fn native_source_row(app: &App, pane: u8, view: &View<'_>, row: &code_core::layout::Row, cols: Option<usize>, width: u16) -> Option<crate::source::Row> {
+fn native_source_row(session: &code_core::session::Session, cache: &std::cell::RefCell<crate::source::Cache>, pane: u8, view: &View<'_>, row: &code_core::layout::Row, cols: Option<usize>, width: u16) -> Option<crate::source::Row> {
     if cols.is_none() {
-        return Some(app.source_cache.borrow_mut().row(pane, view, row.line, view.tab().column(), width as usize, app.session.projection(pane).map(AsRef::as_ref), app.session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line)));
+        return Some(cache.borrow_mut().row(pane, view, row.line, view.tab().column(), width as usize, session.projection(pane).map(AsRef::as_ref), session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line)));
     }
-    let held = app.source_cache.borrow().cursor(pane, view, row.line, row.display.start);
+    let held = cache.borrow().cursor(pane, view, row.line, row.display.start);
     let cursor = if let Some(cursor) = held { cursor } else {
         match view.layout_cursor(row.line, row.display.start, cols) {
             code_core::layout::Query::Ready(cursor) => cursor?,
-            code_core::layout::Query::Pending(work) => { app.source_cache.borrow_mut().layout(pane, view.tab().id(), work); return None; }
+            code_core::layout::Query::Pending(work) => { cache.borrow_mut().layout(pane, view.tab().id(), work); return None; }
         }
     };
-    let goal = app.session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line).filter(|goal| {
+    let goal = session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line).filter(|goal| {
         match view.layout_position(goal.source, cols) {
             code_core::layout::Query::Ready(position) => position.is_some_and(|position| position.row == row.index),
-            code_core::layout::Query::Pending(work) => { app.source_cache.borrow_mut().layout(pane, view.tab().id(), work); false }
+            code_core::layout::Query::Pending(work) => { cache.borrow_mut().layout(pane, view.tab().id(), work); false }
         }
     });
-    Some(app.source_cache.borrow_mut().wrapped(pane, view, cursor, row.display.clone(), row.complete.then(|| row.end_byte()), view.tab().column(), row.indent, width as usize, app.session.projection(pane).map(AsRef::as_ref), goal))
+    Some(cache.borrow_mut().wrapped(pane, view, cursor, row.display.clone(), row.complete.then(|| row.end_byte()), view.tab().column(), row.indent, width as usize, session.projection(pane).map(AsRef::as_ref), goal))
 }
 
 struct SourceCell<'a> {
@@ -2866,6 +2840,7 @@ fn draw_source_row(
     let occurrences = (state.active().is_some_and(|a| a.id() == tab.id()))
         .then(|| state.occurrences())
         .flatten();
+    let mark = state.host_mark(tab);
     let skip = tab.column().saturating_sub(r.indent);
     let indent = r.indent.saturating_sub(tab.column()).min(area.width as usize);
     let mut end_x = area.x + indent as u16;
@@ -2881,6 +2856,9 @@ fn draw_source_row(
         let hint = cell.hint;
         if hint {
             st = style(p.dim, base).add_modifier(Modifier::ITALIC);
+        }
+        if !hint && mark.as_ref().is_some_and(|m| m.contains(&source)) {
+            st = st.bg(color(p.banner_bg));
         }
         if !hint && occurrences.is_some_and(|o| o.ranges.iter().any(|(r, _)| r.contains(&source))) {
             st = st.bg(color(p.fold_bg));

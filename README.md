@@ -9,7 +9,8 @@
 ![Lenz GUI comparing working-tree changes in a Rust project, with the changed files on the left and word-level highlights between the two sides](docs/images/gui-comparison.png)
 
 A native code editor, diff viewer, git client and merge tool, built in Rust.
-**Lenz Code** reads and edits code; **Lenz Diff** compares and merges. Both have native
+**Lenz Code** reads and edits code; **Lenz Diff** compares and merges; **Lenz SQL** runs SQL against
+databases in Lenz Code's editor. All have native
 windows and terminal adapters. The desktop apps use [GPUI](https://github.com/zed-industries/zed);
 the terminal uses [Ratatui](https://ratatui.rs) and has no GUI dependencies.
 
@@ -20,7 +21,7 @@ one window as tabs or side by side, rich Markdown previews and explorer speed se
 On Linux, the [integrated terminal](docs/code/terminal.md) adds independent shell tabs,
 selected-draft paste and quoted file-path drops for SQL clients, scripts and terminal agents.
 
-One `lenz` command opens both, each a separate executable:
+One `lenz` command opens all three, each a separate executable:
 
 | Command | Opens |
 |---|---|
@@ -28,8 +29,11 @@ One `lenz` command opens both, each a separate executable:
 | `lenz --tui [file-or-folder]` | Terminal Lenz Code |
 | `lenz diff …` | Desktop Diff |
 | `lenz diff --tui …` | Terminal Diff |
+| `lenz sql [file.sql]` | Lenz SQL: consoles for SQLite, DuckDB, PostgreSQL and Redshift; see the [Lenz SQL guide](docs/sql.md) |
+| `lenz sql --tui [file.sql]` | Terminal Lenz SQL |
 
-`lenz-code`, `lenz-code-tui`, `lenz-diff` and `lenz-diff-tui` run an app directly with the same arguments.
+`lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql` and `lenz-sql-tui` run an app directly with the
+same arguments. `diff` and `sql` are reserved after `lenz`: to open a file or folder named `sql`, use `lenz ./sql`.
 
 **Upgrading from 0.0.1:** `lenz` now opens Lenz Code. Comparisons need the `diff` prefix
 (`lenz diff left right`, `lenz diff log`, `lenz diff merge …`), `lenz-tui` is now `lenz diff --tui`
@@ -93,7 +97,7 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
 - **Keep your keys** with IntelliJ chords by default, a **VS Code** preset and per-command overrides in
   **Keymap…**; menus, palette labels and dispatch come from one keymap in both the window and the
   terminal. A shortcut a terminal cannot deliver leaves its command in the command menu.
-- **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL and DuckDB are distinct, an
+- **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL, DuckDB and SQLite are distinct, an
   unset dialect stays visibly unset (Lenz never assumes PostgreSQL), and the status bar shows which one applies.
   Choosing one writes only Lenz Code settings, never a document or a database connection.
 - **Reconcile an external change**: when a file changes on disk while you have unsaved text, the status bar says so
@@ -138,6 +142,21 @@ Matched GUI typing CPU remained **5.21→5.21 s**; repeated terminal arrow-key f
 PTY bytes. See the [explorer measurements](docs/optimization-notebook.md#explorer-commands-and-file-clipboard--2026-10-29)
 for memory, workload scope and unverified platforms.
 
+### Lenz SQL
+
+- **Connections** to SQLite, DuckDB (through your own `duckdb` CLI), PostgreSQL and Redshift (untested against a live
+  cluster), added and edited in a form; passwords stay in the OS keyring or a file only you can read, and TLS
+  defaults to verify-full.
+- **Read-only by default**, enforced by the database. **Allow Writes** opens one explicit transaction until Commit
+  or Rollback, and a **Production** connection asks for its name first.
+- **Consoles** are `.sql` files edited by Lenz Code, with a **run gutter** (▶ per statement, then its outcome) and
+  completion from the schema; the **Database panel** lists connections, their consoles and their schema.
+- **Results** as a table of 500-row pages with sort, filter, rectangle selection and tab-separated copy; charts;
+  export to CSV, TSV, JSON or JSON Lines; per-connection query history.
+- **Schema compare** writes two schemas as normalized DDL and opens Lenz Diff on them.
+
+See the [Lenz SQL guide](docs/sql.md).
+
 ### Diff and merge
 
 - **Compare** files, directories, revisions, the index or the working tree, with word/character/line highlighting, whitespace and case modes, three scroll modes, syntax highlighting, sticky scroll (the enclosing declarations stay pinned at the top of each pane) and blame annotations.
@@ -162,15 +181,15 @@ Builds for macOS (Apple Silicon) and Linux (x86_64, aarch64) are on the [GitHub 
   ln -s "$(brew --prefix lenz)/Lenz.app" /Applications/Lenz.app
   ```
 - **Arch Linux**: `packaging/aur/PKGBUILD` builds `lenz-bin` from the release tarball: `curl -LO https://raw.githubusercontent.com/aantoniadis/lenz/main/packaging/aur/PKGBUILD && makepkg -si`. It will be submitted to the AUR as `lenz-bin` once account registration there reopens.
-- **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, this README and the licences; put the five executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
-- **Windows x64** (from 0.0.28; not yet verified on a Windows machine): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
-- **From source**: build the release package with `packaging/package.sh <version>` and put the five executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
+- **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql`, `lenz-sql-tui`, this README and the licences; put the seven executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
+- **Windows x64** (from 0.0.28; not yet verified on a Windows machine): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the seven `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
+- **From source**: build the release package with `packaging/package.sh <version>` and put the seven executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
 
-Every package installs all five executables; `lenz` finds the others beside it. Linux binaries need glibc 2.35 or later; the GUI also loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime (Debian/Ubuntu: `libxkbcommon-x11-0 libxcb1 libvulkan1`), which desktop installations already have.
+Every package installs all seven executables; `lenz` finds the others beside it. Linux binaries need glibc 2.35 or later; the GUI also loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime (Debian/Ubuntu: `libxkbcommon-x11-0 libxcb1 libvulkan1`), which desktop installations already have.
 
 Lenz runs the first `git` on its `PATH`, then one installed where an app started from the desktop cannot look: on macOS Homebrew's and MacPorts' prefixes and the Command Line Tools' own `git`, on Linux `/usr/local/bin` and Homebrew's `/home/linuxbrew/.linuxbrew/bin`. macOS's `/usr/bin/git` is Apple's stub and is only run when the Command Line Tools are installed, so an installed Homebrew git is used instead of asking for them; `LENZ_GIT` names an absolute path to run instead.
 
-Linux tarballs include the logo and two desktop entries, **Lenz Code** (`lenz.desktop`) and **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below); the AUR and Linux Homebrew packages install them.
+Linux tarballs include the logo and three desktop entries, **Lenz Code** (`lenz.desktop`), **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below) and **Lenz SQL** (`lenz-sql.desktop`); the AUR and Linux Homebrew packages install them.
 
 ## Build
 
@@ -178,7 +197,7 @@ Needs a stable Rust toolchain and git 2.30 or later at runtime. Before git 2.35,
 
 ### Command family
 
-With the system libraries listed below, build every app and stage the five commands together:
+With the system libraries listed below, build every app and stage the seven commands together:
 
 ```sh
 scripts/try-launcher.sh
@@ -191,7 +210,7 @@ target/launcher-trial/lenz diff --tui --no-index left.txt right.txt
 
 The script prints the staging directory (which may differ with a custom Cargo target directory).
 It installs nothing globally. Cargo's build names differ from the installed ones: `lenz-launcher` is `lenz`,
-`lenz-code` and `lenz-code-tui` keep their build names, and Diff's `lenz` and `lenz-tui` become
+`lenz-code`, `lenz-code-tui`, `lenz-sql` and `lenz-sql-tui` keep their build names, and Diff's `lenz` and `lenz-tui` become
 `lenz-diff` and `lenz-diff-tui`. To build only Lenz Code, use `cargo build --release --locked -p code-gui`
 and run `target/release/lenz-code`. Lenz Code opens Lenz Diff (Show Diff, test value mismatches) from beside itself
 and, in a Cargo target folder, finds it by its build name, so also build `-p lenz` (and `-p lenz-tui` for the
@@ -219,7 +238,7 @@ See [Windows](docs/windows.md) for the package build, the Linux cross-check, and
 
 ### macOS app bundle
 
-`cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and the Lenz logo only once the window is up. For the logo throughout, build the release package, which puts all five executables in `Lenz.app`:
+`cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and the Lenz logo only once the window is up. For the logo throughout, build the release package, which puts all seven executables in `Lenz.app`:
 
 ```sh
 packaging/package.sh 0.0.28
@@ -232,7 +251,7 @@ open target/package/lenz-0.0.28-aarch64-apple-darwin/Lenz.app                   
 target/package/lenz-0.0.28-aarch64-apple-darwin/lenz diff path/to/left path/to/right  # a comparison
 ```
 
-To install it, copy `Lenz.app` to `/Applications` and put symlinks to the five executables in `/Applications/Lenz.app/Contents/MacOS/` on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, it still shows the logo.
+To install it, copy `Lenz.app` to `/Applications` and put symlinks to the seven executables in `/Applications/Lenz.app/Contents/MacOS/` on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, it still shows the logo.
 
 ## Usage
 
@@ -461,6 +480,18 @@ and Rails recovery after lost watcher events at **6.79→0.95 seconds**. The rep
 records startup, memory, stress, collector corrections and remaining native macOS
 checks. The measurements below retain their original fixtures and endpoints.
 
+### Lenz SQL
+
+On Linux (private display, 200,000-row table), the terminal app shows a SQLite statement's first page **2.1–2.5 ms**
+after F9 (DuckDB through its CLI 7.9–8.8 ms, a local PostgreSQL 12.2–17.1 ms), holds all 200,000 fetched rows in **89
+MiB** RSS, and stops a running query in **0.9 ms** median (DuckDB 8.7, PostgreSQL 2.4) over about 700 Run/Stop cycles
+per kind, RSS growing less than 0.5 MiB. Idle with a connected console it uses no CPU in the terminal and 2–3 ticks per
+10 s in the GUI (246 MiB). Lenz Code and Lenz Diff measured against `main` show no difference beyond the run-to-run
+spread, except Diff's GUI RSS 1.4 MiB higher after launch, all of it the executable's own resident pages. Stripped
+`lenz-sql` is 10% and `lenz-sql-tui` 15% larger than Lenz Code's. See the [release validation
+measurements](docs/optimization-notebook.md#lenz-sql-release-validation--2026-12-07); Redshift, macOS and Windows are
+unmeasured.
+
 ### Lenz Code
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
@@ -682,6 +713,7 @@ See the [performance overview](docs/performance.md) for method and accepted cost
 |---|---|
 | [Lenz Code](docs/code/README.md) | Navigation, search, splits, Markdown and language-server controls |
 | [Terminal Lenz Code](docs/code/tui.md) | Lenz Code TUI controls and capability limits |
+| [Lenz SQL](docs/sql.md) | Connections, consoles, results, writes, schema compare and limits |
 | [Command family](docs/launcher-trial.md) | How `lenz` dispatches to the four apps, migrating 0.0.1 commands, and the trial record |
 | [Lenz Code performance](docs/code/performance.md) | Startup and memory measurements, raw samples and limits |
 | [Terminal frontend](docs/tui.md) | TUI controls, architecture and capability limits |

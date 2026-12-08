@@ -25,6 +25,7 @@ mod results_bench;
 mod run_controls_bench;
 mod hierarchy_markers_bench;
 mod problems;
+mod host;
 mod inline_diagnostics;
 mod project_syntax;
 #[cfg(target_os = "linux")]

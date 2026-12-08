@@ -2,6 +2,157 @@
 
 For the code reader, see the [terminal editor guide](code/tui.md).
 
+**Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`; start with the [Lenz SQL guide](sql.md)). Both adapters run
+the same `crates/sql-core` over SQLite, DuckDB, PostgreSQL and Redshift connections listed in `connections.toml` (opened
+read-only until **Allow Writes…**),
+inside Lenz Code's whole view:
+
+- **Add Connection…**, **Edit Connection…** and **Delete Connection…** (F7) keep `connections.toml`
+  (`$XDG_CONFIG_HOME/lenz-sql/`) without hand editing. The form picks a kind (SQLite, DuckDB, PostgreSQL,
+  Redshift; Left/Right or a click), then its fields: Tab and Shift+Tab (or Down and Up) move between those that are
+  enabled, Enter saves (or tests, or cancels, on that button), Escape cancels, Ctrl+V in the GUI and a terminal's
+  paste insert text. A PostgreSQL or Redshift form takes host, port, database, user, where the password lives (**keyring**, the
+  OS keyring under service `lenz-sql`; **plaintext**, `secrets.toml` beside the list, written readable by the user
+  only, with a warning under the choice; **none**, not for Redshift), the password (shown as dots, empty on Edit to keep the stored
+  one) and TLS (**verify-full**, the default, with an optional CA file; **require**, encrypted without checking the
+  certificate; **disable**). Every kind has **Production** (no/yes): yes is written as `production = true` and
+  tags the connection (below). Fields with choices step with Left/Right/Space, or a click on the focused field in the
+  GUI, and take no typing. Passwords never go into the list, a notice or the history; Delete removes the stored one.
+  `statement_timeout` (for example `"30s"`; milliseconds on Redshift) is a list key only. Read-only, each PostgreSQL statement runs alone in
+  its own `READ ONLY` transaction, paged through a cursor, and `COPY … TO` is refused before it is sent; Stop sends the server's
+  cancel request. One result keeps its cursor open per connection: running another statement ends it, and fetching
+  more of the earlier one then says so. **Redshift is untested**: it is built from AWS's documentation without a
+  cluster to try it on, through the PostgreSQL driver (port 5439, verify-full by default), so please report what you
+  find. Each statement runs in its own `READ ONLY` transaction; Redshift has no savepoints, so a query (by its first
+  word, `SELECT` or `WITH`) pages through a cursor and anything else runs as itself, Refresh Schema and Compare end
+  an open result's cursor first, and reads wait for a write transaction's Commit or Rollback. `UNLOAD` is refused
+  read-only like `COPY … TO`. The schema comes from `SVV_ALL_TABLES`, `SVV_ALL_COLUMNS` and `SVV_REDSHIFT_FUNCTIONS`.
+  When Stop's cancel requests have not ended a query after 2 s, a second session ends the first with
+  `PG_TERMINATE_BACKEND` and Lenz SQL connects again; the notice says the session restarted. IAM credentials are not
+  supported yet. DuckDB runs through the user's own `duckdb` CLI (on `PATH`, or the editor
+  settings' `duckdb_executable`; without one the connection says how to set it): one process per connection, with
+  `-readonly` until Allow Writes, so settings, attachments and temporary tables carry between statements, and column types come from
+  `DESCRIBE`. Read-only, `COPY … TO` and `EXPORT DATABASE` are refused; dot commands, a second statement and an unterminated string or comment
+  are refused before they are sent. Stop interrupts the query; the CLI then exits, so its session starts again and
+  the notice says that temporary tables, settings and the open transaction were discarded. Booleans show and export
+  as `true`/`false` on DuckDB and PostgreSQL. Save refuses an empty name or path, a name or folder another
+  connection has, an id with `/ \ : * ? " < > |` or a leading dot, and a path with no file, each beside its field,
+  and then leaves the file as it was. **Test** opens the database read-only once and says how many tables and views
+  it has. Writes keep the list's comments, order and other keys (a deleted connection takes the comment lines right above its
+  header), and replace it in one step; a new connection's
+  folder and `console.sql` appear at once. Edit keeps the id, so a rename writes it and the consoles stay. Delete asks
+  whether to keep the consoles folder or move it to the trash (Linux only, once its consoles are closed). A list
+  with an error, or with connections as an inline array, is refused until it is fixed by hand.
+- The **Database panel** on the left, in place of Lenz Code's explorer, holds a node per connection with its kind's
+  mark: the GUI draws the database's logo, and the terminal, which cannot draw it, its letter in the brand's colour
+  (S SQLite, D DuckDB, P PostgreSQL, R Redshift); `!` follows a connection with a problem. Its **Consoles** are
+  the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
+  named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
+  writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
+  `console 2.sql` and so on. Its **Schema** lists tables and views with their columns and types (on PostgreSQL,
+  under their schema), read on the
+  connection's worker when first expanded and again on **Refresh Schema** (F7); a reply to an earlier read is
+  dropped. Alt+1 shows the panel with the keys, or hides it when it has them (also the pane's **Panel** button and
+  the × in the panel's title; the + there runs Add Connection…); hidden, it gives Lenz Code's view the width. Keys
+  in it: arrows, Home/End, Page Up/Down, Left/Right to collapse or expand, Enter to activate, typing to speed
+  search, Esc back to the editor. **Select Opened Console** reveals the active console. A click on a chevron
+  expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
+  offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
+  keys. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
+  expanded schema is read again at start. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
+  becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
+  Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
+- **Run Statement** (Ctrl+Enter in the GUI, F9 in the terminal) runs the selection, split into statements, or the
+  statement at the caret (between statements, the one before it); **Run File** (Ctrl+Shift+Enter, Shift+F9) runs
+  every statement top to bottom and stops at the first error; **Stop** (Ctrl+F2) ends the running statement and
+  skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
+  the statement and time while one runs, and the running statement is marked in the editor until it ends or the
+  file is edited.
+- The run gutter, in Lenz Code's test-run column of each open `.sql` file, puts a control on each statement's first
+  line: ▶ until it ran, then its last run's outcome as the results tabs show it (● running, ✓ done, ✗ failed, ○
+  stopped or skipped; pointing at it in the GUI says which). Clicking ▶ runs that statement alone without moving the
+  caret (refused, with the reason, while a run is in progress); clicking an outcome shows its result tab. Marks move
+  with lines added above; an edit inside a statement returns it to ▶. A file without statements has no column.
+- The results pane under the editor shows the active file's last run, a tab per statement: a table (names with
+  dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
+  view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
+  times. Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
+preview tab keeps the tab, so the next file opened does not replace it. A filter matches
+  values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
+  when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
+  caret.
+- Selection and copy: a click selects a value, Shift+click, Shift+arrows or a drag a rectangle, a row number its
+  row, Ctrl+A every fetched value; the wheel scrolls without changing it, and sorting or filtering narrows it to the
+  cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
+  **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
+  copies in the terminal too, through OSC 52.
+- Charts: **Chart Result…** (F7, or `c` in the grid) opens a dialog: Kind (bar, line, scatter, histogram), X,
+  Series and a Y row per column, changed with Left/Right or Enter (Space in the terminal toggles a Y); a column
+  that is not numeric is refused as Y with its reason. Enter on **Show Chart** draws it in place of the table, from
+  the fetched rows in the grid's view, with "plotted N rows" under it: the GUI paints it, the terminal draws braille
+  lines and points and half-block bars. `c` again (or **Show Table**) returns to the table, scrolled as it was.
+- Export: **Export Result…** (F7, or `e` in the grid) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
+  booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
+  offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
+  The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
+  SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
+  ending it with no file written. PostgreSQL reads it through a cursor of its own in a `READ ONLY` transaction (a
+  savepoint when a result's cursor is open, which stays; Redshift ends that cursor first and waits for a write
+  transaction's end), and Stop sends the server's cancel request; DuckDB runs
+  it in the connection's CLI after reading the open result to its end. All write a
+  temporary file beside the target and rename it once complete.
+- Writes: **Allow Writes…** (F7) reopens the active file's connection writable; it is off again on reconnect,
+  on restart and when Reload Connections finds the connection changed. A SQLite or DuckDB file must exist (none is made). The first statement then
+  begins an explicit transaction that stays open until **Commit** or **Rollback** (F7, and buttons in a row above the
+  result tabs in the GUI, in a bar on the bottom row in the terminal, shown whatever file is active while it is
+  open, Rollback kept in a narrow window); other
+  programs see the changes only after Commit. Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, `END`, `ABORT`,
+  `START`, `PREPARE TRANSACTION`, but not `ROLLBACK TO` a savepoint) and `ATTACH` are refused unsent; Edit and
+  Delete wait for the transaction's end, and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
+  the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
+  Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
+  open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
+  colour, the status says "Production", and Allow Writes on it asks for the connection's name: a wrong name or Esc
+  leaves it read-only.
+- Schema compare: **Compare Schemas…** (F7) picks a left and right side with Left/Right: two connections, or a
+  connection and a folder of `.sql` files (typed or pasted; `~/` is the home folder, a relative path starts there).
+  Each connection's schema is read on its own worker, in a read-only transaction on PostgreSQL (a savepoint, rolled
+  back, when a result's cursor is open; Redshift ends that cursor first); DuckDB's open result fetches no more rows. Stop drops the replies; the read
+  itself runs to its end, except that DuckDB's reading of a huge open result's rest ends, its session starting
+  again (Stop does the same while a DuckDB Commit, Rollback or Refresh Schema waits on that read). Normalized DDL is written one file per object to
+  `<cache>/lenz-sql/compare/<connection>/{tables,views,indexes,sequences,functions}/<schema.name>.sql` (a name too
+  long for a file, or one changed to make it safe, is cut short or marked with a short hash of it, alike on both
+  sides; in a macOS or Windows folder, one apart from another only by letter case is marked too), each folder emptied first, so an unchanged schema writes the same bytes and one added column changes one table file. SQLite
+  and DuckDB's stored statements are pretty-printed one column a line; PostgreSQL's tables are built from its catalog
+  (columns, defaults, NOT NULL, constraints) and its views, indexes and functions come from `pg_get_*def`.
+  Redshift's tables are built from `SVV_ALL_COLUMNS` (columns, defaults, NOT NULL), its views come from `pg_views`
+  and its functions by signature from `SVV_REDSHIFT_FUNCTIONS`. Lenz
+  Diff opens on the two folders: the GUI starts `lenz-diff` in its own window, the terminal app runs `lenz-diff-tui`
+  in the same terminal and returns when it quits. Both are looked for beside Lenz SQL; when missing, a dialog
+  names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
+  Redshift's constraints, distribution and sort keys, encodings and function bodies. A folder side must use the same layout. A side with a write transaction open is refused
+  until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
+- Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
+  stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
+  filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
+- Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
+  CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
+  settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.
+
+A result with rows left keeps its cursor open for Fetch More until it is fetched to the end, its file runs again or
+closes: meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal
+mode (not WAL) makes writers in other programs wait.
+
+Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions, and
+activating a table inserts nothing; the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
+connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
+connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; Ctrl+Enter reaches the terminal app only where the terminal
+reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
+the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
+roll it back without asking;
+a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. The results pane
+uses Lenz Code's theme. About shows text without the logo.
+
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the
 [editor controls](code/tui.md) for enabling and using them.

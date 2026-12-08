@@ -115,7 +115,7 @@ impl Session {
     pub fn navigation(&self) -> Vec<(CommandId, &'static str)> {
         let state = self.state();
         let explorer = state
-            .has_tree()
+            .shows_explorer()
             .then_some((CommandId::ToggleExplorer, ""));
         let mut buttons: Vec<_> = explorer
             .into_iter()
@@ -189,9 +189,11 @@ impl Session {
             CommandId::SqlDialect => return CatalogAction::Interface(InterfaceAction::SqlDialect),
             CommandId::SqlDialectPostgreSql => Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::PostgreSql)),
             CommandId::SqlDialectDuckDb => Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::DuckDb)),
+            CommandId::SqlDialectSqlite => Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::Sqlite)),
             CommandId::SqlDialectFollowProject => Command::SetSqlDialect(None),
             CommandId::ProjectSqlDialectPostgreSql => Command::SetProjectSqlDialect(Some(crate::sql_dialect::Dialect::PostgreSql)),
             CommandId::ProjectSqlDialectDuckDb => Command::SetProjectSqlDialect(Some(crate::sql_dialect::Dialect::DuckDb)),
+            CommandId::ProjectSqlDialectSqlite => Command::SetProjectSqlDialect(Some(crate::sql_dialect::Dialect::Sqlite)),
             CommandId::ProjectSqlDialectUnset => Command::SetProjectSqlDialect(None),
             CommandId::SearchEverywhere => return CatalogAction::Interface(InterfaceAction::SearchEverywhere),
             CommandId::FindAction => return CatalogAction::Interface(InterfaceAction::FindAction),
@@ -677,7 +679,7 @@ impl CommandId {
             Self::EditingPreferences | Self::IndentTabs | Self::IndentTwoSpaces | Self::IndentFourSpaces | Self::IndentInherit | Self::FormatOnSave | Self::VimMode | Self::MacWordMotion | Self::SaveOnLeave => return G::EditingSettings,
             Self::WorkspaceRoot | Self::ServerRuntime | Self::MavenProfiles | Self::IncludeInBuild | Self::ExcludeRubyTooling | Self::ResetProjectServerSettings | Self::PersistentIndex | Self::RebuildIndex | Self::TrustProjectTools | Self::UntrustProjectTools | Self::FolderTrust => return G::ServerSetup,
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
-            Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => return G::Dialect,
+            Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
             _ => {}
         }
@@ -718,8 +720,8 @@ impl CommandId {
             | Self::RestartServer | Self::ExcludeRubyTooling | Self::ResetProjectServerSettings | Self::PersistentIndex | Self::RebuildIndex
             | Self::DisableServer | Self::EnableServer | Self::TrustProjectTools | Self::UntrustProjectTools | Self::FolderTrust => G::LanguageServers,
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
-            Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject
-            | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => G::Sql,
+            Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject
+            | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => G::Sql,
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,

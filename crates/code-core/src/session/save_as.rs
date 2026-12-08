@@ -33,6 +33,22 @@ impl Session {
         Effect { repaint: true, copy: None, ..Effect::default() }
     }
 
+    /// Replaces the host's SQL dialect and catalog for the file at `path`; replies computed for the old ones are
+    /// dropped. `None` for both forgets the file.
+    pub(super) fn set_host_sql(&mut self, path: PathBuf, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>>) -> Effect {
+        let new = (dialect.is_some() || catalog.is_some()).then_some(HostSql { dialect, catalog });
+        if self.state.host_sql.get(&path) == new.as_ref() { return Effect::default(); }
+        match new {
+            Some(new) => { self.state.host_sql.insert(path.clone(), new); }
+            None => { self.state.host_sql.remove(&path); }
+        }
+        if self.state.active().is_some_and(|t| t.source == path) {
+            self.sql_generation += 1;
+            self.sql_context_changed();
+        }
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
     pub(super) fn save_as_disabled(&self, tab: TabId) -> Option<&'static str> {
         let Some(view) = self.state.view(tab) else { return Some("No loaded file is open") };
         if let Some(why) = view.intrinsic_export_disabled() { return Some(why); }
