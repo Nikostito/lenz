@@ -1,6 +1,7 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+mod fields;
 mod writes;
 
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
@@ -594,7 +595,8 @@ fn edit_renames_keeping_the_folder_and_delete_keeps_or_trashes_it() {
 fn panel_rows(sql: &Sql) -> Vec<String> {
     sql.panel().rows().iter().map(|r| {
         let mark = match r.expanded { Some(true) => "▾ ", Some(false) => "▸ ", None => "" };
-        format!("{}{mark}{}", "  ".repeat(r.depth), r.label)
+        let detail = if r.detail.is_empty() { String::new() } else { format!(" {}", r.detail) };
+        format!("{}{mark}{}{detail}", "  ".repeat(r.depth), r.label)
     }).collect()
 }
 
@@ -608,7 +610,7 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     let mut f = fixture(&[("Numbers", NUMBERS)]);
     assert_eq!(panel_rows(&f.sql), ["▸ Numbers"]);
     assert_eq!(f.sql.panel().rows()[0].item, panel::Item::Connection(connections::Kind::Sqlite));
-    assert_eq!(f.sql.panel().rows()[0].icon().glyph, 'S');
+    assert_eq!(f.sql.panel().rows()[0].icon(&lenz_content::theme::DARCULA).glyph, 'S');
     f.run(Command::FocusPanel);
     assert_eq!((f.sql.area(), f.sql.panel().selected()), (Area::Panel, Some(0)));
     f.run(Command::PanelKey(Key::Right, 10));
@@ -624,12 +626,13 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ t"));
     f.run(Command::PanelToggle(row_at(&f.sql, "t")));
     assert_eq!(&panel_rows(&f.sql)[4..], ["    ▾ t", "      x INTEGER", "      label TEXT"]);
-    assert_eq!(f.sql.run(Command::PanelActivate(row_at(&f.sql, "x INTEGER")), &mut f.editor), Err("A column has nothing to open"));
+    assert_eq!(f.sql.run(Command::PanelActivate(row_at(&f.sql, "x")), &mut f.editor), Err("A column has nothing to open"));
     // A table made elsewhere shows after Refresh; an older Refresh's schema arriving late is dropped.
     let db = f.dir.path().join("Numbers.db");
     rusqlite::Connection::open(&db).unwrap().execute_batch("create table u(y)").unwrap();
     f.run(Command::PanelSelect(row_at(&f.sql, "Numbers")));
-    f.run(Command::RefreshSchema);
+    // Read before settling: once the schema arrives, its request is cleared.
+    f.sql.run(Command::RefreshSchema, &mut f.editor).unwrap();
     let (serial, request) = (f.sql.links[0].serial, f.sql.links[0].schema);
     f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ u"));
     let empty = Arc::new(Catalog::default());
@@ -655,6 +658,69 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     f.run(Command::PanelSelect(0));
     f.run(Command::EditConnection);
     assert!(matches!(f.sql.dialog(), Some(Dialog::Form(_))), "{:?}", f.sql.dialog());
+}
+
+/// A connection's row offers its own menu (a right-click or Shift+F10) and an Edit mark (a click or F2), each acting on
+/// that row's connection whatever the active file's is.
+#[test]
+fn a_connections_row_menu_and_edit_mark_act_on_that_connection() {
+    let mut f = fixture(&[("Numbers", NUMBERS), ("Other", NUMBERS)]);
+    let numbers_console = f.console("Numbers");
+    f.open(&numbers_console, "select 1;");
+    let other = row_at(&f.sql, "Other");
+    f.run(Command::PanelMenu(other));
+    assert_eq!((f.sql.area(), f.sql.panel().selected()), (Area::Panel, Some(other)), "the row is selected and takes the keys");
+    assert_eq!(f.sql.dialog(), Some(&Dialog::RowMenu { selected: 0 }));
+    let (title, rows) = f.sql.row_menu(&f.editor).unwrap();
+    assert_eq!(title, "Other");
+    assert_eq!(rows.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(), PANEL_MENU);
+    assert_eq!(rows.iter().find(|(c, _)| *c == Command::ReadOnly).unwrap().1, Err("The connection is read-only already"));
+    f.run(Command::MenuMove(Move::Down));
+    f.run(Command::MenuMove(Move::Up));
+    f.run(Command::MenuRun);
+    let Some(Dialog::Form(form)) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!(form.value(Field::Name), "Other", "Edit opened Other's form, not the active file's Numbers");
+    f.run(Command::Dismiss);
+    // The menu's Refresh Schema and New Console act on its row's connection too.
+    f.run(Command::PanelMenu(other));
+    let new = PANEL_MENU.iter().position(|c| *c == Command::NewConsole).unwrap();
+    f.run(Command::MenuPick(new));
+    f.settle(|_, e| active_file(e).is_some_and(|p| p.ends_with("Other/console 2.sql")));
+    // The Edit mark: straight to the form; refused on a row that is not a connection, or with no connections file.
+    let numbers = row_at(&f.sql, "Numbers");
+    f.run(Command::PanelEdit(numbers));
+    let Some(Dialog::Form(form)) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!(form.value(Field::Name), "Numbers");
+    f.run(Command::Dismiss);
+    f.run(Command::PanelToggle(numbers));
+    let consoles = row_at(&f.sql, "Consoles");
+    assert_eq!(f.sql.run(Command::PanelEdit(consoles), &mut f.editor), Err("Only a connection's row edits it"));
+    assert!(f.sql.run(Command::PanelMenu(consoles), &mut f.editor).is_ok(), "any row of a connection has its menu");
+    // From a child row's menu, Edit is that row's connection's.
+    f.run(Command::MenuPick(0));
+    let Some(Dialog::Form(form)) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!(form.value(Field::Name), "Numbers");
+    f.run(Command::Dismiss);
+    assert_eq!(f.sql.run(Command::PanelMenu(99), &mut f.editor), Err(NO_ROW));
+}
+
+/// The row menu's Allow Writes and Read-Only switch that row's connection, not the active file's.
+#[test]
+fn a_row_menus_write_switches_act_on_that_rows_connection() {
+    let mut f = fixture(&[("Numbers", NUMBERS), ("Other", NUMBERS)]);
+    let numbers_console = f.console("Numbers");
+    f.open(&numbers_console, "select 1;");
+    let writes = |f: &Fixture, id: &str| f.sql.links.iter().find(|l| l.connection.id == id).map(|l| (l.writes, l.catalog.is_some()));
+    let pick = |f: &mut Fixture, command: Command| {
+        let other = row_at(&f.sql, "Other");
+        f.run(Command::PanelMenu(other));
+        f.run(Command::MenuPick(PANEL_MENU.iter().position(|c| *c == command).unwrap()));
+        f.settle(|s, _| s.links.iter().all(|l| l.catalog.is_some()));
+    };
+    pick(&mut f, Command::AllowWrites);
+    assert_eq!((writes(&f, "Other"), writes(&f, "Numbers")), (Some((true, true)), Some((false, true))), "Other writes; the active file's Numbers stays read-only");
+    pick(&mut f, Command::ReadOnly);
+    assert_eq!((writes(&f, "Other"), writes(&f, "Numbers")), (Some((false, true)), Some((false, true))));
 }
 
 #[test]
@@ -683,29 +749,22 @@ fn without_connections_the_panel_offers_add_connection_and_locates_the_active_co
 const SALES: &str = "create table d(day text, total real, city text); insert into d values ('2026-01-03', 5, 'Oslo'), ('2026-01-01', 2, 'Kyoto'), ('2026-01-02', null, 'Oslo');";
 
 #[test]
-fn a_result_draws_as_a_chart_refuses_text_as_y_and_returns_to_its_table() {
+fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table() {
     let mut f = fixture(&[("s", SALES)]);
     let console = f.console("s");
     f.open(&console, "select day, total, city from d;\n");
     f.run(Command::Run);
     f.sql.run(Command::SelectValue { row: 2, column: 1 }, &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::ShowTable, &mut f.editor), Err("The table is shown"));
-    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
-    let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
-    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(labels, ["Kind: ‹ Line ›", "X: ‹ day ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Show Chart"]);
-    assert_eq!(selected, 6, "Enter draws the guessed chart");
-    // Text as Y is refused with its reason, and nothing changes.
-    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
-    let before = f.sql.dialog().cloned();
-    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
-    assert_eq!(f.sql.dialog().cloned(), before);
-    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ChartKind(chart::Kind::Bar), f.editor.session()), Err("The table is shown: show the chart first"));
+    // Show Chart draws a guessed chart with no dialog: X the first column that is not numeric, Y the numeric ones.
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
     assert_eq!((f.sql.dialog(), f.sql.area()), (None, Area::Results));
+    assert_eq!(f.sql.ready(&Command::ShowChart, f.editor.session()), Err("The chart is shown"));
     let s = f.results().shown().unwrap();
     let plot = s.plot.clone().unwrap();
     let day = |d: &str| chart::date(d).unwrap();
-    assert_eq!(plot.kind, chart::Kind::Line);
+    assert_eq!((plot.kind, plot.problem), (chart::Kind::Line, None));
     assert_eq!(plot.series.len(), 1);
     assert_eq!(plot.series[0].points, [(day("2026-01-01"), 2.0), (day("2026-01-03"), 5.0)]);
     assert_eq!((plot.x, plot.y, plot.plotted), ((day("2026-01-01"), day("2026-01-03")), (2.0, 5.0), 2));
@@ -715,31 +774,66 @@ fn a_result_draws_as_a_chart_refuses_text_as_y_and_returns_to_its_table() {
     f.sql.run(Command::Filter(String::new()), &mut f.editor).unwrap();
     f.sql.run(Command::SelectValue { row: 2, column: 1 }, &mut f.editor).unwrap();
     assert!(f.results().shown().unwrap().plot.is_some(), "selecting a value keeps the chart");
-    // Back to the table: the cursor and the chart's settings stay.
+    // Each setting changes the drawn chart at once; text as Y and the X column as Y are refused with their reasons.
+    f.sql.run(Command::ChartKind(chart::Kind::Bar), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Bar);
+    assert_eq!(f.sql.run(Command::ChartY(2), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.run(Command::ChartY(0), &mut f.editor), Err("This is the X column"));
+    f.sql.run(Command::ChartSeries(Some(2)), &mut f.editor).unwrap();
+    let names: Vec<String> = f.results().shown().unwrap().plot.as_ref().unwrap().series.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Oslo", "Kyoto"]);
+    f.sql.run(Command::ChartSeries(None), &mut f.editor).unwrap();
+    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().problem, Some("Choose a Y column"), "the chart stays, saying why it is empty");
+    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    // An X column moved onto a Y one takes it off the Y columns.
+    f.sql.run(Command::ChartX(1), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().chart.as_ref().map(|c| (c.x, c.ys.clone())), Some((1, vec![])));
+    f.sql.run(Command::ChartX(0), &mut f.editor).unwrap();
+    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    f.sql.run(Command::ChartKind(chart::Kind::Histogram), &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ChartX(2), f.editor.session()), Err("A histogram bins its Y columns"));
+    // Back to the table: the cursor and the chart's settings stay, and Show Chart draws the same chart again.
     f.sql.run(Command::ShowTable, &mut f.editor).unwrap();
     let s = f.results().shown().unwrap();
     assert!(s.plot.is_none() && s.chart.is_some());
     assert_eq!(s.cursor, (2, 1));
-    // The dialog's values change with Left and Right; the X row of a histogram has none.
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Histogram);
+    // Edit Chart… shows the same settings as rows; each change is drawn at once, behind the dialog.
     f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
-    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
-    assert_eq!(f.sql.choices(&f.editor).unwrap().1[0].0, "Kind: ‹ Bar ›");
-    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
+    let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
+    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(labels, ["Kind: ‹ Histogram ›", "X: ‹ — ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Done"]);
+    assert_eq!(selected, 0);
+    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
+    let before = f.sql.dialog().cloned();
+    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.dialog().cloned(), before);
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::MenuCycle(true), &mut f.editor), Err("A histogram bins its Y columns"));
+    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Scatter, "drawn at once");
     f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
     f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
-    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Histogram);
-    // An X column moved onto a Y one takes it off the Y columns.
-    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
-    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
-    let (_, rows, _) = f.sql.choices(&f.editor).unwrap();
-    assert_eq!((rows[1].0.as_str(), rows[4].0.as_str()), ("X: ‹ total ›", "[ ] Y: total"));
-    assert_eq!(rows[6].1, Err("Choose a Y column"));
+    assert_eq!((f.sql.dialog(), f.sql.area()), (None, Area::Results));
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Scatter);
+}
+
+#[test]
+fn text_alone_has_no_chart_and_a_lone_number_column_shows_its_histogram() {
+    let mut f = fixture(&[("s", SALES)]);
+    let console = f.console("s");
+    f.open(&console, "select city from d;\nselect total from d;\n");
+    f.run(Command::RunFile);
+    f.sql.run(Command::ShowResult(0), &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ShowChart, f.editor.session()), Err(chart::NO_NUMBERS));
+    assert_eq!(f.sql.ready(&Command::ChartResult, f.editor.session()), Err(chart::NO_NUMBERS));
+    f.sql.run(Command::ShowResult(1), &mut f.editor).unwrap();
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    let plot = f.results().shown().unwrap().plot.clone().unwrap();
+    assert_eq!((plot.kind, plot.problem, plot.series[0].points.iter().map(|p| p.1).sum::<f64>()), (chart::Kind::Histogram, None, 2.0));
 }
 
 #[test]

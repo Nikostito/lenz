@@ -256,7 +256,10 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         ("testing it", "tab tab tab enter".into(), vec![tab, tab, tab, enter]),
         ("saving it", "tab enter".into(), vec![tab, enter]),
         ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
-            [edit.1, vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
+            [edit.1.clone(), vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
+        // Mid-text: the caret after the first letter, Shift+Right selects the next, typing replaces it.
+        ("editing its name mid-text", format!("{} down enter home right shift-right o enter", edit.0),
+            [edit.1, vec![down, enter, (KeyCode::Home, none), (KeyCode::Right, none), (KeyCode::Right, KeyModifiers::SHIFT)], chars("o"), vec![enter]].concat()),
         ("deleting it, keeping its folder", format!("{} down enter enter", delete.0), [delete.1, vec![down, enter, enter]].concat()),
         ("adding a DuckDB connection", format!("{} shift-tab right tab e v tab e . d u c k d b enter", add.0),
             [add.1.clone(), vec![(KeyCode::BackTab, none), (KeyCode::Right, none), tab], chars("ev"), vec![tab], chars("e.duckdb"), vec![enter]].concat()),
@@ -280,6 +283,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
             "testing it" => assert!(matches!(&g.0, Some(Dialog::Form(f)) if f.test == sql_core::Probe::Passed("Opened read-only: 1 table or view".into())), "{g:?}"),
             "saving it" => assert!(g.3.ends_with("\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"), "{g:?}"),
             "renaming it" => assert!(g.3.ends_with("name = \"bar\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"bee\"\n"), "{g:?}"),
+            "editing its name mid-text" => assert!(g.3.ends_with("name = \"bor\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"bee\"\n"), "{g:?}"),
             "deleting it, keeping its folder" => assert_eq!(g.2, ["Numbers Numbers"]),
             "adding a DuckDB connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"ev\"\nkind = \"duckdb\"\npath = \"e.duckdb\"\n"), "{g:?}"),
             "adding a PostgreSQL connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"wh\"\nkind = \"postgresql\"\nhost = \"host\"\nport = 5432\n\
@@ -295,8 +299,50 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
 }
 
-/// A chart drawn and dropped, then an export, through both adapters' keys: the same plot, dialog, notice and
-/// file bytes.
+/// The connection form through both adapters' pointers: a click in its second field focuses it and typing goes
+/// there; both save the same list.
+#[gpui::test]
+fn a_click_in_the_forms_second_field_types_there_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_console), (tui_dir, _)) = (workspace(""), workspace(""));
+    for dir in [gui_dir.path(), tui_dir.path()] { rusqlite::Connection::open(dir.join("config/lenz-sql/b.db")).unwrap().execute_batch(NUMBERS).unwrap(); }
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    gui.settle();
+    let mut tui = App::new(config(tui_dir.path()));
+    let none = KeyModifiers::NONE;
+    let add = sql_core::MENU.iter().position(|c| *c == sql_core::Command::AddConnection).unwrap();
+    gui.v.simulate_keystrokes(&format!("f7 {}enter b e e", "down ".repeat(add)));
+    let mut keys = vec![(KeyCode::F(7), none)];
+    keys.extend(std::iter::repeat_n((KeyCode::Down, none), add));
+    keys.extend([(KeyCode::Enter, none), (KeyCode::Char('b'), none), (KeyCode::Char('e'), none), (KeyCode::Char('e'), none)]);
+    tui_keys(&mut tui, &keys);
+    // The click: the window's path field, the terminal's path cells.
+    gui.v.update(|w, cx| { let _ = w.draw(cx); });
+    let at = gui.v.debug_bounds("text-path").expect("the path field is drawn");
+    gui.v.simulate_click(at.center(), gpui::Modifiers::none());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| tui.draw(f)).unwrap();
+    let cells = tui.form_at.iter().rev().find(|(_, s, _)| *s == sql_core::Stop::Field(sql_core::Field::Path)).unwrap().0;
+    for kind in [crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)] {
+        tui.handle(crossterm::event::Event::Mouse(crossterm::event::MouseEvent { kind, column: cells.x + 2, row: cells.y, modifiers: none }));
+    }
+    let form = |sql: &Sql| match sql.dialog() { Some(Dialog::Form(f)) => f.clone(), other => panic!("{other:?}") };
+    assert_eq!(gui.window.read_with(&gui.v, |w, _| form(w.sql())).unwrap(), form(&tui.sql), "after the click");
+    assert_eq!(form(&tui.sql).focus, sql_core::Stop::Field(sql_core::Field::Path));
+    gui.v.simulate_keystrokes("b . d b enter");
+    tui_keys(&mut tui, &[(KeyCode::Char('b'), none), (KeyCode::Char('.'), none), (KeyCode::Char('d'), none), (KeyCode::Char('b'), none), (KeyCode::Enter, none)]);
+    gui.settle();
+    settle_until(&mut tui, |app| !app.sql.busy());
+    let list = |dir: &Path| std::fs::read_to_string(dir.join("config/lenz-sql/connections.toml")).unwrap().replace(&dir.display().to_string(), "");
+    assert_eq!(list(gui_dir.path()), list(tui_dir.path()));
+    assert!(list(tui_dir.path()).ends_with("\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"), "{}", list(tui_dir.path()));
+}
+
+/// A chart drawn by its toggle, changed by its side bar and the keys, dropped by the toggle, then exports by the CSV
+/// button and the keys, through both adapters' real clicks and keys: the same plot, dialog, notice and file bytes.
 #[gpui::test]
 fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     let text = "select day, total, city from d;\n";
@@ -330,32 +376,63 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     };
     let none = KeyModifiers::NONE;
     let key = |c: KeyCode| (c, none);
-    let steps: Vec<(&str, &str, Keys)> = vec![
-        ("running the statement", "ctrl-enter", vec![key(KeyCode::F(9))]),
-        ("the chart dialog", "f6 c", vec![key(KeyCode::F(6)), key(KeyCode::Char('c'))]),
-        ("a histogram", "home left left end enter", vec![key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Left), key(KeyCode::End), key(KeyCode::Enter)]),
-        // C shows the table, a second C the dialog again.
-        ("a line again", "c c home right right end enter",
-            vec![key(KeyCode::Char('c')), key(KeyCode::Char('c')), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::End), key(KeyCode::Enter)]),
-        ("the table", "c", vec![key(KeyCode::Char('c'))]),
-        ("the export dialog, JSON", "e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)]),
-        ("exporting", "down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)]),
+    use sql_core::{Command, chart::Kind};
+    /// Keys in each adapter, or a click on the drawn control (the GUI's by its selector, the terminal's by its command).
+    enum Step { Keys(&'static str, Keys), Click(&'static str, Command) }
+    let steps: Vec<(&str, Step)> = vec![
+        ("running the statement", Step::Keys("ctrl-enter", vec![key(KeyCode::F(9))])),
+        ("the results", Step::Keys("f6", vec![key(KeyCode::F(6))])),
+        ("the chart by its toggle", Step::Click("view-chart", Command::ShowChart)),
+        ("bars by the side bar", Step::Click("chart-kind-bar", Command::ChartKind(Kind::Bar))),
+        ("text refused as Y", Step::Click("chart-y-2", Command::ChartY(2))),
+        ("a Y column off", Step::Click("chart-y-1", Command::ChartY(1))),
+        ("the Y column on", Step::Click("chart-y-1", Command::ChartY(1))),
+        ("a series column", Step::Click("chart-series-next", Command::ChartSeries(Some(0)))),
+        ("no series", Step::Click("chart-series-back", Command::ChartSeries(None))),
+        ("a histogram by the keys", Step::Keys("enter home left escape",
+            vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Esc)])),
+        ("the table by its toggle", Step::Click("view-table", Command::ShowTable)),
+        ("a line again", Step::Keys("c enter home right right escape",
+            vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("the table", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
+        ("the CSV button", Step::Click("export-csv", Command::ExportResult)),
+        ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
+        ("the export dialog, JSON", Step::Keys("e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)])),
+        ("exporting", Step::Keys("down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)])),
     ];
-    for (step, keys, terminal) in steps {
-        gui.v.simulate_keystrokes(keys);
+    for (step, action) in steps {
+        match action {
+            Step::Keys(keys, terminal) => {
+                gui.v.simulate_keystrokes(keys);
+                tui_keys(&mut tui, &terminal);
+            }
+            Step::Click(selector, command) => {
+                let at = gui.v.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+                gui.v.simulate_click(at, gpui::Modifiers::none());
+                crate::tests::screen(&mut tui, 100, 30);
+                crate::tests::click_control(&mut tui, &command);
+            }
+        }
         gui.settle();
-        tui_keys(&mut tui, &terminal);
         settle_until(&mut tui, |app| !app.sql.busy());
         let g = gui.window.read_with(&gui.v, |w, cx| both(w.sql(), w.session(cx), &gui.console, gui_dir.path())).unwrap();
         let t = both(&tui.sql, tui.editor.session(), &tui_console, tui_dir.path());
         assert_eq!(g, t, "after {step}");
         match step {
-            "a histogram" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(sql_core::chart::Kind::Histogram), "{step}"),
-            "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((sql_core::chart::Kind::Line, 60)), "{step}"),
+            "the chart by its toggle" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
+            "bars by the side bar" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(Kind::Bar), "{step}"),
+            "text refused as Y" => assert_eq!(t.0.2.as_deref(), Some(sql_core::chart::NOT_NUMERIC), "{step}"),
+            "a Y column off" => assert_eq!(t.1.as_ref().and_then(|p| p.problem), Some("Choose a Y column"), "{step}"),
+            "a histogram by the keys" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(Kind::Histogram), "{step}"),
+            "the table by its toggle" | "the table" => assert!(t.1.is_none(), "{step}"),
+            "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
+            "exporting CSV" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.csv")),
             "exporting" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.json")),
             _ => {}
         }
     }
+    let csv = |dir: &Path| std::fs::read(dir.join("console-1.csv")).unwrap();
+    assert_eq!(csv(gui_dir.path()), csv(tui_dir.path()));
     let bytes = |dir: &Path| std::fs::read(dir.join("console-1.json")).unwrap();
     assert_eq!(bytes(gui_dir.path()), bytes(tui_dir.path()));
     assert!(String::from_utf8(bytes(tui_dir.path())).unwrap().ends_with("{\"day\":\"2026-03-01\",\"total\":88.5,\"city\":\"Kyoto\"}\n]\n"));
@@ -369,16 +446,18 @@ fn untimed_hides_only_durations() {
 
 /// What both adapters' Database panels must agree on: each row's id and expansion, the selection, whether it shows,
 /// where keys go, the notice and the active file.
-type PanelSeen = (Vec<(String, Option<bool>)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
+type PanelSeen = (Option<String>, Vec<(String, Option<bool>, String)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
 
 fn panel_seen(sql: &Sql, session: &Session) -> PanelSeen {
     let p = sql.panel();
     let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
-    (p.rows().iter().map(|r| (r.id.clone(), r.expanded)).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
+    // A form by its connection's name: each folder's database path differs.
+    let dialog = match sql.dialog() { Some(Dialog::Form(f)) => Some(format!("Form {}", f.value(sql_core::Field::Name))), d => d.map(|d| format!("{d:?}")) };
+    (dialog, p.rows().iter().map(|r| (r.id.clone(), r.expanded, r.detail.clone())).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
 }
 
 /// The Database panel through both adapters' keys: open a console, read the schema, Refresh after a change, hide and
-/// show; each step leaves both panels and files alike.
+/// show, a connection's row menu and Edit; each step leaves both panels, dialogs and files alike.
 #[gpui::test]
 fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(""), workspace(""));
@@ -413,6 +492,12 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("Refresh after a table was made", refresh_gui, refresh_tui, Some("u")),
         ("Alt+1 with the keys hides it", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
         ("Alt+1 shows it again", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
+        ("Shift+F10 opens the connection's menu", "home shift-f10".into(), vec![(KeyCode::Home, none), (KeyCode::F(10), KeyModifiers::SHIFT)], None),
+        ("moving in it and Esc", "down escape".into(), vec![(KeyCode::Down, none), (KeyCode::Esc, none)], None),
+        ("F2 edits the selected connection", "f2".into(), vec![(KeyCode::F(2), none)], None),
+        ("Esc leaves its form", "escape".into(), vec![(KeyCode::Esc, none)], None),
+        ("its menu's Edit Connection…", "shift-f10 enter".into(), vec![(KeyCode::F(10), KeyModifiers::SHIFT), (KeyCode::Enter, none)], None),
+        ("Esc again", "escape".into(), vec![(KeyCode::Esc, none)], None),
     ];
     for (step, keys, terminal, label) in steps {
         if step.starts_with("Refresh") {
@@ -429,8 +514,10 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
             settle_until(&mut tui, |app| !app.sql.busy());
         }
         crate::tests::screen(&mut tui, 100, 30);
-        let (.., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        let (dialog, .., shown, area, _, _) = compare(&mut gui, &mut tui, step);
         if step.starts_with("Alt+1 with") { assert!(!shown && area == Area::Editor, "{step}"); }
+        if step.starts_with("Shift+F10") { assert_eq!(dialog.as_deref(), Some("RowMenu { selected: 0 }"), "{step}"); }
+        if step.starts_with("F2") || step.starts_with("its menu") { assert_eq!(dialog.as_deref(), Some("Form Numbers"), "{step}"); }
     }
     let (.., shown, area, _, active) = compare(&mut gui, &mut tui, "the end");
     assert!(shown && area == Area::Panel);
@@ -543,7 +630,10 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let steps: Vec<(&str, String, Keys)> = vec![
         ("the compare dialog", format!("f7 {}enter", "down ".repeat(row)), [key(KeyCode::F(7))].into_iter().chain(vec![key(KeyCode::Down); row]).chain([key(KeyCode::Enter)]).collect()),
         ("the connection on the right, refused", "up up right".into(), vec![key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right)]),
-        ("the folder typed", "right down s n a p".into(), vec![key(KeyCode::Right), key(KeyCode::Down), key(KeyCode::Char('s')), key(KeyCode::Char('n')), key(KeyCode::Char('a')), key(KeyCode::Char('p'))]),
+        ("typing with the connection on the right, refused", "x".into(), vec![key(KeyCode::Char('x'))]),
+        // Mid-text: "sp", the caret back one, then "na" between.
+        ("the folder typed", "right down s p left n a".into(), vec![key(KeyCode::Right), key(KeyCode::Down), key(KeyCode::Char('s')), key(KeyCode::Char('p')),
+            key(KeyCode::Left), key(KeyCode::Char('n')), key(KeyCode::Char('a'))]),
         ("compared", "down enter".into(), vec![key(KeyCode::Down), key(KeyCode::Enter)]),
     ];
     for (step, keys, terminal) in steps {
@@ -557,6 +647,11 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         }
         let g = gui.window.read_with(&gui.v, |w, _| state(w.sql(), gui_dir.path())).unwrap();
         assert_eq!(g, state(&tui.sql, tui_dir.path()), "after {step}");
+        match step {
+            "typing with the connection on the right, refused" => assert_eq!(g.1.as_deref(), Some(sql_core::RIGHT_CONNECTION)),
+            "the folder typed" => assert!(matches!(&g.0, Some(Dialog::Compare(c)) if c.folder == "snap"), "{g:?}"),
+            _ => {}
+        }
     }
     let gui_launch = gui.window.read_with(&gui.v, |w, _| w.launched.clone()).unwrap().remove(0);
     let tui_launch = tui.sql.take_launch().unwrap();

@@ -32,6 +32,7 @@ pub mod wizard;
 
 use code_core::session::{Command as Code, CommandId, Session};
 use code_core::sql_metadata::Catalog;
+use lenz_content::field_edit::Cursor;
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 
 pub use connections::Connection;
@@ -201,6 +202,8 @@ pub enum Command {
     Sort(usize),
     /// The shown result's filter, or the history list's while it is open.
     Filter(String),
+    /// An edit of the text field taking the keys ([`Sql::text_field`]): typing, a caret move, a selection, a copy.
+    Edit(lenz_content::field_edit::Command),
     /// Select a cell of the shown result's grid, by its row in the view and its column; keys go to the grid.
     SelectValue { row: usize, column: usize },
     /// Move the grid's selection, clamped to the view; reaching the last fetched row asks for the next page.
@@ -217,10 +220,20 @@ pub enum Command {
     Copy,
     /// As [`Command::Copy`], with the column names first.
     CopyWithHeaders,
-    /// Choose the shown result's chart: its kind, X, Y and series columns.
+    /// The shown result as its chart, as last set up or else guessed from its columns.
+    ShowChart,
+    /// Show the shown result's chart and change it in a dialog of rows: its kind, X, series and Y columns.
     ChartResult,
     /// The shown result as its table again, its grid as it was.
     ShowTable,
+    /// The shown chart drawn as this kind.
+    ChartKind(chart::Kind),
+    /// The shown chart's X column.
+    ChartX(usize),
+    /// The shown chart's column whose values split its rows into series, or none.
+    ChartSeries(Option<usize>),
+    /// Plot this column on the shown chart, or stop plotting it.
+    ChartY(usize),
     /// Write the shown result to a file.
     ExportResult,
     /// Change the selected row's value in the chart or export dialog: the next one, or the previous (`false`).
@@ -276,6 +289,10 @@ pub enum Command {
     PanelSearch(lenz_content::tree::SearchInput),
     /// The panel's width in character cells (a drag of its edge).
     PanelWidth(u16),
+    /// The menu of the connection of the panel's row at this index (a right-click, Shift+F10): its row is selected.
+    PanelMenu(usize),
+    /// Edit the connection of the panel's row at this index, a connection's own row (its Edit mark, F2).
+    PanelEdit(usize),
     /// Read the target connection's schema and consoles again.
     RefreshSchema,
     /// A new console file in the target connection's folder, opened.
@@ -300,6 +317,14 @@ pub enum Command {
     /// Roll back the open write transaction, also an aborted one.
     Rollback,
 }
+
+/// Whether a command can run now, else why not.
+pub type Ready = Result<(), &'static str>;
+
+/// The rows of a connection's menu in the Database panel ([`Dialog::RowMenu`]), each acting on that row's connection.
+pub const PANEL_MENU: &[Command] = &[
+    Command::EditConnection, Command::NewConsole, Command::RefreshSchema, Command::AllowWrites, Command::ReadOnly, Command::DeleteConnection,
+];
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,7 +361,7 @@ pub enum Move {
 /// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
-    Command::CopyWithHeaders, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
+    Command::CopyWithHeaders, Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
     Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
     Command::CompareSchemas,
@@ -363,14 +388,20 @@ impl Command {
             Command::ShowResult(_) => "Show Result",
             Command::Sort(_) => "Sort by Column",
             Command::Filter(_) => "Filter",
+            Command::Edit(_) => "Edit Field",
             Command::SelectValue { .. } | Command::MoveValue(_) => "Select Value",
             Command::ExtendSelection(_) | Command::ExtendTo { .. } => "Extend Selection",
             Command::SelectRow(_) => "Select Row",
             Command::SelectAllValues => "Select All Values",
             Command::Copy => "Copy",
             Command::CopyWithHeaders => "Copy with Headers",
-            Command::ChartResult => "Chart Result…",
+            Command::ShowChart => "Show Chart",
+            Command::ChartResult => "Edit Chart…",
             Command::ShowTable => "Show Table",
+            Command::ChartKind(_) => "Chart Kind",
+            Command::ChartX(_) => "Chart X Column",
+            Command::ChartSeries(_) => "Chart Series Column",
+            Command::ChartY(_) => "Chart Y Column",
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
             Command::ExportPath(_) => "Type File Path",
@@ -401,6 +432,8 @@ impl Command {
             Command::PanelActivate(_) => "Open in Database Panel",
             Command::PanelSearch(_) => "Search Database Panel",
             Command::PanelWidth(_) => "Resize Database Panel",
+            Command::PanelMenu(_) => "Connection Menu",
+            Command::PanelEdit(_) => "Edit Connection…",
             Command::RefreshSchema => "Refresh Schema",
             Command::NewConsole => "New Console",
             Command::LocateConsole => "Select Opened Console",
@@ -443,6 +476,8 @@ pub enum Effect {
 pub enum Dialog {
     /// The command menu, with the row index of [`MENU`] selected.
     Commands { selected: usize },
+    /// The menu of the panel's selected row's connection, with the row index of [`PANEL_MENU`] selected.
+    RowMenu { selected: usize },
     /// The connection list, to choose one `to` use.
     Connections { selected: usize, to: Choose },
     /// The Add or Edit Connection form.
@@ -453,8 +488,8 @@ pub enum Dialog {
     History { selected: usize, filter: String },
     /// A value in full, from the cell viewer.
     Value { title: String, text: String },
-    /// The chart's settings as rows to choose ([`Sql::choices`]), the last one drawing it.
-    Chart { selected: usize, chart: chart::Chart },
+    /// The shown chart's settings as rows to choose ([`Sql::choices`]), each change drawn at once; the last one closes.
+    Chart { selected: usize },
     /// Where and how to export the shown result, as rows to choose ([`Sql::choices`]), the last one writing it.
     Export(Export),
     /// Compare Schemas' sides, as rows to choose ([`Sql::choices`]), the last one comparing them.
@@ -485,6 +520,35 @@ pub struct Compare {
     /// The right side's connection; the list's length: a folder of `.sql` files.
     pub right: usize,
     pub folder: String,
+}
+
+/// A one-line text field: the one taking the keys is [`Sql::text_field`], and [`Command::Edit`] edits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextField {
+    /// The connection form's focused field, one without choices.
+    Form(Field),
+    /// Export's file path.
+    ExportPath,
+    /// Compare Schemas' folder.
+    CompareFolder,
+    /// The name Allow Writes asks for.
+    WritesName,
+    /// Query History's filter.
+    HistoryFilter,
+    /// The shown result's filter, by its statement's id.
+    ResultFilter(u64),
+}
+
+/// The text field taking the keys, as both adapters draw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextView<'a> {
+    pub field: TextField,
+    /// Its text as shown: the password as dots.
+    pub shown: std::borrow::Cow<'a, str>,
+    /// Its caret and selection, as bytes of `shown`.
+    pub cursor: Cursor,
+    /// Arrows, Home and End move its caret rather than the dialog's selected row; typing reaches it either way.
+    pub keys: bool,
 }
 
 /// A list dialog's title, rows (each with why it cannot be chosen) and selected row.
@@ -647,6 +711,8 @@ pub struct Sql {
     area: Area,
     /// Whether the shown result's filter is being typed.
     filtering: bool,
+    /// The caret and selection of the text field they were last set in; another field starts at its end.
+    field_cursor: Option<(TextField, Cursor)>,
     panel: panel::Panel,
     /// The panel's rows need building again (connections, consoles or a schema changed).
     panel_dirty: bool,
@@ -680,13 +746,21 @@ const RUNNING: &str = "A run is in progress: Stop it first";
 const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
 const NO_FORM: &str = "No connection form is open";
 const NO_QUESTION: &str = "Allow Writes is not asking for a name";
+/// A password character as both adapters show it.
+const DOT: &str = "•";
+/// Why Copy and Cut do nothing in the connection form's password field.
+pub const NO_PASSWORD_COPY: &str = "The password is never copied";
 const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
+/// Why a chart's settings cannot change: the table is shown.
+const CHART_HIDDEN: &str = "The table is shown: show the chart first";
+const HISTOGRAM_X: &str = "A histogram bins its Y columns";
 const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
 const NO_COMPARE: &str = "No schema compare is open";
 pub const COMPARE_IN_TRANSACTION: &str = "A side has a write transaction open: Commit or Rollback it first";
-const RIGHT_CONNECTION: &str = "The right side is a connection: choose Folder of .sql files to type one";
+/// Why Compare's folder takes no typing while its right side is a connection.
+pub const RIGHT_CONNECTION: &str = "The right side is a connection: choose Folder of .sql files to type one";
 /// Why a statement exports only its fetched rows.
 const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run again: export the fetched rows";
 /// Delete Connection's choices: keep the folder, trash it, cancel.
@@ -717,7 +791,7 @@ impl Sql {
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
-            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, panel: panel::Panel::load(panel), panel_dirty: true,
+            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
             comparing: None, launch: None,
         };
@@ -918,8 +992,8 @@ impl Sql {
 
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
-        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }
-            | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)));
+        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -930,12 +1004,13 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) => {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
-                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                        | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))) => *selected,
+                    (_, Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
+                        | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::RowMenu { .. }) => PANEL_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
@@ -975,6 +1050,7 @@ impl Sql {
                     _ => Ok(()),
                 }
             }
+            Command::Edit(edit) => self.edit_ready(edit, editor),
             _ if self.dialog.is_some() => Err("Close the dialog first"),
             _ => self.ready(command, editor),
         }
@@ -1042,8 +1118,22 @@ impl Sql {
             Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
-            Command::ChartResult => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to chart"),
+            Command::ShowChart | Command::ChartResult => {
+                let s = shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).ok_or("No result rows to chart")?;
+                if *command == Command::ShowChart && s.plot.is_some() { return Err("The chart is shown"); }
+                if s.chart.is_some() { Ok(()) } else { chart::chartable(&s.rows) }
+            }
             Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
+            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) => {
+                let (s, chart) = shown.filter(|s| s.plot.is_some()).and_then(|s| Some((s, s.chart.as_ref()?))).ok_or(CHART_HIDDEN)?;
+                let width = s.rows.columns().len();
+                match command {
+                    Command::ChartX(_) if chart.kind == chart::Kind::Histogram => Err(HISTOGRAM_X),
+                    Command::ChartX(i) | Command::ChartSeries(Some(i)) if *i >= width => Err("No such column"),
+                    Command::ChartY(i) => chart.y_ready(&s.rows, *i),
+                    _ => Ok(()),
+                }
+            }
             Command::ExportResult if self.exporting.is_some() => Err(EXPORTING),
             Command::ExportResult => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to export"),
             Command::MenuCycle(_) => Err("Nothing to change here"),
@@ -1064,9 +1154,19 @@ impl Sql {
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
             Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
             Command::PanelKey(..) | Command::PanelSearch(_) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
-                if !self.panel.shown => Err(PANEL_HIDDEN),
+                | Command::PanelMenu(_) | Command::PanelEdit(_) if !self.panel.shown => Err(PANEL_HIDDEN),
             Command::PanelKey(..) | Command::PanelSearch(_) => Ok(()),
             Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
+            Command::PanelMenu(i) => match self.panel.rows().get(*i) {
+                None => Err(NO_ROW),
+                Some(r) if r.connection.is_empty() => Err("This row belongs to no connection"),
+                Some(_) => Ok(()),
+            },
+            Command::PanelEdit(i) => match self.panel.rows().get(*i) {
+                None => Err(NO_ROW),
+                Some(r) if !r.is_connection() => Err("Only a connection's row edits it"),
+                Some(_) => self.ready(&Command::EditConnection, editor),
+            },
             Command::PanelToggle(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
                 Some(r) if r.expanded.is_none() => Err("This row holds no others"),
@@ -1078,7 +1178,7 @@ impl Sql {
                 Some(r) => match r.item {
                     panel::Item::Console(_) => Ok(()),
                     panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
-                    panel::Item::Column => Err("A column has nothing to open"),
+                    panel::Item::Column(_) => Err("A column has nothing to open"),
                     _ => Err("Nothing to open here"),
                 },
             },
@@ -1096,6 +1196,7 @@ impl Sql {
             Command::Commit => self.endable(editor, true),
             Command::Rollback => self.endable(editor, false),
             Command::WritesText(_) | Command::ConfirmWrites => Err(NO_QUESTION),
+            Command::Edit(edit) => self.edit_ready(edit, editor),
         }
     }
 
@@ -1107,8 +1208,14 @@ impl Sql {
             return Err(why);
         }
         self.notice = None;
+        // A field's whole new text puts its caret at the end.
+        if matches!(command, Command::FormText(_) | Command::ExportPath(_) | Command::ComparePath(_) | Command::WritesText(_) | Command::Filter(_)) {
+            self.field_cursor = None;
+        }
         let effect = self.apply(command, editor);
         self.sync(editor);
+        // Another field, or none, takes the keys now: its caret starts at its end.
+        if let Some((field, _)) = self.field_cursor && self.text_target(editor.session()).ok().map(|t| t.0) != Some(field) { self.field_cursor = None; }
         Ok(effect)
     }
 
@@ -1181,13 +1288,15 @@ impl Sql {
                 let rows = match &self.dialog {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => MENU.len(),
+                    Some(Dialog::RowMenu { .. }) => PANEL_MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
-                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                    | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })) = &mut self.dialog {
+                if let Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
+                    | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))
+                    = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
                         Move::Up => selected.saturating_sub(1),
@@ -1207,6 +1316,11 @@ impl Sql {
                 match self.dialog.take() {
                     Some(Dialog::Commands { selected }) => {
                         if let Some(chosen) = MENU.get(pick(selected)).cloned() {
+                            return self.run(chosen, editor).unwrap_or(Effect::None);
+                        }
+                    }
+                    Some(Dialog::RowMenu { selected }) => {
+                        if let Some(chosen) = PANEL_MENU.get(pick(selected)).cloned() {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
@@ -1277,6 +1391,7 @@ impl Sql {
                 s.anchor = None;
                 s.reorder();
             }),
+            Command::Edit(edit) => self.edit_field(edit, editor),
             Command::Filter(text) => match &mut self.dialog {
                 Some(Dialog::History { selected, filter }) => { *filter = text; *selected = 0; }
                 _ => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
@@ -1304,12 +1419,24 @@ impl Sql {
                 self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((row, 0)), (row, s.rows.columns().len() - 1)));
             }
             Command::SelectAllValues => self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((0, 0)), (s.order.len() - 1, s.rows.columns().len() - 1))),
-            Command::ChartResult => {
-                let Some(s) = self.results(editor.session()).and_then(Results::shown) else { return Effect::None };
-                let chart = s.chart.clone().unwrap_or_else(|| chart::Chart::guess(&s.rows));
-                // Enter draws it at once.
-                self.dialog = Some(Dialog::Chart { selected: 3 + s.rows.columns().len(), chart });
+            Command::ShowChart | Command::ChartResult => {
+                self.with_shown(editor.session(), |s| {
+                    if s.chart.is_none() { s.chart = Some(chart::Chart::guess(&s.rows)); }
+                    s.replot();
+                });
+                if command == Command::ChartResult { self.dialog = Some(Dialog::Chart { selected: 0 }); }
             }
+            Command::ChartKind(_) | Command::ChartX(_) | Command::ChartSeries(_) | Command::ChartY(_) => self.with_shown(editor.session(), |s| {
+                let Some(chart) = &mut s.chart else { return };
+                match command {
+                    Command::ChartKind(kind) => chart.set_kind(kind),
+                    Command::ChartX(x) => chart.set_x(x),
+                    Command::ChartSeries(series) => chart.series = series,
+                    Command::ChartY(y) => chart.toggle_y(y),
+                    _ => {}
+                }
+                s.replot();
+            }),
             Command::ShowTable => self.with_shown(editor.session(), |s| s.plot = None),
             Command::ExportResult => {
                 let file = active_file(editor.session()).unwrap_or_default();
@@ -1381,6 +1508,16 @@ impl Sql {
                 if let Some(i) = self.panel.search_input(input) { return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None); }
             }
             Command::PanelWidth(width) => self.panel.set_width(width),
+            Command::PanelMenu(i) => {
+                self.area = Area::Panel;
+                self.panel.select(i);
+                self.dialog = Some(Dialog::RowMenu { selected: 0 });
+            }
+            Command::PanelEdit(i) => {
+                self.area = Area::Panel;
+                self.panel.select(i);
+                return self.apply(Command::EditConnection, editor);
+            }
             Command::RefreshSchema => {
                 let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
                 self.panel.read_consoles(&self.consoles);
@@ -1679,6 +1816,14 @@ impl Sql {
         self.notice = Some(notice);
     }
 
+    /// The open row menu's connection name and its rows, each with whether it can run now.
+    pub fn row_menu(&self, editor: &Session) -> Option<(String, Vec<(Command, Ready)>)> {
+        if !matches!(self.dialog, Some(Dialog::RowMenu { .. })) { return None; }
+        let row = self.panel.selected_row()?;
+        let name = self.connections.iter().find(|c| c.id == row.connection)?.name.clone();
+        Some((name, PANEL_MENU.iter().map(|c| (c.clone(), self.ready(c, editor))).collect()))
+    }
+
     /// Delete Connection's choices, each with why it cannot be chosen.
     pub fn delete_choices(&self, editor: &Session) -> [(&'static str, Result<(), &'static str>); DELETE_CHOICES] {
         let trash = match &self.dialog {
@@ -1794,20 +1939,17 @@ impl Sql {
         let s = self.results(editor).and_then(Results::shown)?;
         let columns = s.rows.columns();
         match self.dialog.as_ref()? {
-            Dialog::Chart { selected, chart } => {
+            Dialog::Chart { selected } => {
+                let chart = s.chart.as_ref()?;
                 let histogram = chart.kind == chart::Kind::Histogram;
                 let name = |i: usize| columns.get(i).map_or(String::new(), |c| c.name.clone());
                 let mut rows = vec![
                     (format!("Kind: ‹ {} ›", chart.kind.label()), Ok(())),
-                    (format!("X: ‹ {} ›", if histogram { "—".to_owned() } else { name(chart.x) }), if histogram { Err("A histogram bins its Y columns") } else { Ok(()) }),
+                    (format!("X: ‹ {} ›", if histogram { "—".to_owned() } else { name(chart.x) }), if histogram { Err(HISTOGRAM_X) } else { Ok(()) }),
                     (format!("Series: ‹ {} ›", chart.series.map_or("none".to_owned(), name)), Ok(())),
                 ];
-                rows.extend((0..columns.len()).map(|i| {
-                    let ready = if i == chart.x && !histogram { Err("This is the X column") }
-                        else if !chart::numeric(&s.rows, i) { Err(chart::NOT_NUMERIC) } else { Ok(()) };
-                    (format!("[{}] Y: {}", if chart.ys.contains(&i) { "x" } else { " " }, name(i)), ready)
-                }));
-                rows.push(("Show Chart".to_owned(), chart.ready(&s.rows)));
+                rows.extend((0..columns.len()).map(|i| (format!("[{}] Y: {}", if chart.ys.contains(&i) { "x" } else { " " }, name(i)), chart.y_ready(&s.rows, i))));
+                rows.push(("Done".to_owned(), Ok(())));
                 Some(("Chart".to_owned(), rows, *selected))
             }
             Dialog::Export(e) => {
@@ -1850,26 +1992,21 @@ impl Sql {
         let width = s.rows.columns().len();
         let step = |at: usize, n: usize| if cycle == Some(false) { (at + n - 1) % n } else { (at + 1) % n };
         match dialog {
-            Dialog::Chart { selected, chart } => match *selected {
-                0 | 1 => {
-                    if *selected == 0 { chart.kind = chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)]; }
-                    else { chart.x = step(chart.x, width.max(1)); }
-                    // The X column is no Y one, which could not be unticked there.
-                    if chart.kind != chart::Kind::Histogram { chart.ys.retain(|&y| y != chart.x); }
+            Dialog::Chart { selected } => {
+                let Some(chart) = &mut s.chart else { return };
+                match *selected {
+                    0 => chart.set_kind(chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)]),
+                    1 => chart.set_x(step(chart.x, width.max(1))),
+                    2 => chart.series = match step(chart.series.map_or(0, |c| c + 1), width + 1) { 0 => None, c => Some(c - 1) },
+                    _ if cycle.is_some() => {}
+                    y if y < 3 + width => chart.toggle_y(y - 3),
+                    _ => {
+                        self.dialog = None;
+                        self.area = Area::Results;
+                    }
                 }
-                2 => chart.series = match step(chart.series.map_or(0, |c| c + 1), width + 1) { 0 => None, c => Some(c - 1) },
-                _ if cycle.is_some() => {}
-                y if y < 3 + width => {
-                    let y = y - 3;
-                    if let Some(at) = chart.ys.iter().position(|c| *c == y) { chart.ys.remove(at); } else { chart.ys.push(y); chart.ys.sort_unstable(); }
-                }
-                _ => {
-                    s.chart = Some(chart.clone());
-                    s.replot();
-                    self.dialog = None;
-                    self.area = Area::Results;
-                }
-            },
+                s.replot();
+            }
             Dialog::Export(e) => match e.selected {
                 1 => {
                     e.format = export::Format::ALL[step(export::Format::ALL.iter().position(|f| *f == e.format).unwrap_or(0), 4)];
@@ -2027,6 +2164,100 @@ impl Sql {
 
     /// Text a copy left for the adapter to put on the clipboard.
     pub fn take_clipboard(&mut self) -> Option<String> { self.clipboard.take() }
+
+    /// The text field taking the keys, if any.
+    pub fn text_field(&self, editor: &Session) -> Option<TextView<'_>> {
+        let (field, text, keys) = self.text_target(editor).ok()?;
+        let cursor = self.cursor_of(field);
+        Some(if field == TextField::Form(Field::Password) {
+            let shown = |at: Option<usize>| at.map(|at| text.get(..lenz_content::line_edit::clamp(text, at)).unwrap_or_default().chars().count() * DOT.len());
+            TextView { field, shown: DOT.repeat(text.chars().count()).into(), cursor: Cursor { caret: shown(cursor.caret), anchor: shown(cursor.anchor) }, keys }
+        } else {
+            TextView { field, shown: text.into(), cursor, keys }
+        })
+    }
+
+    /// The text field taking the keys, its text, and whether arrows move its caret; else why none does.
+    fn text_target(&self, editor: &Session) -> Result<(TextField, &str, bool), &'static str> {
+        match &self.dialog {
+            Some(Dialog::Form(form)) => {
+                let Stop::Field(field) = form.focus else { return Err("No field has the focus") };
+                form.field_ready(field)?;
+                if form.choices(field).is_some() { form.accepts(field, "")?; }
+                Ok((TextField::Form(field), form.value(field), true))
+            }
+            Some(Dialog::Export(e)) => Ok((TextField::ExportPath, e.path.as_str(), e.selected == 0)),
+            Some(Dialog::Compare(c)) if c.right == self.connections.len() => Ok((TextField::CompareFolder, c.folder.as_str(), c.selected == 2)),
+            Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
+            Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
+            Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
+            Some(_) => Err("Nothing to type in here"),
+            None => self.results(editor).and_then(Results::shown).filter(|_| self.filtering)
+                .map(|s| (TextField::ResultFilter(s.id), s.view.filter.as_str(), true)).ok_or("No filter is being typed"),
+        }
+    }
+
+    fn cursor_of(&self, field: TextField) -> Cursor {
+        self.field_cursor.filter(|(f, _)| *f == field).map_or_else(Cursor::default, |(_, c)| c)
+    }
+
+    fn edit_ready(&self, edit: &lenz_content::field_edit::Command, editor: &Session) -> Ready {
+        use lenz_content::field_edit::Command as E;
+        let (field, ..) = self.text_target(editor)?;
+        match edit {
+            E::Copy | E::Cut if field == TextField::Form(Field::Password) => Err(NO_PASSWORD_COPY),
+            // Only the window reads the clipboard; a terminal pastes through its own keys.
+            E::Paste => Err("Paste with the terminal's paste keys (often Ctrl+Shift+V)"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies an edit to the text field taking the keys: its text's own setter runs only when the text changed.
+    fn edit_field(&mut self, edit: lenz_content::field_edit::Command, editor: &mut dyn Editor) {
+        use lenz_content::field_edit::Command as E;
+        let Ok((field, text, _)) = self.text_target(editor.session()) else { return };
+        let mut text = text.to_owned();
+        // The password's dots are three bytes each: a position among them is a character of the text.
+        let real = |at: usize| if field == TextField::Form(Field::Password) {
+            text.char_indices().nth(at / DOT.len()).map_or(text.len(), |(i, _)| i)
+        } else { at };
+        let edit = match edit {
+            // A paste of several lines joins them on one line.
+            E::Insert(value) => E::Insert(value.replace(['\r', '\n'], "")),
+            E::Select { anchor, caret } => E::Select { anchor: real(anchor), caret: real(caret) },
+            E::Replace { range, text: value, selection } => E::Replace {
+                range: real(range.start)..real(range.end), text: value.replace(['\r', '\n'], ""), selection: selection.map(|r| real(r.start)..real(r.end)),
+            },
+            edit => edit,
+        };
+        // A click in Export's path or Compare's folder selects its row, so the arrows move its caret.
+        if matches!(edit, E::Select { .. }) {
+            match &mut self.dialog {
+                Some(Dialog::Export(e)) => e.selected = 0,
+                Some(Dialog::Compare(c)) => c.selected = 2,
+                _ => {}
+            }
+        }
+        let mut cursor = self.cursor_of(field);
+        let outcome = cursor.execute(&mut text, edit);
+        self.field_cursor = Some((field, cursor));
+        if field != TextField::Form(Field::Password) && let Some(copy) = outcome.copy { self.clipboard = Some(copy); }
+        if outcome.changed { self.set_text(field, text, editor); }
+    }
+
+    /// A text field's text is now `text`, with what that changes: the form forgets its field's error and Test, Export
+    /// asks again before replacing, the lists narrow again.
+    fn set_text(&mut self, field: TextField, text: String, editor: &mut dyn Editor) {
+        match (field, &mut self.dialog) {
+            (TextField::Form(_), Some(Dialog::Form(form))) => form.type_text(text),
+            (TextField::ExportPath, Some(Dialog::Export(e))) => (e.path, e.replace) = (text, false),
+            (TextField::CompareFolder, Some(Dialog::Compare(c))) => c.folder = text,
+            (TextField::WritesName, Some(Dialog::AllowWrites { typed, .. })) => *typed = text,
+            (TextField::HistoryFilter, Some(Dialog::History { selected, filter })) => (*filter, *selected) = (text, 0),
+            (TextField::ResultFilter(_), None) => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
+            _ => {}
+        }
+    }
 
     fn with_shown(&mut self, editor: &Session, change: impl FnOnce(&mut Statement)) {
         if let Some(s) = self.shown_mut(editor) { change(s); }

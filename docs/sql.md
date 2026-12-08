@@ -12,10 +12,15 @@ from AWS's documentation and **untested against a live cluster**). Every connect
 
 1. Start it with `lenz sql`, or `lenz sql path/to/file.sql` to open a file.
 2. Press F7 and choose **Add Connection…**. Pick a kind with Left/Right, fill in its fields (Tab moves between
-   them), press **Test**, then **Save**. The connection appears in the **Database panel** on the left with an empty
+   them), press **Test**, then **Save**. The connection appears in the **Database panel** on the right with an empty
    `console.sql`.
 3. Type a statement in the console and press Ctrl+Enter (F9 in the terminal) to run the statement at the caret, or
    Ctrl+Shift+Enter (Shift+F9) to run the whole file. Stop is Ctrl+F2.
+
+Every text field (the form's, Export's file, Compare's folder, Allow Writes' name and the filters) edits like Lenz
+Code's: arrows and Home/End move the caret (Ctrl by word), Shift selects, a click places the caret, a double click
+selects a word and a drag selects; Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V work, and a pasted line break is dropped. The
+password shows as dots and is never copied.
 
 Connections are kept in `$XDG_CONFIG_HOME/lenz-sql/connections.toml`, which you may also edit by hand (F7 →
 **Reload Connections**). Passwords never go into that file: a server connection keeps its password in the OS keyring
@@ -29,7 +34,14 @@ completion from the connection's schema. **New Console** (F7) adds another. Any 
 connection it uses.
 
 The **Database panel** lists each connection with its consoles and its schema (tables and views with their columns
-and types), read when you first expand it and again on **Refresh Schema**. Alt+1 shows it or hides it.
+and types), read when you first expand it and again on **Refresh Schema**. Alt+1 shows it or hides it; its left edge
+drags its width. Each kind of row has its own icon: schemas muted, tables in the theme's accent, views apart from
+tables, and each column by its type (number, text, date/time, boolean, JSON or other structured, binary), in the
+colour of that kind of literal, with the type dimmed at the row's end.
+
+To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**, **New
+Console**, **Refresh Schema**, **Allow Writes…**, **Read-Only** and **Delete Connection…**. The pencil at the end of
+a connection's row (under the pointer, or on the selected row) and F2 open its form directly.
 
 ## Running and results
 
@@ -39,9 +51,11 @@ control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicki
 The **results pane** keeps a tab per statement of the last run: a table fetched 500 rows at a time (Fetch More, or
 moving past the last row), bounded at 200,000 rows or 64 MiB, with view-only sort and filter and a value viewer.
 NULL is dimmed and distinct from empty text. Select values by click, drag or Shift+arrows and copy them as
-tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). **Chart Result…** draws a
-bar, line, scatter or histogram chart of the fetched rows; **Export Result…** writes CSV, TSV, JSON or JSON Lines,
-either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
+tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). The heading's **Table |
+Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
+the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
+Y columns are listed in their series' colours. **Export Result…**, or the heading's **CSV** button with CSV chosen,
+writes CSV, TSV, JSON or JSON Lines, either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
 statements, without their values.
 
 ## Writing

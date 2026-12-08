@@ -24,10 +24,12 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 use lenz_content::tree::Row;
+use lenz_content::field_edit::Command as FieldEdit;
 use lenz_terminal_ui::tree;
-use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
+use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod chart;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "gui-test"))]
@@ -39,6 +41,8 @@ lenz sql --tui takes the same arguments.";
 
 /// How often the run timer repaints while something runs; never when idle.
 const TICK: Duration = Duration::from_millis(100);
+/// A connection row's Edit mark in a Nerd Font (codicon `edit`).
+const EDIT_GLYPH: &str = "\u{ea73}";
 /// The narrowest Database panel whose title shows (and takes clicks on) its + and ×.
 const TITLE_BUTTONS: u16 = 12;
 
@@ -202,8 +206,26 @@ pub struct App {
     panel_seen: u64,
     panel_page: usize,
     panel_drag: bool,
+    /// The panel's row under the pointer, where its row menu was asked for (a right-click's cell; `None` from a key,
+    /// under the selected row) and the menu's box at the last draw.
+    panel_hover: Option<usize>,
+    menu_at: Option<(u16, u16)>,
+    menu_box: Rect,
     /// The write transaction's bar at the last draw, with its Commit and Rollback buttons' columns.
     tx_at: (Rect, Vec<(std::ops::Range<u16>, Command)>),
+    /// The results heading's toggle and CSV button and the chart's side bar at the last draw, each with its command.
+    controls_at: Vec<(Rect, Command)>,
+    /// Where the last draw put the chart's plot, and the X value under the pointer there.
+    plot_at: chart::PlotAt,
+    hover: Option<f64>,
+    /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
+    /// selection's anchor while a drag from it lasts.
+    field_at: Rect,
+    field_clicks: Option<(Instant, u16, u8)>,
+    field_drag: Option<usize>,
+    /// The connection form's stops at the last draw: each row, each text field's cells with the caret drawn there,
+    /// and the buttons.
+    form_at: Vec<(Rect, Stop, Option<lenz_content::field_edit::Cursor>)>,
 }
 
 impl App {
@@ -229,7 +251,17 @@ impl App {
             panel_seen: 0,
             panel_page: 1,
             panel_drag: false,
+            panel_hover: None,
+            menu_at: None,
+            menu_box: Rect::default(),
             tx_at: (Rect::default(), Vec::new()),
+            controls_at: Vec::new(),
+            plot_at: None,
+            hover: None,
+            field_at: Rect::default(),
+            field_clicks: None,
+            field_drag: None,
+            form_at: Vec::new(),
         };
         app.sql.sync(&mut app.editor);
         app
@@ -247,34 +279,12 @@ impl App {
             Event::Key(key) => self.key(key),
             // A paste goes where the keys go: Lenz Code's question or view, or the grid's filter; the grid and the
             // panel take none, as in the window.
-            Event::Paste(text) if self.sql.dialog().is_none() => match self.sql.filtering(self.editor.session()).map(str::to_owned) {
-                _ if self.editor.0.modal() => { self.editor.0.handle(Event::Paste(text)); }
-                Some(filter) => self.command(Command::Filter(filter + &text)),
-                None if self.sql.area() == Area::Editor => { self.editor.0.handle(Event::Paste(text)); }
-                None => {}
-            },
+            Event::Paste(text) if self.sql.dialog().is_none() && self.editor.0.modal() => { self.editor.0.handle(Event::Paste(text)); }
+            // A paste goes in at the caret of the text field taking the keys, on one line.
+            Event::Paste(text) if self.sql.text_field(self.editor.session()).is_some() => self.command(Command::Edit(FieldEdit::Insert(text))),
+            Event::Paste(text) if self.sql.dialog().is_none() && self.sql.area() == Area::Editor => { self.editor.0.handle(Event::Paste(text)); }
+            Event::Paste(_) => {}
             Event::Mouse(mouse) => self.mouse(mouse),
-            // A paste into the connection form's focused field, Allow Writes' name, Export's path or Compare Schemas'
-            // folder, on one line.
-            Event::Paste(text) => match self.sql.dialog() {
-                Some(Dialog::Form(form)) if let Stop::Field(field) = form.focus => {
-                    let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
-                    self.command(Command::FormText(text));
-                }
-                Some(Dialog::AllowWrites { typed, .. }) => {
-                    let text = format!("{typed}{}", text.replace(['\r', '\n'], ""));
-                    self.command(Command::WritesText(text));
-                }
-                Some(Dialog::Export(e)) => {
-                    let text = format!("{}{}", e.path, text.replace(['\r', '\n'], ""));
-                    self.command(Command::ExportPath(text));
-                }
-                Some(Dialog::Compare(c)) => {
-                    let text = format!("{}{}", c.folder, text.replace(['\r', '\n'], ""));
-                    self.command(Command::ComparePath(text));
-                }
-                _ => {}
-            },
             event => { self.editor.0.handle(event); }
         }
         self.sql.sync(&mut self.editor);
@@ -295,16 +305,12 @@ impl App {
             return self.dialog_key(&dialog, key);
         }
         if self.editor.0.modal() { self.editor.0.handle(Event::Key(key)); return; }
-        let (ctrl, alt) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::ALT));
-        if let Some(filter) = self.sql.filtering(self.editor.session()) {
-            let mut text = filter.to_owned();
+        if self.sql.filtering(self.editor.session()).is_some() {
             match key.code {
-                KeyCode::Esc | KeyCode::Enter => return self.command(Command::EndFilter),
-                KeyCode::Backspace => { text.pop(); }
-                KeyCode::Char(c) if !ctrl && !alt => text.push(c),
-                _ => return,
+                KeyCode::Esc | KeyCode::Enter => self.command(Command::EndFilter),
+                _ => if let Some(edit) = lenz_terminal_ui::command(key) { self.command(Command::Edit(edit)); },
             }
-            return self.command(Command::Filter(text));
+            return;
         }
         if let Some(command) = host_command(key) { return self.command(command); }
         match self.sql.area() {
@@ -314,36 +320,74 @@ impl App {
         }
     }
 
-    /// The Database panel's keys: speed search while typing, the tree's moves, Esc back to Lenz Code's view.
+    /// The Database panel's keys: speed search while typing, the tree's moves, F2 edits the selected connection,
+    /// Shift+F10 or the Menu key opens its row's menu, Esc back to Lenz Code's view.
     fn panel_key(&mut self, key: KeyEvent) {
         let searching = !self.sql.panel().search().query().is_empty();
-        let command = if let Some(input) = tree::search_input(key, searching) { Command::PanelSearch(input) }
+        let selected = self.sql.panel().selected();
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let command = if let (Some(i), true, KeyCode::F(2)) = (selected, plain && !shift, key.code) { Command::PanelEdit(i) }
+            else if let (Some(i), true, KeyCode::F(10) | KeyCode::Menu) = (selected, plain, key.code) && (shift || key.code == KeyCode::Menu) {
+                self.menu_at = None;
+                Command::PanelMenu(i)
+            }
+            else if let Some(input) = tree::search_input(key, searching) { Command::PanelSearch(input) }
             else if key.code == KeyCode::Esc { Command::SwitchArea }
             else if let Some(k) = tree::key(key.code).filter(|_| !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)) { Command::PanelKey(k, self.panel_page) }
             else { return };
         self.command(command);
     }
 
-    /// The pointer over the Database panel: its title's + and ×, a row (a chevron expands or collapses, a node or
-    /// console opens, another row is selected), the wheel, and its edge, dragged to resize it. Returns whether it was
-    /// the panel's.
+    /// The column of a connection row's Edit mark, at the row's end left of its problem's mark if it has one.
+    fn edit_mark(&self, problem: bool) -> u16 {
+        self.panel_at.right().saturating_sub(if problem { 4 } else { 2 })
+    }
+
+    /// The pointer over an open row menu: a click on a row runs it, one beside the box closes it.
+    fn menu_mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        let b = self.menu_box;
+        let inside = mouse.column >= b.x && mouse.column < b.right() && mouse.row >= b.y && mouse.row < b.bottom();
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if inside => {
+                // The rows scroll to keep the selected one in view, as drawn.
+                let Some(Dialog::RowMenu { selected }) = self.sql.dialog() else { return };
+                let first = (selected + 1).saturating_sub(usize::from(b.height.saturating_sub(2)));
+                if mouse.row > b.y && mouse.row + 1 < b.bottom() { self.command(Command::MenuPick(first + usize::from(mouse.row - b.y - 1))); }
+            }
+            MouseEventKind::Down(_) => self.command(Command::Dismiss),
+            _ => {}
+        }
+    }
+
+    /// The pointer over the Database panel, docked on the right: its title's + and ×, a row (a chevron expands or
+    /// collapses, a connection's Edit mark edits it, a node or console opens, another row is selected; a right-click
+    /// opens its connection's menu), the wheel, and its edge (the line on its left), dragged to resize it. Returns
+    /// whether it was the panel's.
     fn panel_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
         let at = self.panel_at;
         // A release ends an edge drag even when a dialog opened or the panel hid since it began.
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.panel_drag { self.panel_drag = false; return true; }
         if at.is_empty() || self.sql.dialog().is_some() { return false; }
-        let edge = mouse.column == at.right() && mouse.row >= at.y && mouse.row < at.bottom();
+        let edge = mouse.column + 1 == at.x && mouse.row >= at.y && mouse.row < at.bottom();
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) if self.panel_drag => {
-                self.command(Command::PanelWidth(mouse.column.saturating_sub(at.x)));
+                // The line follows the pointer: leftwards widens the panel.
+                self.command(Command::PanelWidth(at.right().saturating_sub(mouse.column + 1)));
                 return true;
             }
             MouseEventKind::Down(MouseButton::Left) if edge => { self.panel_drag = true; return true; }
             _ => {}
         }
         let inside = mouse.column >= at.x && mouse.column < at.right() && mouse.row >= at.y && mouse.row < at.bottom();
+        let hover = (inside && mouse.row > at.y).then(|| self.panel_top + usize::from(mouse.row - at.y - 1)).filter(|i| *i < self.sql.panel().rows().len());
+        self.panel_hover = hover;
         if !inside { return false; }
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Right) => if let Some(i) = hover {
+                self.menu_at = Some((mouse.column, mouse.row));
+                self.command(Command::PanelMenu(i));
+            },
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let len = self.sql.panel().rows().len();
                 let top = if mouse.kind == MouseEventKind::ScrollDown { self.panel_top + 3 } else { self.panel_top.saturating_sub(3) };
@@ -359,7 +403,9 @@ impl App {
                 let Some(row) = self.sql.panel().rows().get(i) else { return true };
                 // The chevron's cell, as the tree component paints it.
                 let chevron = mouse.column == at.x + 1 + 2 * row.depth.min(20) as u16;
+                let mark = self.edit_mark(row.problem.is_some());
                 let command = match &row.item {
+                    Item::Connection(_) if mouse.column == mark && mark > at.x + 1 => Command::PanelEdit(i),
                     _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
                     _ if row.expanded.is_some() => Command::PanelActivate(i),
                     Item::Console(_) | Item::AddConnection => Command::PanelActivate(i),
@@ -396,10 +442,12 @@ impl App {
             KeyCode::Esc => Command::SwitchArea,
             _ if shift && to.is_some() => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
+            // The chart's settings as a list for the keys; the table's value in full.
+            KeyCode::Enter if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ChartResult,
             KeyCode::Enter => Command::ViewValue,
             KeyCode::Char('s') => Command::Sort(column),
             KeyCode::Char('c') if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ShowTable,
-            KeyCode::Char('c') => Command::ChartResult,
+            KeyCode::Char('c') => Command::ShowChart,
             KeyCode::Char('e') => Command::ExportResult,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
@@ -419,6 +467,8 @@ impl App {
             if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
             return;
         }
+        if self.field_mouse(mouse) || self.form_mouse(mouse) { return; }
+        if matches!(self.sql.dialog(), Some(Dialog::RowMenu { .. })) { return self.menu_mouse(mouse); }
         if self.panel_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
         let (bar, buttons) = &self.tx_at;
@@ -430,6 +480,18 @@ impl App {
         }
         let pane = self.pane_at;
         let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
+        // The heading's toggle and CSV button, the chart's side bar, and the pointer over the chart.
+        if inside && self.sql.dialog().is_none() && !self.dragging && !self.selecting {
+            let control = self.controls_at.iter().find(|(r, _)| mouse.row >= r.y && mouse.row < r.bottom() && mouse.column >= r.x && mouse.column < r.right());
+            if let (MouseEventKind::Down(MouseButton::Left), Some((_, command))) = (mouse.kind, control) {
+                return self.command(command.clone());
+            }
+            if let MouseEventKind::Moved = mouse.kind {
+                let plot = self.sql.results(self.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
+                self.hover = plot.and_then(|plot| chart::hovered(&plot, self.plot_at, mouse.column, mouse.row));
+                return;
+            }
+        }
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
                 self.pane_rows = self.pane_at.bottom().saturating_sub(mouse.row).max(3);
@@ -483,11 +545,75 @@ impl App {
         if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
     }
 
+    /// A click in the connection form, as in the window: on a text field it focuses it with the caret at the click
+    /// (two clicks select a word, a drag selects), on a row it focuses its stop, on the focused Kind or choice row
+    /// it takes the next value, and on a button it presses it.
+    fn form_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
+        let Some(Dialog::Form(form)) = self.sql.dialog() else { return false };
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) { return false; }
+        let Some(&(at, stop, painted)) = self.form_at.iter().rev()
+            .find(|(r, ..)| mouse.row == r.y && (r.x..r.right()).contains(&mouse.column)) else { return false };
+        let command = match stop {
+            Stop::Test => Command::FormTest,
+            Stop::Save => Command::FormSave,
+            Stop::Cancel => Command::Dismiss,
+            Stop::Kind if form.focus == stop => {
+                let next = Kind::ALL.iter().position(|k| *k == form.kind).map_or(0, |i| (i + 1) % Kind::ALL.len());
+                Command::FormKind(Kind::ALL[next])
+            }
+            Stop::Field(f) if form.focus == stop => match form.cycled(f, true) { Some(value) => Command::FormText(value), None => return true },
+            _ => Command::FormFocus(stop),
+        };
+        let clicked = match (painted, stop) {
+            (Some(cursor), Stop::Field(f)) => Some(field_byte(&form.shown(f), cursor, at.width, mouse.column - at.x)),
+            _ => None,
+        };
+        self.command(command);
+        let Some(byte) = clicked else { return true };
+        let Some(view) = self.sql.text_field(self.editor.session()).filter(|v| Some(v.field) == match stop { Stop::Field(f) => Some(TextField::Form(f)), _ => None }) else { return true };
+        let clicks = count_click(&mut self.field_clicks, mouse.column);
+        let edit = view.cursor.click(&view.shown, byte, usize::from(clicks), mouse.modifiers.contains(KeyModifiers::SHIFT));
+        self.field_drag = match edit { FieldEdit::Select { anchor, .. } if clicks == 1 => Some(anchor), _ => None };
+        self.command(Command::Edit(edit));
+        true
+    }
+
+    /// The pointer in the text field taking the keys: a click places its caret (Shift+click extends the selection),
+    /// two select a word, three all of it; a drag from a click selects to the pointer, past either end included.
+    fn field_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
+        let area = self.field_at;
+        let inside = !area.is_empty() && mouse.row == area.y && (area.x..area.right()).contains(&mouse.column);
+        let at = |app: &Self| {
+            let view = app.sql.text_field(app.editor.session())?;
+            let column = mouse.column.clamp(area.x, area.right()) - area.x;
+            Some((field_byte(&view.shown, view.cursor, area.width, column), view.cursor, view.shown.into_owned()))
+        };
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if inside => {
+                let Some((byte, cursor, shown)) = at(self) else { return false };
+                let clicks = count_click(&mut self.field_clicks, mouse.column);
+                let command = cursor.click(&shown, byte, usize::from(clicks), mouse.modifiers.contains(KeyModifiers::SHIFT));
+                self.field_drag = match command { FieldEdit::Select { anchor, .. } if clicks == 1 => Some(anchor), _ => None };
+                self.command(Command::Edit(command));
+                true
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.field_drag.is_some() => {
+                if let (Some(anchor), Some((caret, cursor, shown))) = (self.field_drag, at(self)) && cursor.caret(&shown) != caret {
+                    self.command(Command::Edit(FieldEdit::Select { anchor, caret }));
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.field_drag.is_some() => { self.field_drag = None; true }
+            _ => false,
+        }
+    }
+
     fn cell_at(&self, mouse: crossterm::event::MouseEvent) -> Option<Cell> {
         self.cells_at.iter().find(|(r, _)| mouse.row >= r.y && mouse.row < r.bottom() && mouse.column >= r.x && mouse.column < r.right()).map(|(_, c)| *c)
     }
 
     fn dialog_key(&mut self, dialog: &Dialog, key: KeyEvent) {
+        let field_keys = self.sql.text_field(self.editor.session()).is_some_and(|f| f.keys);
         let list = |code| match code {
             KeyCode::Up => Some(Command::MenuMove(Move::Up)),
             KeyCode::Down => Some(Command::MenuMove(Move::Down)),
@@ -498,22 +624,19 @@ impl App {
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
+            Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
+            // Export's path and Compare's folder take typing from any row, and the arrows, Home and End on their own.
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key.code, dialog) {
+                (KeyCode::Left | KeyCode::Right | KeyCode::Home | KeyCode::End, _) if field_keys => lenz_terminal_ui::command(key).map(Command::Edit),
                 (KeyCode::Left, _) => Some(Command::MenuCycle(false)),
                 (KeyCode::Right, _) => Some(Command::MenuCycle(true)),
                 (KeyCode::Char(' '), Dialog::Chart { .. }) => Some(Command::MenuRun),
-                (KeyCode::Backspace, Dialog::Export(e)) => { let mut path = e.path.clone(); path.pop(); Some(Command::ExportPath(path)) }
-                (KeyCode::Char(c), Dialog::Export(e)) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                    Some(Command::ExportPath(format!("{}{c}", e.path))),
-                (KeyCode::Backspace, Dialog::Compare(d)) => { let mut path = d.folder.clone(); path.pop(); Some(Command::ComparePath(path)) }
-                (KeyCode::Char(c), Dialog::Compare(d)) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                    Some(Command::ComparePath(format!("{}{c}", d.folder))),
-                (code, _) => list(code),
+                (code, _) if list(code).is_some() => list(code),
+                (_, Dialog::Export(_) | Dialog::Compare(_)) => lenz_terminal_ui::command(key).map(Command::Edit),
+                _ => None,
             },
             Dialog::Form(form) => {
                 let field = match form.focus { Stop::Field(field) => Some(field), _ => None };
-                let ctrl = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
                 let kind = |by: usize| {
                     let all = Kind::ALL;
                     let at = all.iter().position(|k| *k == form.kind).unwrap_or(0);
@@ -532,22 +655,19 @@ impl App {
                     KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if field.and_then(|f| form.choices(f)).is_some() =>
                         field.and_then(|f| form.cycled(f, key.code != KeyCode::Left)).map(Command::FormText),
                     _ if field.and_then(|f| form.choices(f)).is_some() => None,
-                    KeyCode::Backspace => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
-                    KeyCode::Char(c) if !ctrl => field.map(|f| Command::FormText(format!("{}{c}", form.value(f)))),
-                    _ => None,
+                    _ => field.and_then(|_| lenz_terminal_ui::command(key)).map(Command::Edit),
                 }
             }
-            Dialog::AllowWrites { typed, .. } => match key.code {
+            Dialog::AllowWrites { .. } => match key.code {
                 KeyCode::Enter => Some(Command::ConfirmWrites),
                 KeyCode::Esc => Some(Command::Dismiss),
-                KeyCode::Backspace => { let mut t = typed.clone(); t.pop(); Some(Command::WritesText(t)) }
-                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => Some(Command::WritesText(format!("{typed}{c}"))),
-                _ => None,
+                _ => lenz_terminal_ui::command(key).map(Command::Edit),
             },
-            Dialog::History { filter, .. } => match key.code {
-                KeyCode::Backspace => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(Command::Filter(format!("{filter}{c}"))),
-                code => list(code),
+            // The filter takes Left, Right, Home and End; Up, Down, Page Up and Page Down move in the list.
+            Dialog::History { .. } => match key.code {
+                KeyCode::Home | KeyCode::End => lenz_terminal_ui::command(key).map(Command::Edit),
+                code if list(code).is_some() => list(code),
+                _ => lenz_terminal_ui::command(key).map(Command::Edit),
             },
             Dialog::About | Dialog::Value { .. } => {
                 let top = match key.code {
@@ -574,15 +694,15 @@ impl App {
         let full = frame.area();
         let palette = **self.editor.session().state().palette();
         let p = &palette;
-        // The Database panel on the left, half the screen at most, then a line; Lenz Code's view and the pane take the
-        // rest.
+        // The Database panel on the right, half the screen at most, after a line; Lenz Code's view (its menu and
+        // Back/Forward at the top left) and the pane take the rest.
         let panel_w = if self.sql.panel().shown { self.sql.panel().width.min(full.width / 2) } else { 0 };
-        self.panel_at = Rect { width: panel_w, ..full };
+        self.panel_at = Rect { x: full.right() - panel_w, width: panel_w, ..full };
         let area = if panel_w > 0 {
             self.draw_panel(frame.buffer_mut(), p);
-            let line = Rect { x: full.x + panel_w, width: 1, ..full };
+            let line = Rect { x: self.panel_at.x - 1, width: 1, ..full };
             for y in line.y..line.bottom() { put(frame.buffer_mut(), Rect { y, height: 1, ..line }, "│", style(p.border, p.bg)); }
-            Rect { x: full.x + panel_w + 1, width: full.width - panel_w - 1, ..full }
+            Rect { width: full.width - panel_w - 1, ..full }
         } else { full };
         // An open write transaction keeps a bar with Commit and Rollback at the bottom, whatever file is active.
         let area = match self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
@@ -603,7 +723,10 @@ impl App {
         let code = Rect { height: area.height - rows, ..area };
         let pane = Rect { y: code.bottom(), height: rows, ..area };
         self.pane_at = pane;
+        self.field_at = Rect::default();
+        self.form_at.clear();
         self.tabs_at.clear();
+        self.controls_at.clear();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
         self.editor.0.draw(frame, code, focused);
         if shown { self.draw_results(frame.buffer_mut(), pane, p); }
@@ -613,6 +736,18 @@ impl App {
             put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
         self.draw_dialog(frame, full, p);
+        self.draw_field(frame, p);
+    }
+
+    /// The text field taking the keys, where the last draw put it: its text scrolled to its caret, its selection, and
+    /// the terminal's cursor at the caret.
+    fn draw_field(&mut self, frame: &mut Frame, p: &Palette) {
+        let area = self.field_at.intersection(frame.area());
+        let Some(view) = self.sql.text_field(self.editor.session()) else { return };
+        if area.is_empty() { return; }
+        let field = lenz_terminal_ui::Field { text: &view.shown, cursor: view.cursor, area, active: true };
+        // The selection in the theme's text-selection colour, as the editor's.
+        lenz_terminal_ui::paint(frame, field, style(p.fg, p.bg), style(p.fg, p.sel_bg));
     }
 
     /// The write transaction's bar: Commit (dimmed when aborted) and Rollback at its right end, Rollback alone when
@@ -659,11 +794,33 @@ impl App {
         let highlights: Vec<_> = shown.iter().map(|(_, r)| panel.highlight(&r.label)).collect();
         // A Production connection's row in the error colour.
         let tone = |r: &sql_core::panel::Row| if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { p.error } else { p.fg };
-        let rows = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
-            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(), expanded: r.expanded, tone: tone(r), highlight, selected: Some(*i) == selected,
-            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), None, None, None], disabled: (r.item == Item::Note).then_some(""),
-        });
+        // A connection's Edit mark shows while the pointer is over its row or it is selected.
+        let edit = |i: usize, r: &sql_core::panel::Row| r.is_connection() && (self.panel_hover == Some(i) || Some(i) == selected);
+        let rows: Vec<_> = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
+            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(p), expanded: r.expanded, tone: tone(r), highlight, selected: Some(*i) == selected,
+            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), edit(*i, r).then_some((EDIT_GLYPH, p.accent)), None, None],
+            disabled: (r.item == Item::Note).then_some(""),
+        }).collect();
+        // Each column's type after its name, dimmed at the row's end, shortened to the room the name leaves.
+        let details: Vec<_> = rows.iter().zip(&shown).map(|(row, (_, r))| (r.detail.as_str(), tree::label_x(row, true) + row.label.width() as u16)).collect();
         tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, true);
+        // A theme-coloured glyph in its own colour (the tree adapts brand colours, which only connections have).
+        for (n, (i, r)) in shown.iter().enumerate().filter(|(_, (_, r))| !r.is_connection()) {
+            let lit = Some(*i) == selected && self.sql.area() == Area::Panel;
+            let x = rows_at.x + 3 + 2 * r.depth.min(20) as u16;
+            if x < rows_at.right() && let Some(cell) = buf.cell_mut((x, rows_at.y + n as u16)) {
+                cell.set_fg(Color::from_u32(r.icon_color(p, if lit { p.selected_bg } else { p.sidebar_bg })));
+            }
+        }
+        for (n, (detail, label_end)) in details.into_iter().enumerate().take(usize::from(rows_at.height)) {
+            if detail.is_empty() { continue; }
+            // Two cells after the name, one before the panel's edge.
+            let room = usize::from(rows_at.width.saturating_sub(label_end + 3));
+            if room < 4 { continue; }
+            let text = clip(detail, room);
+            let x = rows_at.right() - 1 - text.width() as u16;
+            buf.set_stringn(x, rows_at.y + n as u16, &text, room, Style::default().fg(Color::from_u32(p.dim)));
+        }
     }
 
     /// The heading with the active file's result tabs and the keys, then the shown result: its error, or its grid,
@@ -690,47 +847,44 @@ impl App {
             tabs_at.push((x..x + w, n));
             x += w;
         }
-        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · c chart · e export · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
+        let mut controls_at = Vec::new();
+        x = chart::controls(&self.sql, self.editor.session(), s, buf, head, x, p, &mut controls_at);
+        let hint = if self.sql.area() == Area::Results && s.plot.is_some() { "Enter edit chart · c table · e export · Esc" }
+            else if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · c chart · e export · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
         if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
             put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
         }
         let content = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
         let mut grid = None;
         self.cells_at.clear();
+        let mut plot_at = None;
         match &s.state {
             State::Failed(e) => {
                 for (n, line) in e.lines().take(usize::from(content.height)).enumerate() { put(buf, row(content, n as u16), &format!(" {line}"), base.fg(Color::from_u32(p.error))); }
             }
             _ if s.rows.columns().is_empty() => {}
             // The grid's scroll stays as it was, for the table's return.
-            _ if s.plot.is_some() => if let Some(plot) = &s.plot { draw_chart(buf, content, plot, p) },
+            _ if s.plot.is_some() => if let Some(plot) = &s.plot {
+                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, buf, content, p, &mut controls_at);
+            },
             _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }
-        let filter = match self.sql.filtering(self.editor.session()) { Some(f) => format!(" · filter: {f}▏"), None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter), None => String::new() };
-        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary());
-        if area.height >= 2 { put(buf, row(area, area.height - 1), &format!(" {summary}{filter}"), base.fg(Color::from_u32(p.dim))); }
+        // The filter being typed is a text field after the summary.
+        let typing = self.sql.filtering(self.editor.session()).is_some();
+        let filter = if typing { " · filter: ".to_owned() } else if !s.view.filter.is_empty() { format!(" · filter: {}", s.view.filter) } else { String::new() };
+        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| chart::readout(plot, self.hover).unwrap_or_else(|| plot.summary()));
+        if area.height >= 2 {
+            let line = format!(" {summary}{filter}");
+            put(buf, row(area, area.height - 1), &line, base.fg(Color::from_u32(p.dim)));
+            if typing { self.field_at = field_row(row(area, area.height - 1), Some(0), u16::try_from(line.width()).unwrap_or(u16::MAX)); }
+        }
         self.tabs_at = tabs_at;
+        self.controls_at = controls_at;
+        // The pointer's value goes with the chart it was over.
+        if plot_at.is_none() || plot_at.map(|a| a.1) != self.plot_at.map(|a| a.1) { self.hover = None; }
+        self.plot_at = plot_at;
         if let Some((at, page)) = grid { (self.grid, self.grid_page) = (at, page); }
     }
-}
-
-/// The shown result's chart in braille (lines and points) or half blocks (bars), with the theme's series colours,
-/// the axis ranges at their ends and middles, and a legend.
-fn draw_chart(buf: &mut Buffer, area: Rect, plot: &sql_core::chart::Plot, p: &Palette) {
-    use ratatui::{symbols::Marker, widgets::{Axis, Chart, Dataset, GraphType, Widget}};
-    use sql_core::chart::Kind as ChartKind;
-    if area.height < 3 || area.width < 8 { return; }
-    let graph = match plot.kind { ChartKind::Line => GraphType::Line, ChartKind::Scatter => GraphType::Scatter, ChartKind::Bar | ChartKind::Histogram => GraphType::Bar };
-    let marker = if graph == GraphType::Bar { Marker::HalfBlock } else { Marker::Braille };
-    let datasets = plot.series.iter().enumerate().map(|(i, s)| Dataset::default().name(s.name.as_str()).marker(marker).graph_type(graph)
-        .style(Style::default().fg(Color::from_u32(sql_core::chart::color(p, i)))).data(&s.points)).collect();
-    let mid = |(a, b): (f64, f64)| (a + b) / 2.0;
-    let dim = style(p.dim, p.bg);
-    Chart::new(datasets)
-        .style(style(p.fg, p.bg))
-        .x_axis(Axis::default().bounds([plot.x.0, plot.x.1]).style(dim).labels([plot.x_label(plot.x.0), plot.x_label(mid(plot.x)), plot.x_label(plot.x.1)]))
-        .y_axis(Axis::default().bounds([plot.y.0, plot.y.1]).style(dim).labels([plot.y_label(plot.y.0), plot.y_label(mid(plot.y)), plot.y_label(plot.y.1)]))
-        .render(area, buf);
 }
 
 /// Lenz SQL's command for `key`, by the keys [`Command::key`] names (the GUI's too, where the terminal reports them).
@@ -838,22 +992,59 @@ impl App {
         let base = style(p.fg, p.bg);
         let selected = base.bg(Color::from_u32(p.selected_bg));
         let width = usize::from(dialog_width(area)).saturating_sub(2).max(1);
-        let list = |rows: Vec<(String, bool)>, at: usize, title: &str, frame: &mut Frame| {
-            let (mut lines, mut chosen) = (Vec::new(), 0..0);
+        // A list's rows; the `field` row (its index and label's width) has its label alone on its first line, for the
+        // text field drawn there, and its reason under it. Returns where the field goes, if in view.
+        let list = |rows: Vec<(String, bool)>, at: usize, title: &str, field: Option<(usize, u16)>, frame: &mut Frame| {
+            let (mut lines, mut chosen, mut field_line) = (Vec::new(), 0..0, None);
             for (i, (text, enabled)) in rows.into_iter().enumerate() {
                 let style = if i == at { selected } else { base };
                 let style = if enabled { style } else { style.fg(Color::from_u32(p.dim)) };
                 let start = lines.len();
-                lines.extend(wrap(&text, width).into_iter().map(|line| Line::styled(line, style)));
+                if field.is_some_and(|(row, _)| row == i) {
+                    let (label, why) = text.split_once('\n').unwrap_or((&text, ""));
+                    lines.push(Line::styled(label.to_owned(), style));
+                    if !why.is_empty() { lines.extend(wrap(why, width).into_iter().map(|line| Line::styled(line, style))); }
+                    field_line = Some(start);
+                } else {
+                    lines.extend(wrap(&text, width).into_iter().map(|line| Line::styled(line, style)));
+                }
                 if i == at { chosen = start..lines.len(); }
             }
             let inner = dialog(frame, area, title, lines.len().max(1), base, p.border);
             // The selected row stays in view however short the box: all of it, else its first line.
             let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
             frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
+            match (field, field_line) {
+                (Some((_, x)), Some(line)) => field_row(inner, line.checked_sub(first), x),
+                _ => Rect::default(),
+            }
         };
+        let text_field = self.sql.text_field(self.editor.session()).map(|v| v.field);
         let session = self.editor.session();
         match &open {
+            Dialog::RowMenu { selected: at } => {
+                // A box at the right-click, or under the selected row from a key, kept inside the screen; a row it
+                // cannot run now is dimmed, its reason the notice once picked.
+                let Some((name, rows)) = self.sql.row_menu(session) else { return };
+                let inner_w = rows.iter().map(|(c, _)| c.label().width()).chain([name.width()]).max().unwrap_or(0) + 2;
+                let (w, h) = ((inner_w as u16 + 2).min(area.width), (rows.len() as u16 + 2).min(area.height));
+                let (x, y) = self.menu_at.unwrap_or_else(|| {
+                    let row = self.sql.panel().selected().unwrap_or(0).saturating_sub(self.panel_top);
+                    (self.panel_at.x + 2, self.panel_at.y + 2 + row as u16)
+                });
+                let bounds = Rect { x: x.min(area.right() - w), y: y.min(area.bottom() - h), width: w, height: h };
+                let block = Block::default().borders(Borders::ALL).border_style(base.fg(Color::from_u32(p.border))).title(clip(&name, usize::from(w.saturating_sub(2))).into_owned()).style(base);
+                let inner = block.inner(bounds);
+                frame.render_widget(Clear, bounds);
+                frame.render_widget(block, bounds);
+                let lines: Vec<Line> = rows.iter().enumerate().map(|(i, (c, ready))| {
+                    let st = if i == *at { selected } else { base };
+                    Line::styled(format!(" {}", c.label()), if ready.is_ok() { st } else { st.fg(Color::from_u32(p.dim)) })
+                }).collect();
+                let first = (*at + 1).saturating_sub(usize::from(inner.height));
+                frame.render_widget(Paragraph::new(lines.into_iter().skip(first).collect::<Vec<_>>()).style(base), inner);
+                self.menu_box = bounds;
+            }
             Dialog::Commands { selected: at } => {
                 let rows = MENU.iter().map(|c| {
                     let key = c.key(true).map(|k| format!("  {k}")).unwrap_or_default();
@@ -862,55 +1053,72 @@ impl App {
                         Err(why) => (format!("{}{key} — {why}", c.label()), false),
                     }
                 }).collect();
-                list(rows, *at, "SQL Commands", frame);
+                list(rows, *at, "SQL Commands", None, frame);
             }
             Dialog::Connections { selected: at, to } => {
                 let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), true)).collect();
-                list(rows, *at, &to.title(), frame);
+                list(rows, *at, &to.title(), None, frame);
             }
             Dialog::Delete { selected: at, name, .. } => {
                 let rows = self.sql.delete_choices(session).iter().map(|(label, ready)| match ready {
                     Ok(()) => (label.to_string(), true),
                     Err(why) => (format!("{label} — {why}"), false),
                 }).collect();
-                list(rows, *at, &format!("Delete {name}"), frame);
+                list(rows, *at, &format!("Delete {name}"), None, frame);
             }
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => {
                 let Some((title, rows, at)) = self.sql.choices(session) else { return };
-                let rows = rows.into_iter().map(|(label, ready)| match ready {
-                    Ok(()) => (label, true),
-                    Err(why) => (format!("{label} — {why}"), false),
+                // Export's path and Compare's folder: their label, then the field.
+                let row = match text_field { Some(TextField::ExportPath) => Some(0), Some(TextField::CompareFolder) => Some(2), _ => None };
+                let mut label_w = 0;
+                let rows = rows.into_iter().enumerate().map(|(i, (label, ready))| {
+                    let label = if Some(i) == row {
+                        let label = format!("{}: ", label.split_once(": ").map_or(label.as_str(), |(head, _)| head));
+                        label_w = label.width() as u16;
+                        match ready { Ok(()) => return (label, true), Err(why) => return (format!("{label}\n— {why}"), false) }
+                    } else { label };
+                    match ready {
+                        Ok(()) => (label, true),
+                        Err(why) => (format!("{label} — {why}"), false),
+                    }
                 }).collect();
-                list(rows, at, &title, frame);
+                self.field_at = list(rows, at, &title, row.map(|r| (r, label_w)), frame);
             }
             Dialog::Form(form) => {
                 let (dim, error) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.error)));
                 let mut lines: Vec<Line> = wrap(form.note(), width).into_iter().map(|l| Line::styled(l, dim)).collect();
                 lines.push(Line::raw(""));
-                let mut chosen = 0..0;
-                const LABEL: usize = 15;
-                let room = width.saturating_sub(LABEL).max(1);
+                let (mut chosen, mut rows) = (0..0, Vec::new());
+                // The labels' column, narrowed in a narrow box and left out where fewer than 4 cells would be left
+                // of it: the values keep at least 8.
+                let label_w = match 15.min(width.saturating_sub(8)) { w if w < 4 => 0, w => w };
+                let room = width.saturating_sub(label_w).max(1);
                 // A row: its label and value, wrapped beside the label; the focused row is kept in view.
                 let mut field = |lines: &mut Vec<Line>, label: &str, value: &str, stop: Stop, ready: bool, below: Option<(String, Style)>| {
                     let style = if form.focus == stop { selected } else if ready { base } else { dim };
                     let start = lines.len();
+                    let label = clip(label, label_w.saturating_sub(1));
                     for (n, part) in wrap(value, room).into_iter().enumerate() {
-                        let head = if n == 0 { label } else { "" };
-                        lines.push(Line::styled(format!("{head:<LABEL$}{part}"), style));
+                        let head = if n == 0 { label.as_ref() } else { "" };
+                        lines.push(Line::styled(format!("{head:<label_w$}{part}"), style));
                     }
-                    if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:LABEL$}{l}", ""), st))); }
+                    if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:label_w$}{l}", ""), st))); }
                     if form.focus == stop { chosen = start..lines.len(); }
+                    rows.push((start, stop, style));
                 };
                 field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, None);
                 for f in form.fields() {
-                    let caret = if form.focus == Stop::Field(*f) { "▏" } else { "" };
                     let ready = form.field_ready(*f);
                     let below = match (form.error(*f), ready) {
                         (Some(e), _) => Some((e.to_owned(), error)),
                         (None, Err(why)) => Some((why.to_owned(), dim)),
                         (None, Ok(())) => form.hint(*f).map(|h| (h.to_owned(), dim)),
                     };
-                    let value = match form.choices(*f) { Some(_) => format!("‹ {} ›", form.value(*f)), None => format!("{}{caret}", form.shown(*f)) };
+                    // A text field is drawn over its row's first line, beside its label.
+                    let value = match form.choices(*f) {
+                        Some(_) => format!("‹ {} ›", form.value(*f)),
+                        None => String::new(),
+                    };
                     field(&mut lines, f.label(), &value, Stop::Field(*f), ready.is_ok(), below);
                 }
                 lines.push(Line::raw(""));
@@ -926,30 +1134,56 @@ impl App {
                     [ratatui::text::Span::styled(format!("[ {} ]", b.label()), st), ratatui::text::Span::styled(" ", base)]
                 }).collect::<Vec<_>>();
                 if matches!(form.focus, Stop::Test | Stop::Save | Stop::Cancel) { chosen = lines.len()..lines.len() + 1; }
+                let buttons_at = lines.len();
                 lines.push(Line::from(buttons));
                 let inner = dialog(frame, area, form.title(), lines.len(), base, p.border);
                 let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
+                // Each row in view takes clicks; a text field's cells come after its row, so a click finds them
+                // first from the end. The others' text is drawn from its start, as the window draws it.
+                for (line, stop, style) in rows {
+                    let row = field_row(inner, line.checked_sub(first), 0);
+                    if row.is_empty() { continue; }
+                    self.form_at.push((row, stop, None));
+                    let Stop::Field(f) = stop else { continue };
+                    if form.choices(f).is_some() { continue; }
+                    let cells = Rect { x: row.x + label_w as u16, width: row.width.saturating_sub(label_w as u16), ..row };
+                    if text_field == Some(TextField::Form(f)) { self.field_at = cells; continue; }
+                    let start = lenz_content::field_edit::Cursor { caret: Some(0), anchor: None };
+                    let shown = form.shown(f);
+                    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &shown, cursor: start, area: cells.intersection(frame.area()), active: false }, style, style);
+                    self.form_at.push((cells, stop, Some(start)));
+                }
+                let row = field_row(inner, buttons_at.checked_sub(first), 0);
+                if !row.is_empty() {
+                    let (mut x, y) = (row.x, row.y);
+                    for b in [Stop::Test, Stop::Save, Stop::Cancel] {
+                        let w = (format!("[ {} ]", b.label()).width() as u16).min(inner.right().saturating_sub(x));
+                        self.form_at.push((Rect { x, y, width: w, height: 1 }, b, None));
+                        x += w + 1;
+                    }
+                }
             }
-            Dialog::AllowWrites { name, typed, .. } => {
+            Dialog::AllowWrites { name, .. } => {
                 let dim = base.fg(Color::from_u32(p.dim));
                 let mut lines: Vec<Line> = wrap(&format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a \
                     transaction until Commit or Rollback."), width).into_iter().map(|l| Line::styled(l, base)).collect();
                 lines.push(Line::raw(""));
                 let name_at = lines.len();
-                lines.extend(wrap(&format!("Name: {typed}▏"), width).into_iter().map(|l| Line::styled(l, selected)));
+                lines.push(Line::styled("Name: ", selected));
                 lines.push(Line::raw(""));
                 lines.extend(wrap("Enter allows writes · Esc keeps it read-only", width).into_iter().map(|l| Line::styled(l, dim)));
                 let inner = dialog(frame, area, &format!("Allow Writes on {name}"), lines.len(), base.fg(Color::from_u32(p.error)), p.error);
                 // The name stays in view however short the box.
                 let first = if lines.len() > usize::from(inner.height) { name_at } else { 0 };
                 frame.render_widget(Paragraph::new(lines.split_off(first)).style(base), inner);
+                self.field_at = field_row(inner, name_at.checked_sub(first), "Name: ".width() as u16);
             }
-            Dialog::History { selected: at, filter } => {
-                let mut rows: Vec<(String, bool)> = vec![(format!("Filter: {filter}▏"), true)];
+            Dialog::History { selected: at, .. } => {
+                let mut rows: Vec<(String, bool)> = vec![("Filter: ".to_owned(), true)];
                 rows.extend(self.sql.history_rows(session).into_iter().map(|row| (row, true)));
                 if rows.len() == 1 { rows.push(("No statements yet".into(), false)); }
-                list(rows, at + 1, "Query History", frame);
+                self.field_at = list(rows, at + 1, "Query History", Some((0, "Filter: ".width() as u16)), frame);
             }
             Dialog::About | Dialog::Value { .. } => {
                 let (title, text): (String, Vec<String>) = match &open {
@@ -976,6 +1210,35 @@ fn style(fg: u32, bg: u32) -> Style {
 
 fn row(area: Rect, n: u16) -> Rect {
     Rect { y: area.y + n, height: u16::from(n < area.height), ..area }
+}
+
+/// The byte of a text field's shown `text` before the cell `column` of the field, `width` cells wide, as
+/// [`lenz_terminal_ui::paint`] scrolls it with `cursor`; past its end, the end.
+fn field_byte(text: &str, cursor: lenz_content::field_edit::Cursor, width: u16, column: u16) -> usize {
+    let shown = cursor.visible(text, usize::from(width));
+    let start = cursor.caret(text).saturating_sub(shown.prefix.len());
+    let mut used = 0;
+    for (i, c) in shown.text.char_indices() {
+        used += lenz_content::display::field_width(shown.text.get(i..i + c.len_utf8()).unwrap_or_default());
+        if usize::from(column) < used { return start + i; }
+    }
+    start + shown.text.len()
+}
+
+/// Clicks on one cell within 400 ms count 1, 2, 3, then 1 again: a terminal reports no click count.
+fn count_click(last: &mut Option<(Instant, u16, u8)>, at: u16) -> u8 {
+    let now = Instant::now();
+    let count = last.filter(|(t, a, _)| *a == at && now.duration_since(*t) < Duration::from_millis(400)).map_or(1, |(_, _, n)| n % 3 + 1);
+    *last = Some((now, at, count));
+    count
+}
+
+/// The one-row rect of a text field on line `line` of `inner` (`None`: scrolled out of view), from column `x` on.
+fn field_row(inner: Rect, line: Option<usize>, x: u16) -> Rect {
+    match line.and_then(|l| u16::try_from(l).ok()).filter(|l| *l < inner.height) {
+        Some(line) => Rect { x: inner.x + x.min(inner.width), y: inner.y + line, width: inner.width.saturating_sub(x), height: 1 },
+        None => Rect::default(),
+    }
 }
 
 fn fill(buf: &mut Buffer, area: Rect, s: Style) {

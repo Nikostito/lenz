@@ -43,9 +43,15 @@ inside Lenz Code's whole view:
   folder and `console.sql` appear at once. Edit keeps the id, so a rename writes it and the consoles stay. Delete asks
   whether to keep the consoles folder or move it to the trash (Linux only, once its consoles are closed). A list
   with an error, or with connections as an inline array, is refused until it is fixed by hand.
-- The **Database panel** on the left, in place of Lenz Code's explorer, holds a node per connection with its kind's
-  mark: the GUI draws the database's logo, and the terminal, which cannot draw it, its letter in the brand's colour
-  (S SQLite, D DuckDB, P PostgreSQL, R Redshift); `!` follows a connection with a problem. Its **Consoles** are
+- The **Database panel** on the right, in place of Lenz Code's explorer, leaves Lenz Code's menu and Back/Forward at
+  the window's top left; its edge is its left side (a line in the terminal). It holds a node per connection with its
+  kind's mark: the GUI draws the database's logo, and the terminal, which cannot draw it, its letter in the brand's
+  colour (S SQLite, D DuckDB, P PostgreSQL, R Redshift); `!` follows a connection with a problem. Other rows get a
+  codicon in a theme colour: the Consoles folder and its files, Schema, a PostgreSQL schema (muted), a table (accent),
+  a view, and a column by its type's family (number, text, date/time, boolean, structured, binary, other) in that
+  literal's syntax colour; a column's type is dimmed at the row's end, shortened to the room its name leaves, and
+  speed search matches the name only. The GUI draws codicons in an installed Nerd Font, or small coloured squares
+  without one; the terminal assumes a Nerd Font, as Lenz Code's tree does. Its **Consoles** are
   the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
   named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
   writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
@@ -58,7 +64,13 @@ inside Lenz Code's whole view:
   search, Esc back to the editor. **Select Opened Console** reveals the active console. A click on a chevron
   expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
   offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
-  keys. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
+  keys. A connection's row has a menu (right-click, or Shift+F10 on it; also the Menu key, in a terminal only where it
+  reports that key): Edit Connection…, New Console, Refresh Schema, Allow Writes…, Read-Only and Delete
+  Connection…, each on that row's connection, refused
+  rows with their reasons (the terminal dims them; the reason is the notice once picked). The GUI opens it at the
+  pointer and the terminal at the clicked cell, both inside the window; from a key, under the row. Its pencil mark
+  (under the pointer, or on the selected row) and F2 open the connection's form without the chooser; F2 rather than
+  a letter, because typing in the panel is speed search. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
   expanded schema is read again at start. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
   becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
   Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
@@ -86,12 +98,21 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
   copies in the terminal too, through OSC 52.
-- Charts: **Chart Result…** (F7, or `c` in the grid) opens a dialog: Kind (bar, line, scatter, histogram), X,
-  Series and a Y row per column, changed with Left/Right or Enter (Space in the terminal toggles a Y); a column
-  that is not numeric is refused as Y with its reason. Enter on **Show Chart** draws it in place of the table, from
-  the fetched rows in the grid's view, with "plotted N rows" under it: the GUI paints it, the terminal draws braille
-  lines and points and half-block bars. `c` again (or **Show Table**) returns to the table, scrolled as it was.
-- Export: **Export Result…** (F7, or `e` in the grid) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
+- Charts: the results heading's **Table | Chart** toggle (**Show Chart** and **Show Table** in F7, `c` in the grid)
+  draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
+  kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
+  without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
+  it in a narrow pane; none in a tiny one) changes it, each change drawn at once: the kind, X and Series pickers
+  (‹ steps back, the name and › forward) and the Y columns, which show their series' colours as the legend; the X
+  column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
+  Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal
+  toggles a Y) and drawn at once behind the list; Done or Escape closes it. Under the chart "plotted N rows", or
+  under the pointer its nearest X and values. The GUI paints round 1-2-5 ticks over faint rules, every category label
+  that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
+  the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
+  with every category label that fits and a column marking the pointer.
+- Export: **Export Result…** (F7, `e` in the grid, or the results heading's **CSV** button, which opens it with CSV
+  and its path chosen, so Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
   booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
@@ -135,6 +156,19 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
+- Text fields: the connection form's, Export's path, Compare's folder, Allow Writes' name, Query History's filter and
+  the grid's filter keep a caret and a selection in the shared field model, as Lenz Code's popups do: Left/Right,
+  Home/End, Ctrl+Left/Right by word, Shift to select, Ctrl+A, Ctrl+C, Ctrl+X, Delete and Ctrl+Backspace; a click
+  places the caret, a double click selects a word, a triple click all of it, and a drag selects. Typing reaches
+  Export's path and Compare's folder from any row; the arrows, Home and End move their caret only on their own row
+  (a click in the field selects it). Query History's filter takes Home and End, and Page Up/Down move to the list's
+  ends. A field with choices still steps with Left, Right and Space. The password shows as dots, its caret among
+  them, and Copy and Cut there do nothing. The window pastes with Ctrl+V; the terminal pastes with its own paste keys
+  (bracketed paste) and Ctrl+V says so; a pasted line break is dropped.
+- The connection form takes the pointer in both: a click in a field focuses it with the caret at the click (a drag
+  from there selects), a click on another row focuses it, a click on the focused Kind or choice row takes its next
+  value, and a click on Test, Save or Cancel presses it. A terminal box too narrow for the 15-column labels narrows
+  them, then leaves them out, so the focused field keeps at least its value's cells.
 - Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
   CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
   settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.
@@ -146,7 +180,8 @@ mode (not WAL) makes writers in other programs wait.
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions, and
 activating a table inserts nothing; the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
-connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; Ctrl+Enter reaches the terminal app only where the terminal
+connection's name, so a rename starts a new one; the terminal's dialogs other than the connection form take the pointer only in the text field taking the keys, so
+a click cannot choose one of their rows; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
 roll it back without asking;
