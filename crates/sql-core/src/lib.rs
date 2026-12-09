@@ -687,6 +687,17 @@ impl Command {
         }
     }
 
+    /// Its label on a toolbar button, where room is short: the menu's label without its ellipsis, shortened.
+    pub fn toolbar_label(&self) -> &'static str {
+        match self {
+            Command::ApplyEdits => "Apply",
+            Command::DiscardEdits => "Discard",
+            Command::PreviewChanges => "Preview",
+            Command::AllowWrites => "Allow Writes",
+            _ => self.label().trim_end_matches('…'),
+        }
+    }
+
     /// The grid's key for it, short, as the grid's menu shows it beside the label.
     pub fn grid_key(&self) -> Option<&'static str> {
         match self {
@@ -786,7 +797,10 @@ pub struct Diagram {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagramTable {
+    /// Its name as shown: unquoted, its schema first when it has one.
     pub name: String,
+    /// The table, as a statement names it.
+    pub table: Option<meta::TableRef>,
     pub view: bool,
     /// Name, type, part of the primary key, a foreign key's column.
     pub columns: Vec<(String, String, bool, bool)>,
@@ -1265,8 +1279,8 @@ impl Sql {
                 }
                 panel::Item::Column(_) => if let Some((depth, info)) = table.as_ref().filter(|(d, _)| row.depth > *d) {
                     let _ = depth;
-                    let note = if info.primary_key.iter().any(|k| *k == row.label) { Some("PK".to_owned()) } else {
-                        info.foreign_keys.iter().find(|f| f.columns.iter().any(|c| *c == row.label)).map(|f| format!("→ {}", f.table))
+                    let note = if info.primary_key.contains(&row.label) { Some("PK".to_owned()) } else {
+                        info.foreign_keys.iter().find(|f| f.columns.contains(&row.label)).map(|f| format!("→ {}", f.table))
                     };
                     if let Some(note) = note { row.detail = format!("{note} · {}", row.detail); }
                 },
@@ -1954,8 +1968,8 @@ impl Sql {
                     }
                     Some(Dialog::Diagram(d)) => {
                         // A table of the diagram opens as a table view.
-                        let name = d.tables.get(pick(d.selected)).map(|t| t.name.clone());
-                        if let (Some(name), Some(c)) = (name, self.target(editor.session()).cloned()) && let Some(table) = meta::TableRef::of_catalog(c.kind, &name) {
+                        let table = d.tables.get(pick(d.selected)).and_then(|t| t.table.clone());
+                        if let (Some(table), Some(c)) = (table, self.target(editor.session()).cloned()) {
                             self.open_table_view(&c.id, &table, None, editor);
                         }
                     }

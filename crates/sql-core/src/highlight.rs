@@ -7,6 +7,9 @@ use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 
 use crate::connections::Kind;
 
+/// Highlighted byte ranges of a text, each with its class.
+pub type Spans = Vec<(Range<usize>, Class)>;
+
 /// What a page's text is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lang {

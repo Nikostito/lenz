@@ -68,9 +68,13 @@ pub(crate) struct Diagramming {
     pub(crate) title: String,
 }
 
+/// A side of a data compare: its link, its export, the file written, how it went (rows or why not) and its
+/// connection's name.
+pub(crate) type Side = (u64, u64, PathBuf, Option<Result<usize, String>>, String);
+
 /// Compare Data on its way: each side's link, export number, file and whether it is written.
 pub(crate) struct DataCompare {
-    pub(crate) sides: Vec<(u64, u64, PathBuf, Option<Result<usize, String>>, String)>,
+    pub(crate) sides: Vec<Side>,
 }
 
 /// The most tables a schema diagram describes.
@@ -95,7 +99,7 @@ pub(crate) const NO_RESULT: &str = "No result is shown";
 pub(crate) const APPLYING: &str = "Edits are being applied";
 pub(crate) const NOT_DESCRIBED: &str = "Its table could not be described: a temporary table, or no access to the catalog";
 const NO_EDITS: &str = "This result has no edits";
-const NOT_A_SERVER: &str = "Only a PostgreSQL connection lists its sessions";
+pub(crate) const NOT_A_SERVER: &str = "Only a PostgreSQL connection lists its sessions";
 const NO_REFERENCE: &str = "This column references no table";
 
 /// A table view's file name for `table`: its parts, joined by dots, safe as one file name.
@@ -859,11 +863,27 @@ fn changes(s: &crate::Statement) -> (Vec<Change>, usize) {
     (out, skipped)
 }
 
-/// The typed text becomes its cell's staged edit, as the fetched value's kind when it reads as one.
+/// The typed text becomes its cell's staged edit, as the fetched value's kind when it reads as one. For a NULL (a new
+/// row's cells too) the kind is the column's: its first fetched value's, else its declared type's.
 fn commit_typing(s: &mut crate::Statement) {
     let Some((row, column, text)) = s.edits.typing.take() else { return };
     let original = if row >= s.rows.len() { Some(Value::Null) } else { s.rows.rows().get(row).and_then(|r| r.get(column)).cloned() };
     let Some(original) = original else { return };
-    let value = if text.is_empty() && original == Value::Null { Value::Null } else { table::typed(&text, &original) };
+    let like = if original == Value::Null { column_kind(s, column) } else { original.clone() };
+    let value = if text.is_empty() && original == Value::Null { Value::Null } else { table::typed(&text, &like) };
     stage(s, row, column, value);
+}
+
+/// A value of the kind column `column` holds: its first fetched value that is not NULL, else one of its declared
+/// type's (integer, real or boolean), else NULL (text).
+fn column_kind(s: &crate::Statement, column: usize) -> Value {
+    if let Some(v) = s.rows.rows().iter().filter_map(|r| r.get(column)).find(|v| **v != Value::Null) { return v.clone(); }
+    let declared = s.edit.as_ref().and_then(|e| {
+        let name = e.column_name(column)?;
+        e.info.columns.iter().find(|c| c.name == name).map(|c| c.data_type.to_ascii_uppercase())
+    }).unwrap_or_default();
+    if declared.contains("INT") { Value::Integer(0) }
+    else if ["REAL", "FLOA", "DOUB", "NUMERIC", "DECIMAL"].iter().any(|t| declared.contains(t)) { Value::Real(0.0) }
+    else if declared.contains("BOOL") { Value::Boolean(false) }
+    else { Value::Null }
 }

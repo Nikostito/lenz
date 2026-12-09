@@ -8,6 +8,7 @@ use sql_core::{Area, Command, Config, Dialog, MENU, Results, State};
 
 use crate::{SqlWindow, open_window};
 
+mod extras;
 mod fields;
 
 const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
@@ -144,6 +145,13 @@ fn the_window_draws_empty_and_connected_at_any_size_with_only_lenz_sqls_chrome(c
         f.v.simulate_resize(size(px(w), px(h)));
         draw(&mut f.v);
     }
+    // In a narrow window the message ends, shortened, before Commands: it never runs under it.
+    f.v.simulate_resize(size(px(640.0), px(480.0)));
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |w, _| !w.sql.busy());
+    draw(&mut f.v);
+    let ((message, text), commands) = read(&mut f, |w, cx| (w.editor.read(cx).status_message_for_test(), w.editor.read(cx).commands_button_for_test().unwrap()));
+    assert!(!text.is_empty() && message.right() <= commands.left(), "{text:?} at {message:?} runs under Commands at {commands:?}");
 }
 
 #[gpui::test]

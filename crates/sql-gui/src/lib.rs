@@ -263,7 +263,7 @@ pub struct SqlWindow {
     pub(crate) kind_logos: std::collections::HashMap<&'static str, std::sync::Arc<gpui::RenderImage>>,
     pub(crate) kind_uploads: lenz_gpui::image::Uploads,
     /// The last highlighted dialog text and its spans, kept while the text stays the same.
-    spans: std::cell::RefCell<(String, Vec<(std::ops::Range<usize>, sql_core::highlight::Class)>)>,
+    spans: std::cell::RefCell<(String, sql_core::highlight::Spans)>,
     /// Lenz Diff launches, recorded instead of started.
     #[cfg(any(test, feature = "test-support"))]
     pub launched: Vec<lenz_content::open::Launch>,
@@ -953,7 +953,7 @@ impl SqlWindow {
     fn tool(&self, id: &'static str, glyph: char, tone: u32, command: Command, compact: bool, palette: &Palette, font: &Option<gpui::Font>,
         cx: &mut Context<Self>) -> Stateful<Div> {
         let ready = self.sql.ready(&command, self.session(cx));
-        let label = command.label().trim_end_matches('…').to_owned();
+        let label = command.toolbar_label().to_owned();
         let tip = match (&ready, command.key(false)) {
             (Err(why), _) => format!("{} — {why}", command.label()),
             (Ok(()), Some(key)) => format!("{}  {key}", command.label()),
@@ -1168,7 +1168,7 @@ impl SqlWindow {
                 Class::Name => (palette.syntax.attribute, false, false),
                 Class::Constant => (palette.syntax.constant, false, false),
             };
-            gpui::HighlightStyle { color: Some(color(c).into()), font_weight: bold.then_some(FontWeight::BOLD),
+            gpui::HighlightStyle { color: Some(color(c)), font_weight: bold.then_some(FontWeight::BOLD),
                 font_style: italic.then_some(gpui::FontStyle::Italic), ..Default::default() }
         };
         let mut next = 0;
@@ -1609,7 +1609,7 @@ impl SqlWindow {
         // the icons and drops the words; every button names itself and its key under the pointer.
         // Apply and Discard, while edits wait, need the room of two more buttons.
         let edited = results.and_then(Results::shown).is_some_and(|s| !s.edits.is_empty());
-        let compact = pane_w < if edited { 160.0 } else { 90.0 } * lenz_gpui::cell_w(self.font_size);
+        let compact = pane_w < if edited { 128.0 } else { 90.0 } * lenz_gpui::cell_w(self.font_size);
         let maximized = self.sql.panel().maximized();
         let separator = || div().flex_none().w(px(1.0)).h(px(self.line_h() * 0.8)).mx_1().bg(color(palette.border));
         let toolbar = div()
@@ -1724,6 +1724,9 @@ impl SqlWindow {
         let id = s.id;
         let cell = |d: Div| d.h(h).px_1().overflow_hidden().whitespace_nowrap().border_r_1().border_b_1().border_color(line);
         let glyph_font = self.icon_font.clone().flatten();
+        // The header's marks' room in characters: a key's or a reference's, a column filter's.
+        let head_marks = |c: usize| 2 * usize::from(matches!(s.column_role(c), Some(sql_core::table::Role::Key(_) | sql_core::table::Role::Reference(_))))
+            + 2 * usize::from(s.view.columns.contains_key(&c));
         let numbers = (top + 1..=top + shown.min(s.order.len().saturating_sub(top))).map(|n| n.to_string()).collect::<Vec<_>>();
         let number_w = numbers.last().map_or(1, String::len).max(1) as f32 * char_w + 10.0;
         let mut cols = vec![div().flex().flex_col().flex_none().w(px(number_w)).text_color(dim)
@@ -1737,7 +1740,7 @@ impl SqlWindow {
             let kind = s.rows.type_label(c).into_owned();
             let sort = match s.view.sort { Some((sc, true)) if sc == c => " ↑", Some((sc, false)) if sc == c => " ↓", _ => "" };
             let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| s.rows.rows().get(r)?.get(c)).map(|v| v.display().chars().count())
-                .chain([column.name.chars().count() + kind.chars().count() + sort.chars().count() + 1]).max().unwrap_or(4).clamp(4, 40);
+                .chain([column.name.chars().count() + kind.chars().count() + sort.chars().count() + 1 + head_marks(c)]).max().unwrap_or(4).clamp(4, 40);
             let width = self.widths.get(&(id, c)).copied().unwrap_or(fit as f32 * char_w + 10.0);
             let numeric = s.rows.numeric(c);
             let mut cells = Vec::with_capacity(shown);
@@ -2117,8 +2120,12 @@ impl Render for SqlWindow {
                     .child(close)
             }
             Dialog::Diagram(d) => {
-                max_w = (total_w - 48.0).max(320.0);
-                let canvas_h = (height * 0.86 - 4.0 * self.line_h()).max(self.line_h() * 6.0);
+                // As large as its tables, within the window.
+                let (char_w, line_h) = (lenz_gpui::cell_w(self.font_size), self.line_h());
+                let room = (total_w - 48.0).max(320.0);
+                let laid = diagram::layout(d, room - 16.0 - 2.0 * char_w, char_w, line_h);
+                max_w = (laid.size.0 + 16.0 + 4.0 * char_w).clamp(480.0_f32.min(room), room);
+                let canvas_h = (laid.size.1 + 2.0 * line_h).clamp(line_h * 6.0, (height * 0.86 - 4.0 * line_h).max(line_h * 6.0));
                 self.diagram_view(d, &palette, max_w - 16.0, canvas_h, cx)
             }
             Dialog::Connections { selected, to } => {

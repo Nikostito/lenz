@@ -140,7 +140,7 @@ impl Sql {
             Ok(program) => {
                 let args = vec!["--no-index".to_owned(), d.sides[0].2.to_string_lossy().into_owned(), d.sides[1].2.to_string_lossy().into_owned()];
                 self.launch = Some(lenz_content::open::Launch { program, args, cwd: None });
-                let rows = |s: &(u64, u64, std::path::PathBuf, Option<Result<usize, String>>, String)| match &s.3 { Some(Ok(n)) => *n, _ => 0 };
+                let rows = |s: &crate::work::Side| match &s.3 { Some(Ok(n)) => *n, _ => 0 };
                 self.notice = Some(format!("Comparing {} ({} rows) with {} ({} rows) in Lenz Diff", d.sides[0].4, rows(&d.sides[0]), d.sides[1].4, rows(&d.sides[1])));
             }
             Err(e) => {
@@ -196,7 +196,8 @@ pub(crate) fn diagram(title: String, tables: &[Arc<TableInfo>]) -> Diagram {
     let name = |t: &TableInfo| t.table.as_ref().map_or(String::new(), |t| t.sql.clone());
     let short = |sql: &str| sql.rsplit('.').next().unwrap_or(sql).trim_matches('"').to_ascii_lowercase();
     let out_tables: Vec<DiagramTable> = tables.iter().map(|t| DiagramTable {
-        name: name(t),
+        name: t.table.as_ref().map_or(String::new(), |t| t.parts.join(".")),
+        table: t.table.clone(),
         view: t.view,
         columns: t.columns.iter().map(|c| (c.name.clone(), c.data_type.clone(), t.primary_key.contains(&c.name),
             t.foreign_keys.iter().any(|f| f.columns.contains(&c.name)))).collect(),

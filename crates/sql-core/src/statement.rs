@@ -108,7 +108,7 @@ impl Statement {
         let (rows, columns) = self.selection();
         let cells = rows.len() * columns.len();
         if cells < 2 { return None; }
-        let numbers: Vec<f64> = rows.filter_map(|r| self.order.get(r).copied()).flat_map(|r| columns.clone().filter_map(move |c| Some((r, c))))
+        let numbers: Vec<f64> = rows.filter_map(|r| self.order.get(r).copied()).flat_map(|r| columns.clone().map(move |c| (r, c)))
             .filter_map(|(r, c)| match self.shown_value(r, c)? { Value::Integer(i) => Some(*i as f64), Value::Real(x) => Some(*x), _ => None }).collect();
         if numbers.is_empty() { return Some(format!("{cells} selected")); }
         let sum: f64 = numbers.iter().sum();
@@ -175,7 +175,9 @@ impl Statement {
                 let rows = self.rows.len();
                 let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else { "" };
                 let of = match &self.total { Some(Ok(n)) => format!(" of {n}"), Some(Err(_)) => " of ?".to_owned(), None => String::new() };
-                let edits = match self.edits.count() { 0 => String::new(), 1 => " · 1 row edited".to_owned(), n => format!(" · {n} rows edited") };
+                let added = self.edits.added.len();
+                let edits = match self.edits.count() - added { 0 => String::new(), 1 => " · 1 row edited".to_owned(), n => format!(" · {n} rows edited") };
+                let edits = match added { 0 => edits, 1 => format!("{edits} · 1 row to insert"), n => format!("{edits} · {n} rows to insert") };
                 let filters = match self.view.columns.len() { 0 => String::new(), 1 => format!(" · {} shown by 1 column filter", self.order.len()),
                     n => format!(" · {} shown by {n} column filters", self.order.len()) };
                 let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));

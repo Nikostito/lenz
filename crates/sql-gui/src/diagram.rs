@@ -27,7 +27,7 @@ fn box_chars(t: &sql_core::DiagramTable) -> usize {
 
 /// The boxes left to right, a new row when the next one does not fit in `width`; a row as tall as its tallest box.
 pub(crate) fn layout(d: &Diagram, width: f32, char_w: f32, line_h: f32) -> Layout {
-    let (gap_x, gap_y) = (char_w * 6.0, line_h * 1.5);
+    let (gap_x, gap_y) = (char_w * 8.0, line_h * 1.5);
     let mut boxes = Vec::with_capacity(d.tables.len());
     let (mut x, mut y, mut row_h, mut wide) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for t in &d.tables {
@@ -197,19 +197,19 @@ mod tests {
     use sql_core::DiagramTable;
 
     fn table(name: &str, columns: usize) -> DiagramTable {
-        DiagramTable { name: name.into(), view: false, columns: (0..columns).map(|n| (format!("c{n}"), "integer".into(), n == 0, false)).collect() }
+        DiagramTable { name: name.into(), table: None, view: false, columns: (0..columns).map(|n| (format!("c{n}"), "integer".into(), n == 0, false)).collect() }
     }
 
     #[test]
     fn boxes_fill_rows_then_wrap_and_a_click_finds_its_table() {
         let d = Diagram { title: "t".into(), tables: vec![table("a", 2), table("b", 5), table("c", 1)], links: Vec::new(), selected: 0 };
-        // Each box is 16 characters (14 and its padding) of 10 pixels; two fit in 400 with the gap between them.
+        // Each box is 16 characters (14 and its padding) of 10 pixels; two fit in 400 with the 8 between them.
         let l = layout(&d, 400.0, 10.0, 20.0);
         assert_eq!(l.boxes[0], (0.0, 0.0, 160.0, 70.0));
-        assert_eq!(l.boxes[1], (220.0, 0.0, 160.0, 130.0));
+        assert_eq!(l.boxes[1], (240.0, 0.0, 160.0, 130.0));
         assert_eq!(l.boxes[2], (0.0, 160.0, 160.0, 50.0), "the third wraps under the taller of the first row");
-        assert_eq!(l.size, (380.0, 210.0));
-        assert_eq!((table_at(&l, (230.0, 100.0)), table_at(&l, (200.0, 10.0)), table_at(&l, (5.0, 170.0))), (Some(1), None, Some(2)));
+        assert_eq!(l.size, (400.0, 210.0));
+        assert_eq!((table_at(&l, (250.0, 100.0)), table_at(&l, (200.0, 10.0)), table_at(&l, (5.0, 170.0))), (Some(1), None, Some(2)));
         // A long name widens its box, up to a bound.
         let long = Diagram { tables: vec![table(&"x".repeat(80), 1)], ..d };
         assert_eq!(layout(&long, 4000.0, 10.0, 20.0).boxes[0].2, (BOX_CHARS as f32 + 2.0) * 10.0);

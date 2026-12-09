@@ -245,7 +245,7 @@ pub struct App {
     /// The open dialog's × at the last draw.
     close_at: Rect,
     /// The last highlighted dialog text and its spans, kept while the text stays the same.
-    spans: std::cell::RefCell<(String, Vec<(std::ops::Range<usize>, sql_core::highlight::Class)>)>,
+    spans: std::cell::RefCell<(String, sql_core::highlight::Spans)>,
 }
 
 impl App {
@@ -442,7 +442,7 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) if mouse.row == at.y => {
                 let tools = panel_tools(at.width);
                 let first = at.right().saturating_sub(2 * tools.len() as u16);
-                if mouse.column >= first && (mouse.column - first) % 2 == 0 && let Some((_, command)) = tools.get(usize::from((mouse.column - first) / 2)) {
+                if mouse.column >= first && (mouse.column - first).is_multiple_of(2) && let Some((_, command)) = tools.get(usize::from((mouse.column - first) / 2)) {
                     self.command(command.clone());
                 }
             }
@@ -1074,11 +1074,10 @@ impl App {
         if !s.edits.is_empty() {
             let apply = self.sql.apply_control(self.editor.session());
             for command in [apply, Command::DiscardEdits, Command::PreviewChanges] {
-                let text = match command {
+                let text = match &command {
                     Command::ApplyEdits => format!("Apply {}", s.edits.count()),
-                    Command::AllowWrites => "Allow Writes…".to_owned(),
-                    Command::PreviewChanges => "Preview".to_owned(),
-                    _ => "Discard".to_owned(),
+                    Command::AllowWrites => Command::AllowWrites.label().to_owned(),
+                    other => other.toolbar_label().to_owned(),
                 };
                 let label = format!(" [{text}] ");
                 let w = label.width() as u16;
@@ -1286,7 +1285,7 @@ impl App {
                 }
                 if i == at { chosen = start..lines.len(); }
             }
-            let inner = dialog(frame, area, title, lines.len().max(1), base, p.border, &close);
+            let inner = dialog(frame, area, title, lines.len().max(1), base, p.border, close);
             // The selected row stays in view however short the box: all of it, else its first line.
             let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
             frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
@@ -1337,7 +1336,7 @@ impl App {
                     let label = match ready { Ok(()) => format!(" {}", c.label()), Err(why) => format!(" {} — {why}", c.label()) };
                     let key = c.shortcut(true).filter(|k| k.width() <= 12).map(|k| format!("{k} ")).unwrap_or_default();
                     let start = lines.len();
-                    if label.width() + key.width() + 1 <= width {
+                    if label.width() + key.width() < width {
                         let pad = width - label.width() - key.width();
                         lines.push(Line::from(vec![ratatui::text::Span::styled(format!("{label}{}", " ".repeat(pad)), st),
                             ratatui::text::Span::styled(key, st.fg(Color::from_u32(if i == *at { p.fg } else { p.dim })))]));
@@ -1349,7 +1348,7 @@ impl App {
                 }
                 if menu.is_empty() { lines.push(Line::styled(" No command has these words", base.fg(Color::from_u32(p.dim)))); }
                 let groups = MENU.iter().map(sql_core::menu_group).collect::<std::collections::BTreeSet<_>>().len();
-                let inner = dialog(frame, area, "SQL Commands", (MENU.len() + groups + 1).max(lines.len()), base, p.border, &close);
+                let inner = dialog(frame, area, "SQL Commands", (MENU.len() + groups + 1).max(lines.len()), base, p.border, close);
                 // The field stays on the first line; the rows scroll under it to keep the selected one in view.
                 let body = usize::from(inner.height).saturating_sub(1);
                 let first = (chosen.end.saturating_sub(1 + body)).min(chosen.start.saturating_sub(1));
@@ -1371,7 +1370,7 @@ impl App {
                 let tallest = pages.iter().map(|pg| wrapped(&pg.text)).max().unwrap_or(0);
                 let spans = self.spans_of(&shown_page.text, shown_page.lang);
                 let body = styled_lines(&shown_page.text, &spans, width, base, p);
-                let inner = dialog(frame, area, title, tallest + 3, base, p.border, &close);
+                let inner = dialog(frame, area, title, tallest + 3, base, p.border, close);
                 let mut tabs = Vec::new();
                 let mut x = inner.x;
                 self.dialog_at.clear();
@@ -1421,7 +1420,7 @@ impl App {
                     lines.push(Line::raw(""));
                 }
                 let title = format!("{} · {} tables · {} references", d.title, d.tables.len(), d.links.len());
-                let inner = dialog(frame, area, &title, lines.len() + 1, base, p.border, &close);
+                let inner = dialog(frame, area, &title, lines.len() + 1, base, p.border, close);
                 let room = usize::from(inner.height).saturating_sub(1);
                 let first = chosen.end.saturating_sub(room).min(chosen.start);
                 let mut shown: Vec<Line> = lines.into_iter().skip(first).take(room).collect();
@@ -1544,7 +1543,7 @@ impl App {
                 if matches!(form.focus, Stop::Test | Stop::Save | Stop::Cancel) { chosen = lines.len()..lines.len() + 1; }
                 let buttons_at = lines.len();
                 lines.push(Line::from(buttons));
-                let inner = dialog(frame, area, form.title(), lines.len(), base, p.border, &close);
+                let inner = dialog(frame, area, form.title(), lines.len(), base, p.border, close);
                 let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
                 // Each row in view takes clicks; a text field's cells come after its row, so a click finds them
@@ -1581,7 +1580,7 @@ impl App {
                 lines.push(Line::styled("Name: ", selected));
                 lines.push(Line::raw(""));
                 lines.extend(wrap("Enter allows writes · Esc keeps it read-only", width).into_iter().map(|l| Line::styled(l, dim)));
-                let inner = dialog(frame, area, &format!("Allow Writes on {name}"), lines.len(), base.fg(Color::from_u32(p.error)), p.error, &close);
+                let inner = dialog(frame, area, &format!("Allow Writes on {name}"), lines.len(), base.fg(Color::from_u32(p.error)), p.error, close);
                 // The name stays in view however short the box.
                 let first = if lines.len() > usize::from(inner.height) { name_at } else { 0 };
                 frame.render_widget(Paragraph::new(lines.split_off(first)).style(base), inner);
@@ -1633,7 +1632,7 @@ impl App {
                 let button = |label: &str, at: usize| ratatui::text::Span::styled(format!("[ {label} ]"), if pr.focus == at { selected } else { base });
                 let buttons_at = lines.len();
                 lines.push(Line::from(vec![button(pr.submit, n), ratatui::text::Span::styled(" ", base), button("Cancel", n + 1)]));
-                let inner = dialog(frame, area, &pr.title, lines.len(), base, p.border, &close);
+                let inner = dialog(frame, area, &pr.title, lines.len(), base, p.border, close);
                 // The focused row stays in view however short the box.
                 let focused = rows.iter().find(|(_, i)| *i == pr.focus).map_or(buttons_at, |(l, _)| *l);
                 let first = (focused + 1).saturating_sub(usize::from(inner.height));
@@ -1682,7 +1681,7 @@ impl App {
                     lines.push(Line::raw(""));
                     lines.extend(wrap("Tab text / JSON / hex · c copy · e edit · Esc close", width).into_iter().map(|l| Line::styled(l, base.fg(Color::from_u32(p.dim)))));
                 }
-                let inner = dialog(frame, area, &title, lines.len(), base, p.border, &close);
+                let inner = dialog(frame, area, &title, lines.len(), base, p.border, close);
                 let shown = usize::from(inner.height);
                 self.dialog_page = shown.max(1);
                 self.dialog_max = lines.len().saturating_sub(shown);

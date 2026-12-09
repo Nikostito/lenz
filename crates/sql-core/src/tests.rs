@@ -1,6 +1,7 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+mod extras;
 mod fields;
 mod work;
 mod writes;

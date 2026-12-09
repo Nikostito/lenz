@@ -7,6 +7,7 @@ use sql_core::{Command, Config, Dialog, MENU, State};
 
 use crate::{App, Area};
 
+mod extras;
 mod fields;
 
 pub(crate) fn config(dir: &Path) -> Config {
