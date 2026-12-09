@@ -587,7 +587,7 @@ impl Command {
     /// the label; [`Command::key`]'s keys work everywhere.
     pub fn local_key(&self, terminal: bool) -> Option<&'static str> {
         match self {
-            Command::EditCell => Some("Enter / F2 in the grid"),
+            Command::EditCell => Some("Enter / F2 in the grid (Enter, Tab, Up or Down keeps it)"),
             Command::SetNull => Some("n in the grid"),
             Command::DeleteRows => Some("Delete in the grid"),
             Command::RevertEdits => Some("u in the grid"),

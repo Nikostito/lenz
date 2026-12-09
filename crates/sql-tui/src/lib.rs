@@ -328,6 +328,10 @@ impl App {
                 _ if apply => self.command(Command::ApplyEdits),
                 KeyCode::Enter => self.command(Command::CommitCell),
                 KeyCode::Tab => { self.command(Command::CommitCell); self.command(Command::MoveValue(GridMove::Right)); }
+                KeyCode::Up | KeyCode::Down => {
+                    self.command(Command::CommitCell);
+                    self.command(Command::MoveValue(if key.code == KeyCode::Up { GridMove::Up } else { GridMove::Down }));
+                }
                 KeyCode::Esc => self.command(Command::CancelCell),
                 _ => if let Some(edit) = lenz_terminal_ui::command(key) { self.command(Command::Edit(edit)); },
             }
@@ -936,7 +940,9 @@ impl App {
         fill(buf, head, style(p.fg, p.header_bg));
         let mut x = head.x;
         let title = format!(" {} ", results.connection);
-        put(buf, Rect { x, ..head }, &title, style(p.dim, p.header_bg));
+        // The connection's colour, when it has one, marks which database the results are from.
+        let tone = self.sql.active_color(self.editor.session()).map_or(p.dim, |c| c.rgb());
+        put(buf, Rect { x, ..head }, &title, style(tone, p.header_bg));
         x = x.saturating_add(title.width() as u16);
         let mut tabs_at = Vec::new();
         for (n, r) in results.statements.iter().enumerate() {
@@ -1248,8 +1254,15 @@ impl App {
                     if form.focus == stop { chosen = start..lines.len(); }
                     rows.push((start, stop, style));
                 };
-                field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, None, Vec::new());
+                field(&mut lines, "Kind", &format!("‹ {} › {}", form.kind.label(), form.kind.description()), Stop::Kind, true, None, Vec::new());
+                let mut section = "";
                 for f in form.fields() {
+                    // Each part of the form under its heading.
+                    if f.section() != section {
+                        section = f.section();
+                        let rule = "─".repeat(width.saturating_sub(section.width() + 4));
+                        lines.push(Line::styled(clip(&format!("── {section} {rule}"), width).into_owned(), dim));
+                    }
                     let ready = form.field_ready(*f);
                     let below = match (form.error(*f), ready) {
                         (Some(e), _) => Some((e.to_owned(), error)),

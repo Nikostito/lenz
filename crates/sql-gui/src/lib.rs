@@ -402,6 +402,10 @@ impl SqlWindow {
                 "enter" if ctrl => self.command(Command::ApplyEdits, window, cx),
                 "enter" => self.command(Command::CommitCell, window, cx),
                 "tab" => { self.command(Command::CommitCell, window, cx); self.command(Command::MoveValue(GridMove::Right), window, cx); }
+                "up" | "down" => {
+                    self.command(Command::CommitCell, window, cx);
+                    self.command(Command::MoveValue(if key == "up" { GridMove::Up } else { GridMove::Down }), window, cx);
+                }
                 "escape" => self.command(Command::CancelCell, window, cx),
                 "s" if ctrl => self.command(Command::ApplyEdits, window, cx),
                 _ => if let Some(edit) = field_command(event, cx) { self.command(Command::Edit(edit), window, cx); },
@@ -847,7 +851,8 @@ impl SqlWindow {
     /// A button for `command`, with its core label and key, dimmed when unavailable; `id` names it for tests. Raised
     /// with a border and a shadow, lit under the pointer and pressed while clicked.
     fn button(&self, id: &'static str, command: Command, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let ready = self.sql.ready(&command, self.session(cx)).is_ok();
+        // Whether it can run with the open dialog, if any: a dialog's own buttons are lit in it.
+        let ready = self.sql.availability(&command, self.session(cx)).is_ok();
         let label = match command.key(false) { Some(key) => format!("{} {key}", command.label()), None => command.label().to_owned() };
         raised(div().id(id).debug_selector(move || id.into()).px_2(), palette, ready)
             .whitespace_nowrap()
@@ -1096,17 +1101,33 @@ impl SqlWindow {
         let small = px(self.font_size * 0.9);
         let label_w = px(self.font_size * 0.6 * 15.0);
         let focus_bg = color(lenz_gpui::popup::selected(palette));
+        // The kinds as cards: a badge in the kind's colour, its name and what it reaches; the chosen one lit.
         let kinds = Kind::ALL.into_iter().map(|kind| {
             let id = kind.key();
+            let on = kind == form.kind;
+            let badge = match kind { Kind::Sqlite => 0x0f80cc, Kind::Duckdb => 0xc9a227, Kind::Postgresql => 0x336791, Kind::Redshift => 0x8c4fff };
+            let letter = kind.label().chars().next().unwrap_or(' ').to_string();
             div()
                 .id(id)
                 .debug_selector(move || format!("kind-{id}"))
+                .flex()
+                .items_center()
+                .gap_2()
                 .px_2()
-                .rounded_sm()
+                .py_1()
+                .min_w(px(self.font_size * 0.6 * 22.0))
+                .rounded_md()
                 .cursor_pointer()
                 .border_1()
-                .border_color(color(if kind == form.kind { palette.fg } else { palette.border }))
-                .child(kind.label())
+                .border_color(color(if on { palette.accent } else { palette.border }))
+                .bg(color(if on { mix(palette.bg, palette.accent, 0.12) } else { palette.bg }))
+                .when(on, |c| c.shadow_sm())
+                .hover(|c| c.border_color(color(palette.accent)))
+                .child(div().flex_none().size(px(self.line_h() * 1.3)).rounded_md().bg(color(badge)).flex().items_center().justify_center()
+                    .text_color(color(0xffffff)).font_weight(FontWeight::BOLD).child(letter))
+                .child(div().flex().flex_col()
+                    .child(div().font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(kind.label()))
+                    .child(div().text_size(small).text_color(dim).child(kind.description())))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormKind(kind), window, cx)))
         }).collect::<Vec<_>>();
         let kind = div()
@@ -1116,8 +1137,11 @@ impl SqlWindow {
             .px_1()
             .rounded_sm()
             .when(form.focus == Stop::Kind, |row| row.bg(focus_bg))
-            .child(div().flex().items_center().child(div().w(label_w).flex_none().child("Kind")).child(div().flex().flex_wrap().gap_1().children(kinds)))
+            .child(div().flex().flex_wrap().gap_2().children(kinds))
             .on_click(cx.listener(|this, _, window, cx| this.command(Command::FormFocus(Stop::Kind), window, cx)));
+        // Each part of the form under its heading.
+        let heading = |text: &'static str| div().flex().items_center().gap_2().pt_2().pb(px(2.0)).px_1().text_size(small).text_color(dim)
+            .font_weight(FontWeight::SEMIBOLD).child(text.to_uppercase()).child(div().flex_1().h(px(1.0)).bg(color(palette.border)));
         let fields = form.fields().iter().map(|&field| {
             let focused = form.focus == Stop::Field(field);
             let ready = form.field_ready(field);
@@ -1187,9 +1211,11 @@ impl SqlWindow {
                     .bg(color(palette.bg))
                     .children(rows)
             });
+            let head = (form.fields().iter().position(|f| *f == field) == form.fields().iter().position(|f| f.section() == field.section())).then(|| heading(field.section()));
             div()
                 .id(SharedString::from(format!("field-{name}")))
                 .debug_selector(move || format!("field-{name}"))
+                .children(head)
                 .py_1()
                 .px_1()
                 .rounded_sm()
@@ -1224,14 +1250,11 @@ impl SqlWindow {
         };
         let buttons = [(Stop::Test, Command::FormTest), (Stop::Save, Command::FormSave), (Stop::Cancel, Command::Dismiss)].into_iter().map(|(stop, command)| {
             let id = format!("form-{}", stop.label().to_lowercase());
-            div()
-                .id(SharedString::from(id.clone()))
-                .debug_selector(move || id.clone())
-                .px_2()
-                .rounded_sm()
-                .cursor_pointer()
-                .bg(color(if form.focus == stop { lenz_gpui::popup::selected(palette) } else { palette.status_bg }))
-                .when(form.stop_ready(stop).is_err(), |b| b.text_color(dim))
+            let ready = form.stop_ready(stop).is_ok();
+            // Raised buttons, Save the primary one; the focused one ringed in the accent.
+            raised(div().id(SharedString::from(id.clone())).debug_selector(move || id.clone()).px_3(), palette, ready)
+                .when(form.focus == stop, |b| b.border_color(color(palette.accent)))
+                .when(stop == Stop::Save && ready, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).font_weight(FontWeight::SEMIBOLD))
                 .child(stop.label())
                 .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
         }).collect::<Vec<_>>();
@@ -1304,10 +1327,14 @@ impl SqlWindow {
             .bg(color(palette.header_bg))
             .border_b_1()
             .border_color(color(palette.border))
+            // The connection's colour, when it has one, marks which database the results are from.
+            .children(self.sql.active_color(self.session(cx)).map(|c| div().debug_selector(|| "connection-color".into()).flex_none().w(px(4.0)).h_full().bg(color(c.rgb()))))
             .children(tabs);
         // The toolbar: running, the shown result's view and export, then the pane's own controls. A narrow pane keeps
         // the icons and drops the words; every button names itself and its key under the pointer.
-        let compact = pane_w < 90.0 * lenz_gpui::cell_w(self.font_size);
+        // Apply and Discard, while edits wait, need the room of two more buttons.
+        let edited = results.and_then(Results::shown).is_some_and(|s| !s.edits.is_empty());
+        let compact = pane_w < if edited { 140.0 } else { 90.0 } * lenz_gpui::cell_w(self.font_size);
         let maximized = self.sql.panel().maximized();
         let separator = || div().flex_none().w(px(1.0)).h(px(self.line_h() * 0.8)).mx_1().bg(color(palette.border));
         let toolbar = div()

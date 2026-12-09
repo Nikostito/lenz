@@ -57,6 +57,16 @@ impl Kind {
     /// A kind whose database is one file.
     pub fn file(self) -> bool { matches!(self, Kind::Sqlite | Kind::Duckdb) }
 
+    /// What a connection of this kind reaches, for the form's kind cards.
+    pub fn description(self) -> &'static str {
+        match self {
+            Kind::Sqlite => "A database file",
+            Kind::Duckdb => "A file, through your duckdb CLI",
+            Kind::Postgresql => "A server",
+            Kind::Redshift => "An AWS cluster",
+        }
+    }
+
     fn from_key(key: &str) -> Option<Kind> { Kind::ALL.into_iter().find(|k| k.key() == key) }
 
     /// A server kind's usual port.
