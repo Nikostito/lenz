@@ -140,7 +140,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
 - Selection and copy: a click selects a value, Shift+click, Shift+arrows or a drag a rectangle, a row number its
   row, Ctrl+A every fetched value; the wheel scrolls without changing it, and sorting or filtering narrows it to the
   cursor's value. A selection of more than one value adds to the summary how many it holds and, of its numbers, their
-  sum, mean, least and greatest ("12 selected · Σ 340 · avg 28.3 · min 1 · max 99"). Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
+  sum, mean, least and greatest ("12 selected · Σ 340 · avg 28.3 · min 1 · max 99"); past 250,000 values, only how
+  many. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
   copies in the terminal too, through OSC 52. **Copy As…** (F7) copies it as CSV, TSV, JSON, JSON Lines, Markdown,
   HTML or SQL INSERT (named for the result's table when it has one).

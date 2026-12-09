@@ -5,6 +5,9 @@ use std::sync::Arc;
 
 use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
 
+/// The most values the selection's numbers are summed over ([`Statement::selection_stats`]).
+pub const STATS_CELLS: usize = 250_000;
+
 /// One statement of a run, and what came of it.
 #[derive(Debug)]
 pub struct Statement {
@@ -108,6 +111,8 @@ impl Statement {
         let (rows, columns) = self.selection();
         let cells = rows.len() * columns.len();
         if cells < 2 { return None; }
+        // Summing more would cost each paint more than it helps: a selection that large is counted alone.
+        if cells > STATS_CELLS { return Some(format!("{cells} selected")); }
         let numbers: Vec<f64> = rows.filter_map(|r| self.order.get(r).copied()).flat_map(|r| columns.clone().map(move |c| (r, c)))
             .filter_map(|(r, c)| match self.shown_value(r, c)? { Value::Integer(i) => Some(*i as f64), Value::Real(x) => Some(*x), _ => None }).collect();
         if numbers.is_empty() { return Some(format!("{cells} selected")); }

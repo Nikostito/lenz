@@ -85,7 +85,7 @@ fn json(text: &str) -> Vec<(Range<usize>, Class)> {
                 out.push((start..at, Class::Number));
             }
             b't' | b'f' | b'n' => {
-                let word = ["true", "false", "null"].into_iter().find(|w| text[at..].starts_with(w));
+                let word = ["true", "false", "null"].into_iter().find(|w| bytes[at..].starts_with(w.as_bytes()));
                 match word {
                     Some(w) => { out.push((at..at + w.len(), Class::Constant)); at += w.len(); }
                     None => at += 1,
