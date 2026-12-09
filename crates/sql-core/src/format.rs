@@ -13,6 +13,9 @@ const WORDS: &[&str] = &["SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "I
     "WINDOW", "CAST", "TRUE", "FALSE", "NULLS", "FIRST", "LAST", "FILTER", "RECURSIVE", "LATERAL", "CONSTRAINT", "UNIQUE", "CHECK", "EXPLAIN",
     "ANALYZE", "IF", "REPLACE", "CONFLICT", "DO", "NOTHING", "FETCH", "NEXT", "ROWS", "ONLY", "ANY", "SOME", "ESCAPE", "COLLATE", "TEMPORARY", "TEMP"];
 
+/// Whether `word` is one of SQL's own words that Format writes in capitals (and the highlighter colours).
+pub fn is_sql_word(word: &str) -> bool { WORDS.contains(&word.to_ascii_uppercase().as_str()) }
+
 /// Words that start a clause of their own line.
 const CLAUSES: &[&str] = &["SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "VALUES", "SET",
     "RETURNING", "WINDOW", "LEFT", "RIGHT", "INNER", "FULL", "CROSS", "NATURAL", "JOIN", "FETCH"];

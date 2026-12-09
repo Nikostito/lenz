@@ -113,6 +113,7 @@ impl Sql {
                 let ready = self.ready(&Command::Copy, editor);
                 ("Copy As".to_owned(), COPY_FORMATS.iter().map(|f| PickRow { label: f.label().to_owned(), detail: String::new(), ready }).collect())
             }
+            PickKind::Sessions | PickKind::CompareData => self.pick_extra(p.kind)?,
         };
         let selected = p.selected.min(rows.len().saturating_sub(1));
         Some((title, rows, selected))
@@ -141,6 +142,12 @@ impl Sql {
                 let Some(format) = COPY_FORMATS.get(p.selected).copied() else { return };
                 self.dialog = None;
                 self.copy_as(format, editor.session());
+            }
+            // Enter cancels the selected session's query; the list stays.
+            PickKind::Sessions => self.session_action(false),
+            PickKind::CompareData => {
+                self.dialog = None;
+                self.start_data_compare(p.selected);
             }
         }
     }
@@ -205,6 +212,7 @@ impl Sql {
             PromptKind::ConfirmApply => self.ready(&Command::ApplyEdits, editor),
             PromptKind::SaveSnippet { .. } if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) => Err("Give the snippet a name"),
             PromptKind::SaveSnippet { .. } => Ok(()),
+            PromptKind::ColumnFilter { .. } | PromptKind::Terminate { .. } => Ok(()),
             PromptKind::Import { connection, table } => {
                 if p.fields.first().is_none_or(|f| f.value.trim().is_empty()) { return Err("Give the file to import"); }
                 if !self.import_path(&p.fields[0].value).is_file() { return Err("No such file"); }
@@ -232,6 +240,16 @@ impl Sql {
                 self.notice = Some(match self.snippets.add(name.clone(), sql) { Ok(()) => format!("Saved snippet {name}"), Err(e) => format!("Snippet kept until Lenz SQL quits: {e}") });
             }
             PromptKind::Import { connection, table } => self.start_import(&connection, table, &p.fields),
+            PromptKind::ColumnFilter { statement, column } => {
+                let text = p.fields.first().map_or(String::new(), |f| f.value.trim().to_owned());
+                if let Some(s) = self.results.values_mut().flat_map(|r| r.statements.iter_mut()).find(|s| s.id == statement) {
+                    if text.is_empty() { s.view.columns.remove(&column); } else { s.view.columns.insert(column, text); }
+                    (s.cursor.0, s.anchor) = (0, None);
+                    s.reorder();
+                }
+                self.area = crate::Area::Results;
+            }
+            PromptKind::Terminate { link, pid } => self.terminate_session(link, &pid),
         }
     }
 

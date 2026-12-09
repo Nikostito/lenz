@@ -10,7 +10,8 @@ use std::{
 use code_core::session::Command as Code;
 
 use crate::{
-    Area, Command, Dialog, Editor, Event, Prompt, PromptKind, Ready, Results, RunKind, Sql, Tx, Viewer, active_file, connections::Connection, export,
+    Area, Command, Dialog, Editor, Event, Page, Prompt, PromptField, PromptKind, Ready, Results, RunKind, Sql, Tx, Viewer, active_file, connections::Connection, export,
+    highlight::Lang,
     is_sql, meta::{self, TableInfo, TableRef}, result::{Value, ViewMode}, table, RUNNING, EXPORTING,
 };
 use code_core::session::Session;
@@ -32,6 +33,10 @@ pub(crate) enum Reading {
     Count { statement: u64 },
     /// A statement's query plan.
     Explain { kind: crate::connections::Kind },
+    /// The server's sessions.
+    Sessions { link: u64 },
+    /// A session's query cancelled or the session ended; the list read again after.
+    SessionAction { link: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,16 +45,36 @@ pub(crate) enum Then {
     Nothing,
     Details,
     Generate(table::Generate),
+    /// One of the tables of the schema diagram on its way.
+    Diagram,
 }
 
-/// One statement Apply sends: a row's new values or its deletion.
+/// One statement Apply sends: a row's new values, its deletion, or a new row.
 #[derive(Clone, Debug)]
 pub(crate) struct Change {
     row: usize,
     cells: Vec<(usize, Value)>,
     delete: bool,
+    /// A row to insert: its values, by result column.
+    insert: Option<Vec<Value>>,
     sql: String,
 }
+
+/// A schema diagram being read: the link, the tables still to describe, and those described.
+pub(crate) struct Diagramming {
+    pub(crate) link: u64,
+    pub(crate) waiting: usize,
+    pub(crate) tables: Vec<Arc<TableInfo>>,
+    pub(crate) title: String,
+}
+
+/// Compare Data on its way: each side's link, export number, file and whether it is written.
+pub(crate) struct DataCompare {
+    pub(crate) sides: Vec<(u64, u64, PathBuf, Option<Result<usize, String>>, String)>,
+}
+
+/// The most tables a schema diagram describes.
+pub const DIAGRAM_TABLES: usize = 60;
 
 /// Edits being applied, a statement at a time.
 pub(crate) struct Applying {
@@ -70,6 +95,7 @@ pub(crate) const NO_RESULT: &str = "No result is shown";
 pub(crate) const APPLYING: &str = "Edits are being applied";
 pub(crate) const NOT_DESCRIBED: &str = "Its table could not be described: a temporary table, or no access to the catalog";
 const NO_EDITS: &str = "This result has no edits";
+const NOT_A_SERVER: &str = "Only a PostgreSQL connection lists its sessions";
 const NO_REFERENCE: &str = "This column references no table";
 
 /// A table view's file name for `table`: its parts, joined by dots, safe as one file name.
@@ -218,6 +244,49 @@ impl Sql {
                 .and_then(|v| v.edit_disabled().map_or(Ok(()), Err)),
             Command::FindObject => Ok(()),
             Command::ImportCsv | Command::ImportCsvTable => self.import_ready(command, editor),
+            Command::InsertRow => {
+                let s = shown.ok_or(NO_RESULT)?;
+                if self.applying.is_some() { return Err(APPLYING); }
+                let e = s.edit.as_ref().ok_or(s.read_only().unwrap_or(table::NO_SOURCE))?;
+                if e.info.view { return Err(table::A_VIEW); }
+                if e.columns.iter().any(Option::is_none) { return Err("The result has computed columns: open the table to add rows"); }
+                Ok(())
+            }
+            Command::DuplicateRow => {
+                self.work_ready(&Command::InsertRow, editor)?;
+                let s = shown.ok_or(NO_RESULT)?;
+                s.order.get(s.cursor.0).map(|_| ()).ok_or("No row is selected")
+            }
+            Command::PreviewChanges => shown.filter(|s| !s.edits.is_empty()).map(|_| ()).ok_or(NO_EDITS),
+            Command::FilterColumn | Command::FilterByValue => {
+                let s = shown.filter(|s| !s.rows.columns().is_empty()).ok_or("No result to filter")?;
+                if *command == Command::FilterByValue && s.order.get(s.cursor.0).is_none_or(|&r| r >= s.rows.len()) { return Err("No fetched value is selected"); }
+                Ok(())
+            }
+            Command::ClearColumnFilters => shown.filter(|s| !s.view.columns.is_empty()).map(|_| ()).ok_or("No column is filtered"),
+            Command::Sessions => {
+                let c = self.target(editor).ok_or("Select a connection in the Database panel first")?;
+                if c.kind != crate::connections::Kind::Postgresql { return Err(NOT_A_SERVER); }
+                match self.links.iter().find(|l| l.connection.id == c.id) {
+                    Some(l) if l.catalog.is_some() => Ok(()),
+                    Some(_) => Err("Still connecting"),
+                    None => Err("Open the connection first: expand its Schema or open a console"),
+                }
+            }
+            Command::CompareData => {
+                let (c, _, _) = self.panel_table().ok_or(NO_PANEL_TABLE)?;
+                if self.connections.iter().all(|o| o.id == c.id) { return Err("Add another connection to compare with"); }
+                if self.data_compare.is_some() { return Err("A data compare is on its way"); }
+                Ok(())
+            }
+            Command::SchemaDiagram => {
+                let c = self.target(editor).ok_or("Select a connection in the Database panel first")?;
+                match self.links.iter().find(|l| l.connection.id == c.id) {
+                    Some(l) if l.catalog.as_ref().is_some_and(|c| !c.relations.is_empty()) => if self.diagramming.is_some() { Err("A diagram is being read") } else { Ok(()) },
+                    Some(l) if l.catalog.is_some() => Err("The schema has no tables"),
+                    _ => Err("Expand the connection's Schema first, to read it"),
+                }
+            }
             _ => Err("Not a table command"),
         }
     }
@@ -265,15 +334,30 @@ impl Sql {
             Command::DeleteRows => self.with_shown(editor.session(), |s| {
                 let (rows, _) = s.selection();
                 let rows: Vec<usize> = rows.filter_map(|r| s.order.get(r).copied()).collect();
-                let all = rows.iter().all(|r| s.edits.deleted.contains(r));
-                for r in rows { if all { s.edits.deleted.remove(&r); } else { s.edits.deleted.insert(r); } }
+                // A row not inserted yet simply goes.
+                let len = s.rows.len();
+                let mut added: Vec<usize> = rows.iter().filter_map(|r| r.checked_sub(len)).collect();
+                added.sort_unstable();
+                for i in added.into_iter().rev() { if i < s.edits.added.len() { s.edits.added.remove(i); } }
+                let fetched: Vec<usize> = rows.into_iter().filter(|r| *r < len).collect();
+                let all = fetched.iter().all(|r| s.edits.deleted.contains(r));
+                for r in fetched { if all { s.edits.deleted.remove(&r); } else { s.edits.deleted.insert(r); } }
+                s.anchor = None;
+                s.reorder();
             }),
             Command::RevertEdits => self.with_shown(editor.session(), |s| {
                 let (rows, columns) = s.selection();
-                for r in rows.filter_map(|r| s.order.get(r).copied()).collect::<Vec<_>>() {
+                let len = s.rows.len();
+                let rows: Vec<usize> = rows.filter_map(|r| s.order.get(r).copied()).collect();
+                let mut added: Vec<usize> = rows.iter().filter_map(|r| r.checked_sub(len)).collect();
+                added.sort_unstable();
+                for i in added.into_iter().rev() { if i < s.edits.added.len() { s.edits.added.remove(i); } }
+                for r in rows.into_iter().filter(|r| *r < len) {
                     s.edits.deleted.remove(&r);
                     for c in columns.clone() { s.edits.cells.remove(&(r, c)); }
                 }
+                s.anchor = None;
+                s.reorder();
             }),
             Command::DiscardEdits => self.with_shown(editor.session(), |s| s.edits = table::Edits::default()),
             Command::ApplyEdits => {
@@ -335,6 +419,65 @@ impl Sql {
             Command::FindObject => self.dialog = Some(Dialog::Pick(crate::Pick { kind: crate::PickKind::Objects, selected: 0, filter: String::new() })),
             Command::CopyAs => self.dialog = Some(Dialog::Pick(crate::Pick { kind: crate::PickKind::CopyAs, selected: 0, filter: String::new() })),
             Command::ImportCsv | Command::ImportCsvTable => self.ask_import(command, editor.session()),
+            Command::InsertRow | Command::DuplicateRow => {
+                let session = editor.session();
+                let Some(s) = self.results(session).and_then(Results::shown) else { return };
+                let width = s.rows.columns().len();
+                let values: Vec<Value> = if command == Command::DuplicateRow {
+                    let Some(&row) = s.order.get(s.cursor.0) else { return };
+                    // The copy leaves the key to be typed: a duplicate key would be refused.
+                    let key: Vec<usize> = s.edit.as_ref().and_then(|e| e.key.clone().ok()).unwrap_or_default();
+                    (0..width).map(|c| if key.contains(&c) { Value::Null } else { s.shown_value(row, c).cloned().unwrap_or(Value::Null) }).collect()
+                } else { vec![Value::Null; width] };
+                self.area = Area::Results;
+                self.field_cursor = None;
+                self.with_shown(session, |s| {
+                    s.edits.added.push(values);
+                    s.reorder();
+                    let row = s.order.len() - 1;
+                    (s.cursor, s.anchor) = ((row, 0), None);
+                    // The first column takes the typing at once.
+                    let index = s.rows.len() + s.edits.added.len() - 1;
+                    let text = match s.shown_value(index, 0) { Some(Value::Null) | None => String::new(), Some(v) => export::text(v) };
+                    s.edits.typing = Some((index, 0, text));
+                });
+            }
+            Command::PreviewChanges => {
+                let session = editor.session();
+                let Some(s) = self.results(session).and_then(Results::shown) else { return };
+                let (changes, skipped) = changes(s);
+                let mut text = changes.iter().map(|c| format!("{};", c.sql)).collect::<Vec<_>>().join("\n");
+                if skipped > 0 { text.push_str(&format!("\n\n-- {skipped} edits cannot be written: their rows have no key value")); }
+                let title = format!("Pending Changes · {}", s.edits.count());
+                self.dialog = Some(Dialog::Pages { title, pages: vec![Page { label: "SQL".into(), text, lang: Lang::Sql }], page: 0 });
+            }
+            Command::FilterColumn => {
+                let session = editor.session();
+                let Some(s) = self.results(session).and_then(Results::shown) else { return };
+                let column = s.cursor.1;
+                let name = s.rows.columns().get(column).map_or(String::new(), |c| c.name.clone());
+                let value = s.view.columns.get(&column).cloned().unwrap_or_default();
+                self.dialog = Some(Dialog::Prompt(Prompt { kind: PromptKind::ColumnFilter { statement: s.id, column }, title: format!("Filter {name}"),
+                    note: "Rows whose value holds this text (case ignored); =text for exactly it, NULL for NULL; empty shows every row.".into(),
+                    fields: vec![PromptField { label: "Holds".into(), value, choices: Vec::new() }], focus: 0, submit: "Filter" }));
+            }
+            Command::FilterByValue => self.with_shown(editor.session(), |s| {
+                let (row, column) = s.cursor;
+                let Some(&r) = s.order.get(row) else { return };
+                let filter = match s.shown_value(r, column) { Some(Value::Null) | None => "NULL".to_owned(), Some(v) => format!("={}", v.display()) };
+                s.view.columns.insert(column, filter);
+                (s.cursor.0, s.anchor) = (0, None);
+                s.reorder();
+            }),
+            Command::ClearColumnFilters => self.with_shown(editor.session(), |s| { s.view.columns.clear(); s.anchor = None; s.reorder(); }),
+            Command::Sessions => {
+                let Some(link) = self.target(editor.session()).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)).map(|l| l.serial) else { return };
+                self.read_sessions(link);
+                self.dialog = Some(Dialog::Pick(crate::Pick { kind: crate::PickKind::Sessions, selected: 0, filter: String::new() }));
+            }
+            Command::CancelSession | Command::TerminateSession => self.session_action(command == Command::TerminateSession),
+            Command::CompareData => self.dialog = Some(Dialog::Pick(crate::Pick { kind: crate::PickKind::CompareData, selected: 0, filter: String::new() })),
+            Command::SchemaDiagram => self.start_diagram(editor.session()),
             _ => {}
         }
     }
@@ -446,15 +589,19 @@ impl Sql {
             }
         }
         let Some(info) = info else {
+            if then == Then::Diagram { return self.diagram_table(link, None); }
             if then != Then::Nothing { self.notice = Some(format!("Cannot describe {}: {NOT_DESCRIBED}", table.sql)); }
             return;
         };
+        self.panel_dirty = true;
         match then {
             Then::Nothing => {}
             Then::Details => {
                 let title = format!("{} {}", if info.view { "View" } else { "Table" }, table.sql);
-                if self.dialog.is_none() { self.dialog = Some(Dialog::Value { title, text: info.details(), cell: None }); self.notice = None; }
+                let pages = info.pages().into_iter().map(|(label, text, lang)| Page { label, text, lang }).collect();
+                if self.dialog.is_none() { self.dialog = Some(Dialog::Pages { title, pages, page: 0 }); self.notice = None; }
             }
+            Then::Diagram => self.diagram_table(link, Some(info)),
             Then::Generate(g) => {
                 let id = self.links.iter().find(|l| l.serial == link).map(|l| l.connection.id.clone()).unwrap_or_default();
                 self.insert = Some((id, g.sql(&info)));
@@ -472,7 +619,7 @@ impl Sql {
                     l.tables.insert(table.sql.clone(), info.clone().map_or(Described::Missing, Described::Ready));
                 }
                 if let (Err(e), true) = (&tables, then != Then::Nothing) { self.notice = Some(format!("Cannot describe {}: {e}", table.sql)); }
-                if tables.is_ok() || then == Then::Nothing { self.described(link, &table, info, then); }
+                if tables.is_ok() || matches!(then, Then::Nothing | Then::Diagram) { self.described(link, &table, info, then); }
             }
             Reading::Count { statement } => {
                 let total = tables.and_then(|t| t.first().and_then(|rows| rows.first()).and_then(|row| row.first()).cloned().flatten()
@@ -483,11 +630,19 @@ impl Sql {
             Reading::Explain { kind } => match tables {
                 Ok(t) => {
                     let text = t.first().map(|rows| meta::plan(kind, rows)).unwrap_or_default();
-                    if self.dialog.is_none() { self.dialog = Some(Dialog::Value { title: "Query Plan".into(), text, cell: None }); }
+                    if self.dialog.is_none() { self.dialog = Some(Dialog::Pages { title: "Query Plan".into(), pages: vec![Page { label: "Plan".into(), text, lang: Lang::Plain }], page: 0 }); }
                     self.notice = None;
                 }
                 Err(e) => self.notice = Some(format!("Cannot explain: {e}")),
             },
+            Reading::Sessions { link } => match tables {
+                Ok(t) => self.sessions = Some((link, t.into_iter().next().unwrap_or_default())),
+                Err(e) => { self.sessions = None; self.notice = Some(format!("Cannot list the sessions: {e}")); }
+            },
+            Reading::SessionAction { link } => {
+                self.notice = Some(match tables { Ok(_) => "Done".to_owned(), Err(e) => format!("Refused: {e}") });
+                self.read_sessions(link);
+            }
         }
     }
 
@@ -507,17 +662,7 @@ impl Sql {
         let Some(link) = self.result_link(editor).map(|l| l.serial) else { return };
         let Some(s) = self.results(editor).and_then(Results::shown) else { return };
         let Some(e) = &s.edit else { return };
-        let mut queue = VecDeque::new();
-        let mut rows: BTreeMap<usize, Vec<(usize, Value)>> = BTreeMap::new();
-        for ((r, c), v) in &s.edits.cells { if !s.edits.deleted.contains(r) { rows.entry(*r).or_default().push((*c, v.clone())); } }
-        for (row, cells) in rows {
-            let Some(sql) = s.rows.rows().get(row).and_then(|values| e.update(values, &cells)) else { continue };
-            queue.push_back(Change { row, cells, delete: false, sql });
-        }
-        for &row in &s.edits.deleted {
-            let Some(sql) = s.rows.rows().get(row).and_then(|values| e.delete(values)) else { continue };
-            queue.push_back(Change { row, cells: Vec::new(), delete: true, sql });
-        }
+        let queue: VecDeque<Change> = changes(s).0.into();
         let table = e.info.table.as_ref().map_or(String::new(), |t| t.sql.clone());
         self.applying = Some(Applying { link, file, statement: s.id, table, queue, sent: None, applied: 0, missed: 0, removed: BTreeSet::new() });
         self.notice = Some("Applying edits…".into());
@@ -572,6 +717,14 @@ impl Sql {
                         a.applied += 1;
                         let (file, statement) = (a.file.clone(), a.statement);
                         if change.delete { a.removed.insert(change.row); }
+                        else if let Some(values) = change.insert {
+                            // The new row joins the fetched ones; it leaves the rows to insert, the first of them.
+                            if let Some(s) = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| s.id == statement)) {
+                                if !s.edits.added.is_empty() { s.edits.added.remove(0); }
+                                s.rows.push(values);
+                                s.reorder();
+                            }
+                        }
                         else if let Some(s) = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| s.id == statement)) {
                             for (c, v) in change.cells {
                                 s.edits.cells.remove(&(change.row, c));
@@ -668,15 +821,49 @@ impl Sql {
     }
 }
 
-/// Stages `value` in fetched row `row`'s `column`: a value as fetched drops the edit.
+/// Stages `value` in row `row`'s `column`: a value as fetched drops the edit; a row to insert takes it.
 fn stage(s: &mut crate::Statement, row: usize, column: usize, value: Value) {
+    if let Some(added) = row.checked_sub(s.rows.len()) {
+        if let Some(cell) = s.edits.added.get_mut(added).and_then(|r| r.get_mut(column)) { *cell = value; }
+        return;
+    }
     if s.rows.rows().get(row).and_then(|r| r.get(column)) == Some(&value) { s.edits.cells.remove(&(row, column)); } else { s.edits.cells.insert((row, column), value); }
+}
+
+/// The statements Apply sends for `s`'s edits, in order (each changed row's UPDATE, each deleted row's DELETE, each
+/// new row's INSERT), and how many edits could not be written.
+fn changes(s: &crate::Statement) -> (Vec<Change>, usize) {
+    let Some(e) = &s.edit else { return (Vec::new(), 0) };
+    let (mut out, mut skipped) = (Vec::new(), 0);
+    let mut rows: BTreeMap<usize, Vec<(usize, Value)>> = BTreeMap::new();
+    for ((r, c), v) in &s.edits.cells { if !s.edits.deleted.contains(r) { rows.entry(*r).or_default().push((*c, v.clone())); } }
+    for (row, cells) in rows {
+        match s.rows.rows().get(row).and_then(|values| e.update(values, &cells)) {
+            Some(sql) => out.push(Change { row, cells, delete: false, insert: None, sql }),
+            None => skipped += 1,
+        }
+    }
+    for &row in &s.edits.deleted {
+        match s.rows.rows().get(row).and_then(|values| e.delete(values)) {
+            Some(sql) => out.push(Change { row, cells: Vec::new(), delete: true, insert: None, sql }),
+            None => skipped += 1,
+        }
+    }
+    for values in &s.edits.added {
+        let set: Vec<(usize, Value)> = values.iter().cloned().enumerate().collect();
+        match e.insert(&set) {
+            Some(sql) => out.push(Change { row: usize::MAX, cells: Vec::new(), delete: false, insert: Some(values.clone()), sql }),
+            None => skipped += 1,
+        }
+    }
+    (out, skipped)
 }
 
 /// The typed text becomes its cell's staged edit, as the fetched value's kind when it reads as one.
 fn commit_typing(s: &mut crate::Statement) {
     let Some((row, column, text)) = s.edits.typing.take() else { return };
-    let Some(original) = s.rows.rows().get(row).and_then(|r| r.get(column)).cloned() else { return };
+    let original = if row >= s.rows.len() { Some(Value::Null) } else { s.rows.rows().get(row).and_then(|r| r.get(column)).cloned() };
+    let Some(original) = original else { return };
     let value = if text.is_empty() && original == Value::Null { Value::Null } else { table::typed(&text, &original) };
     stage(s, row, column, value);
 }

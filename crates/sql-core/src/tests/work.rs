@@ -137,9 +137,13 @@ fn a_foreign_key_opens_its_row_and_the_panel_describes_and_generates() {
     f.select_table("shop", "o");
     f.run(Command::ObjectDetails);
     f.settle(|s, _| s.dialog().is_some());
-    let Some(Dialog::Value { title, text, cell: None }) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
-    assert_eq!(title, "Table \"o\"");
-    assert!(text.contains("PK 1") && text.contains("→ c") && text.contains("CREATE TABLE o"), "{text}");
+    let Some(Dialog::Pages { title, pages, page: 0 }) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!((title.as_str(), pages.iter().map(|p| p.label.as_str()).collect::<Vec<_>>()), ("Table \"o\"", vec!["Columns", "Keys and Indexes", "DDL"]));
+    assert!(pages[0].text.contains("PK 1") && pages[0].text.contains("→ c") && pages[1].text.contains("fk_c_id"), "{pages:?}");
+    assert!(pages[2].text.starts_with("CREATE TABLE o") && pages[2].lang == highlight::Lang::Sql);
+    f.run(Command::ShowPage(2));
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Pages { page: 2, .. })));
+    assert_eq!(f.sql.run(Command::ShowPage(3), &mut f.editor), Err("No such page"));
     f.run(Command::Dismiss);
 
     let console = f.console("shop");
@@ -186,7 +190,7 @@ fn parameters_snippets_format_explain_count_fetch_all_and_copy_as() {
     assert_eq!(f.text(), "SELECT id,\n    note\nFROM o\nWHERE id > 1\n  AND note IS NOT NULL");
     f.run(Command::ExplainPlan);
     f.settle(|s, _| s.dialog().is_some());
-    assert!(matches!(f.sql.dialog(), Some(Dialog::Value { title, text, .. }) if title == "Query Plan" && text.contains("o")), "{:?}", f.sql.dialog());
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Pages { title, pages, .. }) if title == "Query Plan" && pages[0].text.contains(" o ")), "{:?}", f.sql.dialog());
     f.run(Command::Dismiss);
 
     f.open(&console.with_file_name("big.sql"), "select n from big;");

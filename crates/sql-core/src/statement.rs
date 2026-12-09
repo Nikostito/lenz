@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Source}};
+use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Role, Source}};
 
 /// One statement of a run, and what came of it.
 #[derive(Debug)]
@@ -70,6 +70,8 @@ impl Statement {
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
         self.order = self.view.order(&self.rows);
+        // Rows to insert follow the fetched ones, whatever the order.
+        self.order.extend(self.rows.len()..self.rows.len() + self.edits.added.len());
         self.cursor.0 = self.cursor.0.min(self.order.len().saturating_sub(1));
         if self.plot.is_some() { self.replot(); }
     }
@@ -81,12 +83,44 @@ impl Statement {
 
     /// The value fetched row `row` shows in column `column`: an edit staged on it, else as fetched.
     pub fn shown_value(&self, row: usize, column: usize) -> Option<&Value> {
+        if let Some(added) = row.checked_sub(self.rows.len()) { return self.edits.added.get(added)?.get(column); }
         self.edits.cells.get(&(row, column)).or_else(|| self.rows.rows().get(row)?.get(column))
+    }
+
+    /// The tab's title: its table's name for a plain SELECT of one table, else its text on one line.
+    pub fn title(&self) -> String {
+        if let Some(source) = &self.source { return source.table.name().to_owned(); }
+        self.sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// What result column `column` is to its table, once the table was described.
+    pub fn column_role(&self, column: usize) -> Option<Role> {
+        let e = self.edit.as_ref()?;
+        let Some(name) = e.column_name(column) else { return Some(Role::Computed) };
+        if let Some(at) = e.info.primary_key.iter().position(|k| k == name) { return Some(Role::Key(at + 1)); }
+        if let Some(fk) = e.info.foreign_keys.iter().find(|f| f.columns.iter().any(|c| c == name)) { return Some(Role::Reference(fk.table.clone())); }
+        Some(Role::Column)
+    }
+
+    /// The selection's numbers summed up, when it holds more than one value: how many, their sum, mean, least and
+    /// greatest ("12 selected · Σ 340 · avg 28.3 · min 1 · max 99").
+    pub fn selection_stats(&self) -> Option<String> {
+        let (rows, columns) = self.selection();
+        let cells = rows.len() * columns.len();
+        if cells < 2 { return None; }
+        let numbers: Vec<f64> = rows.filter_map(|r| self.order.get(r).copied()).flat_map(|r| columns.clone().filter_map(move |c| Some((r, c))))
+            .filter_map(|(r, c)| match self.shown_value(r, c)? { Value::Integer(i) => Some(*i as f64), Value::Real(x) => Some(*x), _ => None }).collect();
+        if numbers.is_empty() { return Some(format!("{cells} selected")); }
+        let sum: f64 = numbers.iter().sum();
+        let (min, max) = numbers.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(*x), b.max(*x)));
+        let short = |x: f64| if x.fract() == 0.0 && x.abs() < 1e15 { format!("{x:.0}") } else { format!("{x:.4}").trim_end_matches('0').trim_end_matches('.').to_owned() };
+        Some(format!("{cells} selected · Σ {} · avg {} · min {} · max {}", short(sum), short(sum / numbers.len() as f64), short(min), short(max)))
     }
 
     /// How fetched row `row`'s cell in `column` shows its staged edit.
     pub fn mark(&self, row: usize, column: usize) -> Mark {
-        if self.edits.deleted.contains(&row) { Mark::Deleted } else if self.edits.cells.contains_key(&(row, column)) { Mark::Edited } else { Mark::None }
+        if row >= self.rows.len() { Mark::Added } else if self.edits.deleted.contains(&row) { Mark::Deleted }
+        else if self.edits.cells.contains_key(&(row, column)) { Mark::Edited } else { Mark::None }
     }
 
     /// Why its rows do not edit their table, or `None` when they do.
@@ -142,7 +176,10 @@ impl Statement {
                 let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else { "" };
                 let of = match &self.total { Some(Ok(n)) => format!(" of {n}"), Some(Err(_)) => " of ?".to_owned(), None => String::new() };
                 let edits = match self.edits.count() { 0 => String::new(), 1 => " · 1 row edited".to_owned(), n => format!(" · {n} rows edited") };
-                format!("{rows}{more}{of} rows · {time} client time{fetched}{edits}")
+                let filters = match self.view.columns.len() { 0 => String::new(), 1 => format!(" · {} shown by 1 column filter", self.order.len()),
+                    n => format!(" · {} shown by {n} column filters", self.order.len()) };
+                let stats = self.selection_stats().map_or(String::new(), |s| format!(" · {s}"));
+                format!("{rows}{more}{of} rows · {time} client time{fetched}{edits}{filters}{stats}")
             }
         }
     }

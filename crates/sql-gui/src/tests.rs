@@ -343,12 +343,18 @@ fn the_menu_lists_lenz_sqls_commands_and_a_dialog_holds_the_keys(cx: &mut TestAp
     let mut f = fixture(cx, Some(NUMBERS));
     let path = console(&mut f, "select 1;", 0);
     f.v.simulate_keystrokes("f7");
-    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 0 }));
+    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 0, filter: String::new() }));
     draw(&mut f.v);
     for (i, command) in MENU.iter().enumerate() { assert!(f.v.debug_bounds(Box::leak(format!("command-{i}").into_boxed_str())).is_some(), "{command:?} is listed"); }
-    // Typing, Lenz SQL's keys and Lenz Code's reach neither the core nor the file under the menu.
+    // Typing narrows the menu; Lenz SQL's keys and Lenz Code's reach neither the core nor the file under it.
     f.v.simulate_keystrokes("x ctrl-enter ctrl-s f6 down");
-    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 1 }));
+    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 1, filter: "x".into() }));
+    draw(&mut f.v);
+    let rows = read(&mut f, |w, cx| w.sql.menu(w.session(cx)).into_iter().map(|(c, _)| c.label()).collect::<Vec<_>>());
+    assert!(rows.contains(&"Explain Plan") && rows.iter().all(|l| l.to_lowercase().contains('x')), "{rows:?}");
+    assert!(f.v.debug_bounds(Box::leak(format!("command-{}", rows.len() - 1).into_boxed_str())).is_some() && f.v.debug_bounds(Box::leak(format!("command-{}", rows.len()).into_boxed_str())).is_none());
+    f.v.simulate_keystrokes("backspace");
+    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 0, filter: String::new() }));
     assert_eq!((text_of(&mut f), states(&mut f)), ("select 1;".to_owned(), Vec::new()));
     f.v.simulate_keystrokes("escape");
     assert_eq!(dialog(&mut f), None);
@@ -383,8 +389,8 @@ fn quit_asks_lenz_code_about_unsaved_files_before_the_window_goes(cx: &mut TestA
     let path = console(&mut f, "select 1;", 0);
     editor(&mut f, Code::InsertText { text: "-- ".into(), kind: code_core::text::EditKind::Typing });
     let quit = MENU.iter().position(|c| *c == Command::Quit).unwrap();
-    // End scrolls the menu to Quit, its last row.
-    f.v.simulate_keystrokes("f7 end");
+    // Page Down scrolls the menu to Quit, its last row.
+    f.v.simulate_keystrokes("f7 pagedown");
     click(&mut f, &format!("command-{quit}"));
     cx.run_until_parked();
     assert!(read(&mut f, |w, cx| w.editor.read(cx).modal.is_some()), "Lenz Code asks about the unsaved file");
@@ -398,7 +404,7 @@ fn quit_asks_lenz_code_about_unsaved_files_before_the_window_goes(cx: &mut TestA
     let tab = read(&mut f, |w, cx| w.session(cx).state().active().unwrap().id());
     editor(&mut f, Code::Save { tab });
     settle(&mut f, |w, cx| w.session(cx).state().active().is_some_and(|t| !w.session(cx).state().tab_dirty(t.id())));
-    f.v.simulate_keystrokes("f7 end");
+    f.v.simulate_keystrokes("f7 pagedown");
     click(&mut f, &format!("command-{quit}"));
     cx.run_until_parked();
     assert!(cx.update(|cx| cx.windows().is_empty()), "an unchanged workspace quits");
@@ -419,14 +425,14 @@ fn a_dialog_holds_the_pointer_over_lenz_codes_view_and_a_question_of_lenz_codes_
     let over = point(px(800.0), px(150.0));
     f.v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Lines(point(0.0, -3.0)), ..Default::default() });
     draw(&mut f.v);
-    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 0 }));
+    assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 0, filter: String::new() }));
     f.v.simulate_click(over, Modifiers::none());
     assert_eq!((dialog(&mut f), place(&mut f)), (None, before));
     // Lenz Code's question about an unsaved file: the pane's buttons and grid wait, and the question keeps the keys.
     editor(&mut f, Code::InsertText { text: "-- ".into(), kind: code_core::text::EditKind::Typing });
     let quit = MENU.iter().position(|c| *c == Command::Quit).unwrap();
-    // End scrolls the menu to Quit, its last row.
-    f.v.simulate_keystrokes("f7 end");
+    // Page Down scrolls the menu to Quit, its last row.
+    f.v.simulate_keystrokes("f7 pagedown");
     click(&mut f, &format!("command-{quit}"));
     f.v.run_until_parked();
     assert!(read(&mut f, |w, cx| w.session(cx).close_prompt().is_some()));
@@ -435,7 +441,7 @@ fn a_dialog_holds_the_pointer_over_lenz_codes_view_and_a_question_of_lenz_codes_
     f.v.simulate_keystrokes("escape");
     assert!(read(&mut f, |w, cx| w.editor.read(cx).modal.is_none()), "Escape reached the question");
     // Quit again and discard: the window goes and the file stays as it was on disk.
-    f.v.simulate_keystrokes("f7 end");
+    f.v.simulate_keystrokes("f7 pagedown");
     click(&mut f, &format!("command-{quit}"));
     f.v.run_until_parked();
     draw(&mut f.v);
@@ -1147,7 +1153,8 @@ fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys(cx: &mut Te
     f.v.simulate_keystrokes("delete");
     assert_eq!(shown(&mut f, |s| (s.mark(1, 1), s.edits.count())), (sql_core::table::Mark::Deleted, 2));
     draw(&mut f.v);
-    assert!(f.v.debug_bounds("apply").is_some() && f.v.debug_bounds("discard").is_some(), "the toolbar offers Apply and Discard");
+    assert!(f.v.debug_bounds("allow-writes").is_some() && f.v.debug_bounds("preview").is_some() && f.v.debug_bounds("discard").is_some(),
+        "read-only, the toolbar offers Allow Writes where Apply goes, Preview and Discard");
     // Delete again unmarks the row; its NULL stays staged.
     f.v.simulate_keystrokes("delete");
     assert_eq!(shown(&mut f, |s| (s.mark(1, 1), s.edits.count())), (sql_core::table::Mark::Edited, 2));
@@ -1155,6 +1162,8 @@ fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys(cx: &mut Te
     assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some("The connection is read-only: Allow Writes… first, then Apply"));
     menu(&mut f, &Command::AllowWrites);
     settle(&mut f, |w, cx| w.sql.status(w.session(cx)).ends_with("writes allowed"));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("apply").is_some() && f.v.debug_bounds("allow-writes").is_none(), "writes allowed, Apply");
     f.v.simulate_keystrokes("ctrl-s");
     settle(&mut f, |w, _| !w.sql.busy());
     assert_eq!(names(), ["a", "b"], "applied in the transaction, not committed");

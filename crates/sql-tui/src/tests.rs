@@ -108,7 +108,7 @@ fn f9_runs_the_statement_at_the_caret_and_the_pane_shows_its_result() {
     settle(&mut app);
     assert_eq!(sqls(&app), ["select x, label from t order by x"]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, " 1 ✓ ") && shows(&rows, "3 rows · "), "{rows:#?}");
+    assert!(shows(&rows, " ✓ t × ") && shows(&rows, "3 rows · "), "the tab has its table's name and a ×: {rows:#?}");
     assert!(shows(&rows, "x INTEGER") && shows(&rows, "NULL"), "{rows:#?}");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "running changes no file bytes");
@@ -230,8 +230,9 @@ fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_te
     let mut app = App::new(config(dir.path()));
     keys(&mut app, &[KeyCode::F(7)]);
     // Tall enough for the whole menu.
-    let rows = screen(&mut app, 120, 70);
-    assert!(shows(&rows, "Run Statement  F9 — Open an SQL file first"), "{rows:#?}");
+    let rows = screen(&mut app, 120, 90);
+    assert!(rows.iter().any(|r| r.contains("Run Statement — Open an SQL file first") && r.trim_end().ends_with("F9 │")), "{rows:#?}");
+    assert!(shows(&rows, "── Run ──") && shows(&rows, "── Edit Rows ──") && shows(&rows, "Find: "), "headings and the filter: {rows:#?}");
     assert!(shows(&rows, "About Lenz SQL"));
     let at = sql_core::MENU.iter().position(|c| *c == Command::About).unwrap();
     for _ in 0..at { keys(&mut app, &[KeyCode::Down]); }
@@ -993,7 +994,7 @@ fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys() {
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer().clone();
     let text: Vec<String> = (0..30).map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect()).collect();
-    assert!(shows(&text, "[Apply 2]") && shows(&text, "[Discard]"), "{text:#?}");
+    assert!(shows(&text, "[Allow Writes…]") && shows(&text, "[Discard]"), "read-only, the heading offers Allow Writes: {text:#?}");
     let (x, y) = app.cells_at.iter().find(|(_, c)| *c == crate::Cell::Value(1, 1)).map(|(r, _)| (r.x, r.y)).expect("the cell is drawn");
     assert!(buffer[(x, y)].modifier.contains(ratatui::style::Modifier::CROSSED_OUT), "the row to delete is struck through");
     keys(&mut app, &[KeyCode::Delete]);
@@ -1001,6 +1002,8 @@ fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys() {
     assert_eq!(app.sql.notice(), Some("The connection is read-only: Allow Writes… first, then Apply"));
     keys(&mut app, &menu_row(&Command::AllowWrites));
     settle_until(&mut app, |app| app.sql.status(app.editor.session()).ends_with("writes allowed"));
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "[Apply 2]") && shows(&rows, "[Discard]"), "{rows:#?}");
     // F9 in the grid applies the edits.
     keys(&mut app, &[KeyCode::F(9)]);
     settle(&mut app);

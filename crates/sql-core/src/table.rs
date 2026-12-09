@@ -165,15 +165,18 @@ impl Editable {
 pub struct Edits {
     pub cells: BTreeMap<(usize, usize), Value>,
     pub deleted: BTreeSet<usize>,
-    /// The cell being typed in: its fetched row and column, and its text.
+    /// New rows, a value per result column (NULL: the table's default), after the fetched rows: row index
+    /// `rows.len() + i` is `added[i]`.
+    pub added: Vec<Vec<Value>>,
+    /// The cell being typed in: its row (fetched, or added past them) and column, and its text.
     pub typing: Option<(usize, usize, String)>,
 }
 
 impl Edits {
-    pub fn is_empty(&self) -> bool { self.cells.is_empty() && self.deleted.is_empty() }
-    /// The rows Apply changes: rows with new values (not deleted ones) and rows deleted.
+    pub fn is_empty(&self) -> bool { self.cells.is_empty() && self.deleted.is_empty() && self.added.is_empty() }
+    /// The rows Apply changes: rows with new values (not deleted ones), rows deleted and rows added.
     pub fn count(&self) -> usize {
-        self.cells.keys().map(|(r, _)| *r).filter(|r| !self.deleted.contains(r)).collect::<BTreeSet<_>>().len() + self.deleted.len()
+        self.cells.keys().map(|(r, _)| *r).filter(|r| !self.deleted.contains(r)).collect::<BTreeSet<_>>().len() + self.deleted.len() + self.added.len()
     }
 }
 
@@ -185,6 +188,21 @@ pub enum Mark {
     Edited,
     /// Its row will be deleted.
     Deleted,
+    /// Its row will be inserted.
+    Added,
+}
+
+/// What a result column is to its table, for the grid's header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Part of the primary key, at this position (from 1).
+    Key(usize),
+    /// A foreign key's column, referencing this table.
+    Reference(String),
+    /// One of the table's columns.
+    Column,
+    /// Not one of the table's columns: computed by the statement.
+    Computed,
 }
 
 /// Text typed for a column whose fetched value was `like`: the same kind of value when it reads as one, else text.

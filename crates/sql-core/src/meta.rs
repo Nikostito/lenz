@@ -196,6 +196,28 @@ impl TableInfo {
         ddl
     }
 
+    /// Object Details' pages: the columns; the keys, indexes and constraints; the DDL.
+    pub fn pages(&self) -> Vec<(String, String, crate::highlight::Lang)> {
+        let key = |name: &str| self.primary_key.iter().position(|k| k == name).map_or(String::new(), |i| format!("PK {}", i + 1));
+        let fk = |name: &str| self.foreign_keys.iter().find(|f| f.columns.iter().any(|c| c == name)).map_or(String::new(), |f| format!("→ {}", f.table));
+        let columns: Vec<Vec<String>> = self.columns.iter().map(|c| vec![c.name.clone(), c.data_type.clone(), if c.not_null { "NOT NULL".into() } else { String::new() },
+            c.default.clone().unwrap_or_default(), key(&c.name), fk(&c.name)]).collect();
+        let mut first = String::new();
+        section(&mut first, &format!("{} columns", self.columns.len()), &["Name", "Type", "Null", "Default", "Key", "References"], &columns);
+        let mut keys = String::new();
+        let pk = if self.primary_key.is_empty() { "none".to_owned() } else { self.primary_key.join(", ") };
+        keys.push_str(&format!("Primary key: {pk}\n\n"));
+        let rows: Vec<Vec<String>> = self.foreign_keys.iter().map(|f| vec![f.name.clone(), f.columns.join(", "), format!("{} ({})", f.table, f.references.join(", "))]).collect();
+        if rows.is_empty() { keys.push_str("No foreign keys\n\n"); } else { section(&mut keys, "Foreign keys", &["Name", "Columns", "References"], &rows); }
+        let rows: Vec<Vec<String>> = self.indexes.iter().map(|i| vec![i.name.clone(), if i.unique { "unique".into() } else { String::new() }, i.definition.clone()]).collect();
+        if rows.is_empty() { keys.push_str("No indexes\n\n"); } else { section(&mut keys, "Indexes", &["Name", "Unique", "Definition"], &rows); }
+        let rows: Vec<Vec<String>> = self.constraints.iter().map(|(n, d)| vec![n.clone(), d.clone()]).collect();
+        if !rows.is_empty() { section(&mut keys, "Constraints", &["Name", "Definition"], &rows); }
+        use crate::highlight::Lang;
+        vec![("Columns".into(), first.trim_end().to_owned(), Lang::Plain), ("Keys and Indexes".into(), keys.trim_end().to_owned(), Lang::Plain),
+            ("DDL".into(), self.ddl(), Lang::Sql)]
+    }
+
     /// Object Details' text: the columns, keys, indexes and constraints as aligned tables, then the DDL.
     pub fn details(&self) -> String {
         let mut out = String::new();

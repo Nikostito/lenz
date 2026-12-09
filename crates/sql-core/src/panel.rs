@@ -104,6 +104,18 @@ impl Node for Row {
     fn disabled(&self) -> bool { self.item == Item::Note }
 }
 
+/// A connection kind's icon: its logo (GUI), else its letter in its colour (terminal).
+pub fn kind_icon(kind: Kind) -> Icon {
+    let (glyph, rgb, logo) = match kind {
+        Kind::Sqlite => ('S', 0x0f80cc, Logo { name: "sqlite-icon", tint: None }),
+        Kind::Duckdb => ('D', 0xe6c200, Logo { name: "duckdb-icon", tint: None }),
+        // The elephant's black outline would vanish on a dark theme: drawn in its blue.
+        Kind::Postgresql => ('P', 0x336791, Logo { name: "postgresql", tint: Some(0x336791) }),
+        Kind::Redshift => ('R', 0x8c4fff, Logo { name: "aws-redshift", tint: None }),
+    };
+    Icon { glyph, rgb, folder: false, logo: Some(logo) }
+}
+
 impl Row {
     /// The icon both adapters paint before the label: a connection's kind as its logo (GUI), or its letter in the
     /// kind's colour (terminal); every other row a Nerd Font glyph (codicons) in a colour of the theme's `palette`, a
@@ -111,11 +123,7 @@ impl Row {
     pub fn icon(&self, palette: &Palette) -> Icon {
         let s = &palette.syntax;
         let (glyph, rgb, logo) = match &self.item {
-            Item::Connection(Kind::Sqlite) => ('S', 0x0f80cc, Some(Logo { name: "sqlite-icon", tint: None })),
-            Item::Connection(Kind::Duckdb) => ('D', 0xe6c200, Some(Logo { name: "duckdb-icon", tint: None })),
-            // The elephant's black outline would vanish on a dark theme: drawn in its blue.
-            Item::Connection(Kind::Postgresql) => ('P', 0x336791, Some(Logo { name: "postgresql", tint: Some(0x336791) })),
-            Item::Connection(Kind::Redshift) => ('R', 0x8c4fff, Some(Logo { name: "aws-redshift", tint: None })),
+            Item::Connection(kind) => return kind_icon(*kind),
             Item::Consoles => (if self.expanded == Some(true) { '\u{eaf7}' } else { '\u{ea83}' }, palette.accent, None),
             Item::Console(_) => ('\u{eae9}', s.keyword, None),
             Item::Schema => ('\u{eace}', palette.dim, None),
@@ -282,6 +290,16 @@ impl Panel {
             Some(before) => self.pane = Some(before),
             None => { self.restore = Some(self.pane()); self.pane = Some(MAX_PANE); }
         }
+        self.save();
+    }
+
+    /// The rows, to note what was learnt about them since they were built (a column's key).
+    pub(crate) fn rows_mut(&mut self) -> &mut [Row] { &mut self.rows }
+
+    /// Collapses every node: only the connections show; the selection moves to its connection's row.
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
+        if let Some(id) = &self.selected { self.selected = Some(id.split('/').next().unwrap_or(id).to_owned()); }
         self.save();
     }
 

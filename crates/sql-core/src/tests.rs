@@ -111,7 +111,7 @@ fn without_a_file_or_connection_commands_say_why() {
     assert!(rows.contains(&("Run Statement", false)) && rows.contains(&("About Lenz SQL", true)), "{rows:?}");
     f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Commands { selected: MENU.len() - 1 }), "clamped");
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Commands { selected: MENU.len() - 1, filter: String::new() }), "clamped");
     assert_eq!(f.sql.run(Command::MenuPick(MENU.len()), &mut f.editor), Err("No such command"));
     assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
 }

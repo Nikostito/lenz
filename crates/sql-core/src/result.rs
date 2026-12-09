@@ -190,6 +190,13 @@ impl Rows {
         }
     }
 
+    /// A row inserted in the table, after the fetched ones.
+    pub fn push(&mut self, row: Vec<Value>) {
+        let more = self.more;
+        self.add(vec![row], more);
+        self.more = more;
+    }
+
     /// Removes fetched rows `gone` (deleted from the table).
     pub fn remove(&mut self, gone: &std::collections::BTreeSet<usize>) {
         for &r in gone.iter().rev() {
@@ -232,13 +239,27 @@ pub struct View {
     pub sort: Option<(usize, bool)>,
     /// Rows with a value whose shown text holds this, case ignored; NULL is no text and matches no filter.
     pub filter: String,
+    /// Per column, the text its value must hold (case ignored), `=text` for exactly it, or `NULL` for NULL.
+    pub columns: std::collections::BTreeMap<usize, String>,
+}
+
+/// Whether `value` passes a column filter.
+fn passes(value: &Value, filter: &str) -> bool {
+    if filter.eq_ignore_ascii_case("null") { return *value == Value::Null; }
+    if *value == Value::Null { return false; }
+    let shown = value.display();
+    match filter.strip_prefix('=') {
+        Some(exact) => shown == exact || value.full() == exact,
+        None => shown.to_lowercase().contains(&filter.to_lowercase()),
+    }
 }
 
 impl View {
     /// The fetched rows in this view's order, as indices.
     pub fn order(&self, rows: &Rows) -> Vec<usize> {
         let filter = self.filter.to_lowercase();
-        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter))).collect();
+        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter)))
+            .filter(|&r| self.columns.iter().all(|(c, f)| rows.rows[r].get(*c).is_some_and(|v| passes(v, f)))).collect();
         if let Some((column, ascending)) = self.sort {
             order.sort_by(|&a, &b| {
                 let (x, y) = (rows.rows[a].get(column).unwrap_or(&Value::Null), rows.rows[b].get(column).unwrap_or(&Value::Null));
@@ -289,7 +310,7 @@ mod tests {
         rows.add([Value::Integer(10), Value::Real(9.5), Value::Integer(100), Value::Null, Value::Integer(2)].into_iter().map(|v| vec![v]).collect(), false);
         assert_eq!(rows.type_label(0), "real");
         assert!(rows.numeric(0));
-        let view = View { sort: Some((0, true)), filter: String::new() };
+        let view = View { sort: Some((0, true)), ..View::default() };
         let shown: Vec<_> = view.order(&rows).into_iter().map(|r| rows.rows()[r][0].display().into_owned()).collect();
         assert_eq!(shown, ["NULL", "2", "9.5", "10", "100"]);
         let mixed = [text("b"), Value::Blob(vec![1]), Value::Integer(3), Value::Null, text("a")];
@@ -297,8 +318,11 @@ mod tests {
         sorted.sort_by(Value::compare);
         assert_eq!(sorted, [Value::Null, Value::Integer(3), text("a"), text("b"), Value::Blob(vec![1])]);
         // NULL is no text: a filter never matches it; numbers match their shown text.
-        assert!(View { sort: None, filter: "NUL".into() }.order(&rows).is_empty());
-        assert_eq!(View { sort: None, filter: "9.".into() }.order(&rows), [1]);
+        assert!(View { filter: "NUL".into(), ..View::default() }.order(&rows).is_empty());
+        assert_eq!(View { filter: "9.".into(), ..View::default() }.order(&rows), [1]);
+        // A column filter: text it holds, exactly it, or NULL.
+        let only = |f: &str| View { columns: [(0, f.to_owned())].into_iter().collect(), ..View::default() }.order(&rows);
+        assert_eq!((only("10"), only("=10"), only("null"), only("=9.5")), (vec![0, 2], vec![0], vec![3], vec![1]));
     }
 
     #[test]
