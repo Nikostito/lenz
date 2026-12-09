@@ -161,24 +161,25 @@ fn the_diagram_lists_tables_with_keys_and_references_and_a_double_click_opens_on
 }
 
 #[test]
-fn the_panels_title_buttons_refresh_collapse_and_find_and_an_empty_pane_adds_a_connection() {
+fn the_panels_title_buttons_refresh_collapse_and_filter_and_an_empty_pane_adds_a_connection() {
     let dir = folder(Some(SHOP));
     let mut app = App::new(config(dir.path()));
     tables(&mut app);
     let rows = screen(&mut app, 100, 30);
     let title = rows.iter().find(|r| r.contains(" Database")).unwrap().clone();
-    assert!(title.trim_end().ends_with("↻ ⊟ \u{ea6d} + ×"), "{title:?}");
+    assert!(title.trim_end().ends_with("↻ ⊟ / + ×"), "{title:?}");
     let x = |glyph: &str| (title[..title.find(glyph).unwrap()].chars().count()) as u16;
     let y = rows.iter().position(|r| r.contains(" Database")).unwrap() as u16;
     click(&mut app, x("⊟"), y);
     assert_eq!(app.sql.panel().rows().len(), 1, "Collapse All leaves the connection");
-    click(&mut app, x("\u{ea6d}"), y);
-    assert!(matches!(app.sql.dialog(), Some(Dialog::Pick(p)) if p.kind == sql_core::PickKind::Objects));
+    click(&mut app, x("/"), y);
+    assert_eq!(app.sql.panel().filter(), Some(""), "the filter opens");
     keys(&mut app, &[KeyCode::Esc]);
-    // A narrow panel keeps + and ×.
-    app.sql.run(Command::PanelWidth(14), &mut app.editor).unwrap();
+    assert_eq!(app.sql.panel().filter(), None);
+    // A narrow panel keeps the filter, + and ×.
+    app.sql.run(Command::PanelWidth(16), &mut app.editor).unwrap();
     let title = screen(&mut app, 100, 30).into_iter().find(|r| r.contains(" Datab")).unwrap();
-    assert!(title.trim_end().ends_with("+ ×") && !title.contains('↻'), "{title:?}");
+    assert!(title.trim_end().ends_with("/ + ×") && !title.contains('↻'), "{title:?}");
 
     let dir = folder(None);
     let mut app = App::new(config(dir.path()));

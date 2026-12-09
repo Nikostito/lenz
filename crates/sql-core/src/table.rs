@@ -210,6 +210,8 @@ pub fn typed(text: &str, like: &Value) -> Value {
     match like {
         Value::Integer(_) => text.trim().parse().map_or_else(|_| Value::Text(text.to_owned()), Value::Integer),
         Value::Real(_) => text.trim().parse().map_or_else(|_| Value::Text(text.to_owned()), Value::Real),
+        // An exact number stays exact: its digits as typed.
+        Value::Decimal(_) if text.trim().parse::<f64>().is_ok_and(f64::is_finite) => Value::Decimal(text.trim().to_owned()),
         Value::Boolean(_) => match text.trim().to_ascii_lowercase().as_str() {
             "true" | "t" | "1" | "yes" => Value::Boolean(true),
             "false" | "f" | "0" | "no" => Value::Boolean(false),

@@ -114,7 +114,7 @@ impl Statement {
         // Summing more would cost each paint more than it helps: a selection that large is counted alone.
         if cells > STATS_CELLS { return Some(format!("{cells} selected")); }
         let numbers: Vec<f64> = rows.filter_map(|r| self.order.get(r).copied()).flat_map(|r| columns.clone().map(move |c| (r, c)))
-            .filter_map(|(r, c)| match self.shown_value(r, c)? { Value::Integer(i) => Some(*i as f64), Value::Real(x) => Some(*x), _ => None }).collect();
+            .filter_map(|(r, c)| match self.shown_value(r, c)? { Value::Integer(i) => Some(*i as f64), Value::Real(x) => Some(*x), Value::Decimal(d) => Some(crate::result::float(d)).filter(|x| x.is_finite()), _ => None }).collect();
         if numbers.is_empty() { return Some(format!("{cells} selected")); }
         let sum: f64 = numbers.iter().sum();
         let (min, max) = numbers.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(*x), b.max(*x)));

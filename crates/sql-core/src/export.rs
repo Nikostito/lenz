@@ -94,6 +94,9 @@ pub(crate) fn literal(value: &Value) -> String {
         Value::Real(r) if r.is_finite() => format!("{r:?}"),
         // NaN and the infinities have no literal: a quoted text the databases cast.
         Value::Real(r) => format!("'{r}'"),
+        // An exact number as printed; NaN and the infinities quoted, as a real's.
+        Value::Decimal(d) if crate::result::float(d).is_finite() => d.trim().to_owned(),
+        Value::Decimal(d) => format!("'{}'", d.trim()),
         Value::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
         Value::Text(t) => format!("'{}'", t.replace('\'', "''")),
         Value::Blob(b) => format!("X'{}'", b.iter().map(|byte| format!("{byte:02X}")).collect::<String>()),
@@ -143,7 +146,8 @@ fn json(value: &Value) -> serde_json::Value {
         // A NaN or infinity has no JSON number: it is null.
         Value::Real(r) => serde_json::Number::from_f64(*r).map_or(serde_json::Value::Null, serde_json::Value::Number),
         Value::Boolean(b) => (*b).into(),
-        Value::Text(_) | Value::Blob(_) => text(value).into(),
+        // An exact number stays the server's text, so no digit is lost to a float.
+        Value::Text(_) | Value::Blob(_) | Value::Decimal(_) => text(value).into(),
     }
 }
 

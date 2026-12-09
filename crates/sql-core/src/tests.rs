@@ -750,10 +750,11 @@ fn without_connections_the_panel_offers_add_connection_and_locates_the_active_co
     assert_eq!(f.sql.area(), Area::Panel);
     assert_eq!(f.sql.panel().selected_row().map(|r| r.id.as_str()), Some("b/consoles/console.sql"));
     assert_eq!(panel_rows(&f.sql), ["▸ a", "▾ b", "  ▾ Consoles", "    console.sql", "  ▸ Schema"]);
-    // Speed search finds a row by its name; Esc goes back to the selection before it.
-    f.run(Command::PanelSearch(lenz_content::tree::SearchInput::Text("a".into())));
+    // The filter finds a row by its name; clearing it goes back to the selection before it.
+    f.run(Command::FilterPanel);
+    f.run(Command::Edit(lenz_content::field_edit::Command::Insert("a".into())));
     assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("a"));
-    f.run(Command::PanelSearch(lenz_content::tree::SearchInput::Clear));
+    f.run(Command::ClearPanelFilter);
     assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("console.sql"));
     f.run(Command::SwitchArea);
     assert_eq!(f.sql.area(), Area::Editor, "F6 leaves the panel for the editor");
@@ -1180,4 +1181,99 @@ fn a_whole_export_runs_on_the_results_own_connection_after_choose_connection() {
     f.sql.run(Command::MenuPick(3), &mut f.editor).unwrap();
     f.settle(|s, _| s.exporting.is_none());
     assert_eq!(std::fs::read_to_string(&target).unwrap().lines().count(), 1 + 3, "a's rows, as the result shows");
+}
+
+const SHOP: &str = "create table orders(id integer, customer_id integer); create table customers(id integer, name text);";
+
+#[test]
+fn the_panel_filter_shows_matches_of_every_schema_read_with_their_nodes_and_clears_to_the_tree_as_it_was() {
+    use lenz_content::{field_edit::Command as E, tree::Key};
+    let mut f = fixture(&[("Shop", SHOP), ("Other", SHOP)]);
+    // Shop's schema read, then collapsed; Other's never read.
+    f.run(Command::PanelToggle(row_at(&f.sql, "Shop")));
+    f.run(Command::PanelToggle(row_at(&f.sql, "Schema")));
+    f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ orders"));
+    f.run(Command::PanelToggle(row_at(&f.sql, "Schema")));
+    f.run(Command::PanelSelect(row_at(&f.sql, "Shop")));
+    let tree = panel_rows(&f.sql);
+    assert_eq!(tree, ["▾ Shop", "  ▸ Consoles", "  ▸ Schema", "▸ Other"]);
+    f.run(Command::FilterPanel);
+    assert_eq!(f.sql.text_field(f.editor.session()).map(|v| v.field), Some(TextField::PanelFilter));
+    assert_eq!(panel_rows(&f.sql), tree, "an empty filter shows the tree as it is");
+    f.run(Command::Edit(E::Insert("CUST".into())));
+    // A table with a matching column opens to show only it; a matching table without one stays closed.
+    assert_eq!(panel_rows(&f.sql), ["▾ Shop", "  ▾ Schema", "    ▸ customers", "    ▾ orders", "      customer_id INTEGER"]);
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("customers"), "the first match");
+    assert_eq!(f.sql.panel().highlight("customer_id"), vec![std::ops::Range { start: 0, end: 4 }], "matched without case");
+    // Opened by hand, a closed match shows all its rows; Down steps to the next row shown.
+    f.run(Command::PanelToggle(row_at(&f.sql, "customers")));
+    assert_eq!(&panel_rows(&f.sql)[2..5], ["    ▾ customers", "      id INTEGER", "      name TEXT"]);
+    f.run(Command::PanelKey(Key::Down, 10));
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("id"));
+    f.run(Command::Edit(E::Insert("zzz".into())));
+    assert_eq!((panel_rows(&f.sql), f.sql.panel().selected()), (vec![panel::NO_MATCHES.to_owned()], None), "the note is not selected");
+    f.run(Command::Edit(E::SelectAll));
+    f.run(Command::Edit(E::Insert("_id".into())));
+    assert_eq!(panel_rows(&f.sql), ["▾ Shop", "  ▾ Schema", "    ▾ orders", "      customer_id INTEGER"], "a typed selection replaced");
+    // Clearing restores the tree and the selection from before; the filter changed neither.
+    f.run(Command::ClearPanelFilter);
+    assert_eq!((panel_rows(&f.sql), f.sql.panel().selected_row().map(|r| r.label.clone())), (tree.clone(), Some("Shop".to_owned())));
+    assert_eq!(f.sql.ready(&Command::ClearPanelFilter, f.editor.session()), Err("The Database panel has no filter"));
+    // Enter on a match ends the filter there, its nodes expanded in the tree.
+    f.run(Command::FilterPanel);
+    f.run(Command::Edit(E::Insert("customer_".into())));
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.id.as_str()), Some("Shop/schema/orders/customer_id"));
+    f.run(Command::PanelKey(Key::Enter, 10));
+    assert_eq!(f.sql.panel().filter(), None);
+    assert_eq!(panel_rows(&f.sql), ["▾ Shop", "  ▸ Consoles", "  ▾ Schema", "    ▸ customers", "    ▾ orders", "      id INTEGER", "      customer_id INTEGER", "▸ Other"]);
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.id.as_str()), Some("Shop/schema/orders/customer_id"));
+    // A schema arriving is filtered too; consoles of every connection are searched.
+    rusqlite::Connection::open(f.dir.path().join("Shop.db")).unwrap().execute_batch("create table notes(body text)").unwrap();
+    std::fs::write(f.sql.consoles().join("Other/notes.sql"), "").unwrap();
+    f.run(Command::PanelSelect(row_at(&f.sql, "Shop")));
+    // Its reply is not taken in until the filter is typed.
+    f.sql.run(Command::RefreshSchema, &mut f.editor).unwrap();
+    f.sql.run(Command::FilterPanel, &mut f.editor).unwrap();
+    f.sql.run(Command::Edit(E::Insert("note".into())), &mut f.editor).unwrap();
+    f.sql.sync(&mut f.editor);
+    assert_eq!(panel_rows(&f.sql), ["▾ Other", "  ▾ Consoles", "    notes.sql"], "before the schema arrives");
+    f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ notes"));
+    assert_eq!(panel_rows(&f.sql), ["▾ Shop", "  ▾ Schema", "    ▸ notes", "▾ Other", "  ▾ Consoles", "    notes.sql"]);
+}
+
+#[test]
+fn the_pane_height_and_the_chart_bar_change_through_commands_both_menus_list() {
+    let mut f = fixture(&[("s", SALES)]);
+    let menu = |c: Command| MENU.contains(&c);
+    assert!([Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar].into_iter().all(menu));
+    assert_eq!(Command::TallerPane.label(), "Taller Results Pane");
+    // The default share, stepped in tenths, and back to the default; Reset has nothing to reset at first.
+    assert_eq!((f.sql.layout().share, f.sql.layout().share()), (None, layout::DEFAULT_SHARE));
+    assert_eq!(f.sql.ready(&Command::ResetPane, f.editor.session()), Err("The results pane has its default height"));
+    f.run(Command::TallerPane);
+    assert_eq!(f.sql.layout().share, Some(500));
+    f.run(Command::ShorterPane);
+    f.run(Command::ShorterPane);
+    assert_eq!(f.sql.layout().share, Some(300));
+    f.run(Command::PaneShare(90));
+    assert_eq!(f.sql.ready(&Command::ShorterPane, f.editor.session()), Err("The results pane is at its shortest step"));
+    f.run(Command::PaneShare(4000));
+    assert_eq!(f.sql.layout().share, Some(1000), "a share is at most the whole room");
+    assert!(f.sql.ready(&Command::TallerPane, f.editor.session()).is_err());
+    f.run(Command::ResetPane);
+    assert_eq!(f.sql.layout().share, None);
+    // The chart bar: hidden and shown only while a chart shows; its width at least the minimum.
+    assert_eq!(f.sql.ready(&Command::ToggleChartBar, f.editor.session()), Err("No chart is shown"));
+    let console = f.console("s");
+    f.open(&console, "select day, total, city from d;\n");
+    f.run(Command::Run);
+    f.run(Command::ShowChart);
+    f.run(Command::ToggleChartBar);
+    assert!(!f.sql.layout().bar_shown);
+    assert_eq!(f.sql.layout().bar_cells(200.0), None);
+    f.run(Command::ToggleChartBar);
+    f.run(Command::ChartBarWidth(3));
+    assert_eq!(f.sql.layout().bar, layout::MIN_BAR);
+    f.run(Command::ChartBarWidth(40));
+    assert_eq!(f.sql.layout().bar_cells(200.0), Some(40.0));
 }

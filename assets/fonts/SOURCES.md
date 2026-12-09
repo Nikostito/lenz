@@ -18,14 +18,21 @@ Fetched 2026-11-29.
 | `Literata-SemiBold.ttf` | same | `ee8f9413ebc974e1c1cfc76f6bdb9d08ddaadc66eeddd7320a65f8c581284d6d` |
 | `Literata-SemiBoldItalic.ttf` | same | `bf22f3e03804210abc5ee62362eb80fdd20829f69ef73fe1213347022b26963d` |
 
-## Icon font
+# Lenz Icons
 
-`codicon.ttf` is the Codicons icon font, embedded by `crates/sql-gui/src/glyphs.rs` for Lenz SQL's
-toolbar, results pane and Database panel icons when no Nerd Font is installed (Nerd Fonts carry the same glyphs at the
-same code points). One change from upstream: U+006D (`m`) maps to the font's existing `blank` glyph, because
-GPUI refuses a primary face without an `m` (it measures with it); made once with fontTools
-(`cmap` formats 4 and 12), never at runtime. Licensed under Creative Commons Attribution 4.0 International ([notice](../../LICENSE-FONTS)).
+`LenzIcons.ttf` (SHA-256 `912ad84ca92d76076ae26b3457bf0aa1b96fcd59355e8b209b73044e4a057e80`) is embedded by
+`lenz_gpui::icon_font` for Lenz SQL's window (the Database panel, the result tabs and toolbar, the grid header, the chart side bar) and the
+find widget of Lenz Code and Lenz Diff, so those icons draw whatever fonts are installed. It is a modified subset of
+VS Code's codicons, licensed under CC BY 4.0 ([notice](../../LICENSE-FONTS)): only the glyphs Lenz draws are kept,
+the family is renamed "Lenz Icons", a histogram glyph drawn in codicons' style is added at U+E000, and a blank glyph
+is mapped to space and `m`: GPUI's Linux text system takes a face as a primary font only when it maps `m`, and
+without one every icon would come from fallback, where an installed font with the same code point could win.
 
-| File | Upstream | SHA-256 |
-|---|---|---|
-| `codicon.ttf` | `microsoft/vscode-codicons` 0.0.46-24 (npm `@vscode/codicons`), `dist/`, upstream SHA-256 `3819e4ae4b87350e7c37a5d8f24e71ada2f1f2ee58f7ce5ebc1f88e3c8c38c80`, with the `m` mapping above | `2af41e8da201edd27f337b849d3d28e3e54d5fc6e8657d3084e2c5033e90429b` |
+- Upstream: npm package `@vscode/codicons` 0.0.46-24 (font version 1.15), `dist/codicon.ttf`, SHA-256
+  `3819e4ae4b87350e7c37a5d8f24e71ada2f1f2ee58f7ce5ebc1f88e3c8c38c80`, fetched 2026-12-08 with
+  `npm pack @vscode/codicons@0.0.46-24`.
+- Built with fontTools by [`scripts/lenz-icons.py`](../../scripts/lenz-icons.py), which lists the kept code points:
+  `python3 scripts/lenz-icons.py codicon.ttf assets/fonts/LenzIcons.ttf`.
+
+To add an icon, add its code point to the script's list, rebuild from the same upstream file and update the checksum
+here; `every_icon_the_window_draws_is_in_the_embedded_font` (sql-gui) checks the glyphs the window draws.

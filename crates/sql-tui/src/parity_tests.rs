@@ -444,20 +444,20 @@ fn untimed_hides_only_durations() {
     assert_eq!(untimed("Stopped after 0.1 s"), "Stopped after # s");
 }
 
-/// What both adapters' Database panels must agree on: each row's id and expansion, the selection, whether it shows,
-/// where keys go, the notice and the active file.
-type PanelSeen = (Option<String>, Vec<(String, Option<bool>, String)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
+/// What both adapters' Database panels must agree on: the dialog, the filter, each row's id and expansion, the
+/// selection, whether it shows, where keys go, the notice and the active file.
+type PanelSeen = (Option<String>, Option<String>, Vec<(String, Option<bool>, String)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
 
 fn panel_seen(sql: &Sql, session: &Session) -> PanelSeen {
     let p = sql.panel();
     let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
     // A form by its connection's name: each folder's database path differs.
     let dialog = match sql.dialog() { Some(Dialog::Form(f)) => Some(format!("Form {}", f.value(sql_core::Field::Name))), d => d.map(|d| format!("{d:?}")) };
-    (dialog, p.rows().iter().map(|r| (r.id.clone(), r.expanded, r.detail.clone())).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
+    (dialog, p.filter().map(str::to_owned), p.rows().iter().map(|r| (r.id.clone(), r.expanded, r.detail.clone())).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
 }
 
-/// The Database panel through both adapters' keys: open a console, read the schema, Refresh after a change, hide and
-/// show, a connection's row menu and Edit; each step leaves both panels, dialogs and files alike.
+/// The Database panel through both adapters' keys: open a console, read the schema, filter it, Refresh after a change,
+/// hide and show, a connection's row menu and Edit; each step leaves both panels, dialogs and files alike.
 #[gpui::test]
 fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(""), workspace(""));
@@ -488,7 +488,11 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("expanding Consoles and opening the console", "down right down enter".into(),
             vec![(KeyCode::Down, none), (KeyCode::Right, none), (KeyCode::Down, none), (KeyCode::Enter, none)], Some("console.sql")),
         ("expanding Schema reads it", "alt-1 end right".into(), vec![(KeyCode::Char('1'), alt), (KeyCode::End, none), (KeyCode::Right, none)], Some("t")),
-        ("speed search and Esc", "x escape escape".into(), vec![(KeyCode::Char('x'), none), (KeyCode::Esc, none), (KeyCode::Esc, none)], None),
+        ("typing filters the panel", "l a b".into(), vec![(KeyCode::Char('l'), none), (KeyCode::Char('a'), none), (KeyCode::Char('b'), none)], None),
+        ("Backspace and Up in the filter", "backspace up".into(), vec![(KeyCode::Backspace, none), (KeyCode::Up, none)], None),
+        ("Enter ends the filter on its row", "enter".into(), vec![(KeyCode::Enter, none)], None),
+        ("Ctrl+F filters again, matching nothing", "ctrl-f z".into(), vec![(KeyCode::Char('f'), KeyModifiers::CONTROL), (KeyCode::Char('z'), none)], None),
+        ("Esc clears the filter, Esc leaves the panel", "escape escape".into(), vec![(KeyCode::Esc, none), (KeyCode::Esc, none)], None),
         ("Refresh after a table was made", refresh_gui, refresh_tui, Some("u")),
         ("Alt+1 with the keys hides it", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
         ("Alt+1 shows it again", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
@@ -514,7 +518,10 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
             settle_until(&mut tui, |app| !app.sql.busy());
         }
         crate::tests::screen(&mut tui, 100, 30);
-        let (dialog, .., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        let (dialog, filter, rows, .., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        if step.starts_with("typing") { assert_eq!((filter.as_deref(), rows.len()), (Some("lab"), 4), "{step}"); }
+        if step.starts_with("Enter ends") { assert_eq!(filter, None, "{step}"); }
+        if step.starts_with("Ctrl+F") { assert_eq!((filter.as_deref(), rows[0].0.as_str()), (Some("z"), "?"), "{step}"); }
         if step.starts_with("Alt+1 with") { assert!(!shown && area == Area::Editor, "{step}"); }
         if step.starts_with("Shift+F10") { assert_eq!(dialog.as_deref(), Some("RowMenu { selected: 0 }"), "{step}"); }
         if step.starts_with("F2") || step.starts_with("its menu") { assert_eq!(dialog.as_deref(), Some("Form Numbers"), "{step}"); }
@@ -803,4 +810,110 @@ fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(c
             _ => {}
         }
     }
+}
+
+/// DuckDB DECIMAL sums, with the `duckdb` CLI on PATH (skipped without one), through both adapters' real header
+/// clicks and chart toggle: the column sorts by value, keeps its digits, and charts.
+#[gpui::test]
+fn decimals_sort_by_value_and_chart_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let Ok(cli) = sql_core::duckdb::executable(None, Path::new("settings.json")) else { eprintln!("skipped: no duckdb CLI on PATH"); return };
+    let text = "select k, sum(amount) as total from (values ('a', 959.00::decimal(10,2)), ('b', 1.37), ('c', 100.01), ('d', 10.96), ('e', 109.60), ('f', 9.59)) v(k, amount) group by k order by k;\n";
+    let space = || {
+        let dir = folder(None);
+        let db = dir.path().join("e.duckdb");
+        assert!(std::process::Command::new(&cli).args(["-no-agent", "-init", "/dev/null"]).arg(&db).arg("select 1").status().unwrap().success());
+        std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Numbers\"\nkind = \"duckdb\"\npath = {:?}\n", db.display().to_string())).unwrap();
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, text).unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · DuckDB");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    let shown = |sql: &Sql, session: &Session| {
+        let s = sql.results(session).and_then(|r| r.shown()).unwrap();
+        (s.order.iter().map(|&r| s.rows.rows()[r][1].display().into_owned()).collect::<Vec<_>>(), s.view.sort, s.plot.as_deref().map(|p| (p.kind, p.plotted)))
+    };
+    gui.v.simulate_keystrokes("ctrl-enter");
+    tui_keys(&mut tui, &[(KeyCode::F(9), KeyModifiers::NONE)]);
+    gui.settle();
+    crate::tests::settle(&mut tui);
+    for (step, clicks, expected) in [("ascending", 1, ["1.37", "9.59", "10.96", "100.01", "109.60", "959.00"]),
+        ("descending", 1, ["959.00", "109.60", "100.01", "10.96", "9.59", "1.37"])] {
+        for _ in 0..clicks {
+            gui.v.update(|w, cx| { let _ = w.draw(cx); });
+            let at = gui.v.debug_bounds("head-1").expect("the header is drawn").center();
+            gui.v.simulate_click(at, gpui::Modifiers::none());
+            crate::tests::screen(&mut tui, 100, 30);
+            let (x, y) = tui.cells_at.iter().find(|(_, c)| *c == crate::Cell::Head(1)).map(|(r, _)| (r.x, r.y)).expect("the header is drawn");
+            tui.handle(crossterm::event::Event::Mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: x, row: y, modifiers: KeyModifiers::NONE }));
+        }
+        gui.settle();
+        let g = gui.window.read_with(&gui.v, |w, cx| shown(w.sql(), w.session(cx))).unwrap();
+        let t = shown(&tui.sql, tui.editor.session());
+        assert_eq!(g, t, "{step}");
+        assert_eq!(t.0, expected, "{step}");
+    }
+    // A result whose only numbers are decimals charts: the toggle draws its bars.
+    let at = gui.v.debug_bounds("view-chart").expect("the toggle is drawn").center();
+    gui.v.simulate_click(at, gpui::Modifiers::none());
+    crate::tests::screen(&mut tui, 100, 30);
+    crate::tests::click_control(&mut tui, &sql_core::Command::ShowChart);
+    gui.settle();
+    let g = gui.window.read_with(&gui.v, |w, cx| shown(w.sql(), w.session(cx))).unwrap();
+    let t = shown(&tui.sql, tui.editor.session());
+    assert_eq!(g, t);
+    assert_eq!(t.2, Some((sql_core::chart::Kind::Bar, 6)));
+}
+
+/// The results pane's height and the chart side bar, changed from each adapter's command menu by the keys, end alike.
+#[gpui::test]
+fn the_pane_and_chart_bar_menu_commands_end_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let text = "select x, x * 2 as twice from t;\n";
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(text), workspace(text));
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    gui.v.simulate_keystrokes("ctrl-enter");
+    gui.settle();
+    tui_keys(&mut tui, &[(KeyCode::F(9), KeyModifiers::NONE)]);
+    settle_until(&mut tui, |app| !app.sql.busy());
+    gui.v.simulate_keystrokes("f6 c");
+    tui_keys(&mut tui, &[(KeyCode::F(6), KeyModifiers::NONE), (KeyCode::Char('c'), KeyModifiers::NONE)]);
+    let menu = |command: sql_core::Command| {
+        let at = sql_core::MENU.iter().position(|c| *c == command).unwrap();
+        let gui = std::iter::once("f7").chain(std::iter::repeat_n("down", at)).chain(["enter"]).collect::<Vec<_>>().join(" ");
+        let tui: Keys = std::iter::once(KeyCode::F(7)).chain(std::iter::repeat_n(KeyCode::Down, at)).chain([KeyCode::Enter]).map(|k| (k, KeyModifiers::NONE)).collect();
+        (gui, tui)
+    };
+    use sql_core::Command::{ResetPane, ShorterPane, TallerPane, ToggleChartBar};
+    for command in [TallerPane, TallerPane, ShorterPane, ToggleChartBar, ResetPane, TallerPane] {
+        let (keys, terminal) = menu(command.clone());
+        gui.v.simulate_keystrokes(&keys);
+        gui.v.run_until_parked();
+        tui_keys(&mut tui, &terminal);
+        let g = gui.window.read_with(&gui.v, |w, _| *w.sql().layout()).unwrap();
+        assert_eq!(g, *tui.sql.layout(), "after {command:?}");
+    }
+    let end = *tui.sql.layout();
+    assert_eq!((end.share, end.bar_shown), (Some(sql_core::layout::DEFAULT_SHARE + sql_core::layout::STEP), false));
 }

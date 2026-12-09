@@ -150,11 +150,11 @@ fn the_diagrams_canvas_selects_a_table_on_a_click_and_opens_it_on_two(cx: &mut T
 fn the_panels_title_buttons_and_the_empty_panes_button_run_their_commands(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(SHOP));
     tables(&mut f);
-    for id in ["panel-refresh", "panel-collapse", "panel-find", "panel-add", "panel-hide"] { assert!(f.v.debug_bounds(id).is_some(), "{id} is drawn"); }
+    for id in ["panel-refresh", "panel-collapse", "panel-filter", "panel-add", "panel-hide"] { assert!(f.v.debug_bounds(id).is_some(), "{id} is drawn"); }
     click(&mut f, "panel-collapse");
     assert_eq!(read(&mut f, |w, _| w.sql.panel().rows().len()), 1);
-    click(&mut f, "panel-find");
-    assert!(matches!(dialog(&mut f), Some(Dialog::Pick(p)) if p.kind == sql_core::PickKind::Objects));
+    click(&mut f, "panel-filter");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().filter().map(str::to_owned)), Some(String::new()), "the filter opens");
 
     let mut f = fixture(cx, None);
     click(&mut f, "empty-add");

@@ -10,6 +10,7 @@ use crate::{SqlWindow, open_window};
 
 mod extras;
 mod fields;
+mod resize;
 
 const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
 const ENDLESS: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
@@ -325,7 +326,7 @@ fn a_paste_with_the_panel_holding_the_keys_leaves_the_console_unchanged(cx: &mut
     f.v.write_to_clipboard(gpui::ClipboardItem::new_string("xyz".into()));
     f.v.simulate_keystrokes("ctrl-v");
     assert_eq!(text_of(&mut f), "select 1;");
-    assert_eq!(read(&mut f, |w, _| w.sql.panel().search().query().to_owned()), "");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().filter().map(str::to_owned)), None);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }
 
@@ -1212,4 +1213,139 @@ fn find_and_bind_parameters_take_typing_and_clicks(cx: &mut TestAppContext) {
     click(&mut f, "prompt-submit");
     settle(&mut f, |w, _| !w.sql.busy());
     assert_eq!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).map(|r| r.statements[0].sql.clone())).as_deref(), Some("select name from k where id = 2"));
+}
+
+fn command(f: &mut Fixture, command: Command) {
+    f.window.update(&mut f.v, |w, window, cx| w.command(command, window, cx)).unwrap();
+    settle(f, |_, _| true);
+}
+
+fn panel_row(f: &mut Fixture, label: &str) -> usize {
+    read(f, |w, _| w.sql.panel().rows().iter().position(|r| r.label == label)).unwrap_or_else(|| panic!("no row {label}: {:?}", panel_rows(f)))
+}
+
+fn selected_id(f: &mut Fixture) -> Option<String> { read(f, |w, _| w.sql.panel().selected_row().map(|r| r.id.clone())) }
+
+/// The panel's filter through the window's keys and pointer: typing in the panel, Ctrl+F or its button opens it; the
+/// rows narrow to the matches with their nodes; a click selects a shown row; Up and Enter end the filter on a row in
+/// the tree; Esc and × clear it; a click in its field from the text gives it the keys. The console and its file stay
+/// as they were.
+#[gpui::test]
+fn the_panel_filter_narrows_the_rows_by_keys_and_clicks(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let path = console(&mut f, "select 1;", 0);
+    // Numbers' schema read, then the connection collapsed.
+    let numbers = panel_row(&mut f, "Numbers");
+    if !read(&mut f, |w, _| w.sql.panel().is_expanded("Numbers")) { command(&mut f, Command::PanelToggle(numbers)); }
+    let schema = panel_row(&mut f, "Schema");
+    command(&mut f, Command::PanelToggle(schema));
+    settle(&mut f, |w, _| w.sql.panel().rows().iter().any(|r| r.label == "t"));
+    command(&mut f, Command::PanelToggle(0));
+    assert_eq!(panel_rows(&mut f), ["▸ Numbers"]);
+    assert!(f.v.debug_bounds("panel-filter-row").is_none(), "no filter row until it opens");
+    // Typing in the panel starts the filter with the letters typed.
+    // Back to the text, then Alt+1 to the panel.
+    command(&mut f, Command::SwitchArea);
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Editor);
+    f.v.simulate_keystrokes("alt-1 l");
+    f.v.simulate_keystrokes("a b");
+    settle(&mut f, |_, _| true);
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().filter().map(str::to_owned)), Some("lab".into()));
+    assert_eq!(panel_rows(&mut f), ["▾ Numbers", "  ▾ Schema", "    ▾ t", "      label TEXT"]);
+    assert_eq!(selected_id(&mut f).as_deref(), Some("Numbers/schema/t/label"));
+    assert!(f.v.debug_bounds("text-panel-filter").is_some(), "its field is drawn");
+    // Left and Backspace edit the field, not the tree.
+    f.v.simulate_keystrokes("left backspace");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().filter().map(str::to_owned)), Some("lb".into()));
+    f.v.simulate_keystrokes("escape");
+    settle(&mut f, |_, _| true);
+    assert_eq!((panel_rows(&mut f), read(&mut f, |w, _| (w.sql.panel().filter().is_none(), w.sql.area()))), (vec!["▸ Numbers".to_owned()], (true, Area::Panel)));
+    // The header's button opens it empty, the tree as it is; a click on a shown row selects it, Up moves, and Enter
+    // ends the filter on the row, shown in the tree.
+    click(&mut f, "panel-filter");
+    settle(&mut f, |_, _| true);
+    assert_eq!(read(&mut f, |w, _| (w.sql.panel().filter().map(str::to_owned), w.sql.area())), (Some(String::new()), Area::Panel));
+    f.v.simulate_keystrokes("x");
+    settle(&mut f, |_, _| true);
+    assert_eq!(panel_rows(&mut f), ["▾ Numbers", "  ▾ Schema", "    ▾ t", "      x INTEGER"]);
+    click_row(&mut f, 3);
+    assert_eq!(selected_id(&mut f).as_deref(), Some("Numbers/schema/t/x"));
+    f.v.simulate_keystrokes("up enter");
+    settle(&mut f, |_, _| true);
+    assert!(read(&mut f, |w, _| w.sql.panel().filter().is_none()));
+    assert_eq!(selected_id(&mut f).as_deref(), Some("Numbers/schema/t"));
+    assert!(panel_rows(&mut f).contains(&"    ▾ t".to_owned()), "{:?}", panel_rows(&mut f));
+    // Ctrl+F opens it; a filter matching nothing says so; × clears it.
+    f.v.simulate_keystrokes("ctrl-f z z");
+    settle(&mut f, |_, _| true);
+    assert_eq!(panel_rows(&mut f), [sql_core::panel::NO_MATCHES]);
+    click(&mut f, "panel-filter-clear");
+    settle(&mut f, |_, _| true);
+    assert!(read(&mut f, |w, _| w.sql.panel().filter().is_none()));
+    // With the text holding the keys, a click in the open filter's field gives it the keys back.
+    f.v.simulate_keystrokes("ctrl-f q");
+    command(&mut f, Command::SwitchArea);
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Editor);
+    click(&mut f, "text-panel-filter");
+    f.v.simulate_keystrokes("w");
+    settle(&mut f, |_, _| true);
+    assert_eq!(read(&mut f, |w, _| (w.sql.area(), w.sql.panel().filter().map(str::to_owned))), (Area::Panel, Some("qw".into())));
+    // A tiny window draws the open filter without a row to show.
+    for (w, h) in [(200.0, 120.0), (90.0, 40.0), (900.0, 700.0)] {
+        f.v.simulate_resize(size(px(w), px(h)));
+        draw(&mut f.v);
+    }
+    assert_eq!(text_of(&mut f), "select 1;");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+/// Ctrl+Enter runs the statement and closes a completion list left open while typing.
+#[gpui::test]
+fn running_closes_an_open_completion_list(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select * from ", 14);
+    editor(&mut f, Code::Complete);
+    settle(&mut f, |w, cx| w.session(cx).state().completion().is_some());
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).is_some_and(|r| !r.statements.is_empty()));
+    assert!(read(&mut f, |w, cx| w.session(cx).state().completion().is_none()), "the list closed");
+}
+
+/// A form value wider than its box ends in an ellipsis when its field is not focused, and hovering it shows the whole
+/// value.
+#[gpui::test]
+fn a_long_path_shows_whole_in_its_fields_tooltip(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select 1;", 0);
+    menu(&mut f, &Command::AddConnection);
+    let path = format!("/srv/{}/warehouse-end.duckdb", "data/".repeat(30));
+    f.v.simulate_keystrokes("b tab");
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+    f.v.simulate_keystrokes("ctrl-v shift-tab");
+    assert_eq!(form(&mut f).value(sql_core::Field::Path), path);
+    draw(&mut f.v);
+    let field = f.v.debug_bounds("text-path").expect("the path field is drawn");
+    f.v.simulate_mouse_move(field.center(), None, Modifiers::none());
+    f.v.executor().advance_clock(std::time::Duration::from_secs(2));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("tip").is_some(), "the whole path on hover");
+    for (w, h) in [(240.0, 160.0), (80.0, 40.0), (900.0, 700.0)] {
+        f.v.simulate_resize(size(px(w), px(h)));
+        draw(&mut f.v);
+    }
+}
+
+/// The results heading's buttons show their labels alone, so the result tabs keep their room; hovering one shows its
+/// key in a tooltip.
+#[gpui::test]
+fn a_heading_button_names_its_key_in_its_tooltip(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select 1;", 0);
+    draw(&mut f.v);
+    let run = f.v.debug_bounds("Run").expect("the Run button is drawn");
+    assert!(f.v.debug_bounds("tip").is_none());
+    f.v.simulate_mouse_move(run.center(), None, Modifiers::none());
+    f.v.executor().advance_clock(std::time::Duration::from_secs(2));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("tip").is_some(), "the key on hover");
 }
