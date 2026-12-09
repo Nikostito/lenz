@@ -21,6 +21,7 @@ pub mod duckdb;
 pub mod export;
 mod gutter;
 pub mod history;
+pub mod layout;
 pub mod panel;
 pub mod postgres;
 pub mod result;
@@ -285,10 +286,24 @@ pub enum Command {
     PanelToggle(usize),
     /// Open the panel's row at this index: expand or collapse a node, open a console.
     PanelActivate(usize),
-    /// The panel's speed search.
-    PanelSearch(lenz_content::tree::SearchInput),
+    /// Filter the Database panel's rows by name: the panel takes the keys, shown first if hidden, its filter field
+    /// open (all of its text selected when already open). Typing in the field filters as it changes ([`Command::Edit`]).
+    FilterPanel,
+    /// Close the panel's filter: the tree as it was, the row selected before it selected again.
+    ClearPanelFilter,
     /// The panel's width in character cells (a drag of its edge).
     PanelWidth(u16),
+    /// The results pane's share of the height under Lenz Code's view, in thousandths (a drag of its edge).
+    PaneShare(u16),
+    /// The results pane a step taller, or shorter.
+    TallerPane,
+    ShorterPane,
+    /// The results pane at its default height again (a double click on its edge).
+    ResetPane,
+    /// The chart side bar's width in character cells (a drag of its edge).
+    ChartBarWidth(u16),
+    /// Show or hide the chart side bar.
+    ToggleChartBar,
     /// The menu of the connection of the panel's row at this index (a right-click, Shift+F10): its row is selected.
     PanelMenu(usize),
     /// Edit the connection of the panel's row at this index, a connection's own row (its Edit mark, F2).
@@ -363,8 +378,8 @@ pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
     Command::CopyWithHeaders, Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
-    Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
-    Command::CompareSchemas,
+    Command::History, Command::FocusPanel, Command::TogglePanel, Command::FilterPanel, Command::ClearPanelFilter, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
+    Command::CompareSchemas, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::Reload, Command::About, Command::Quit,
 ];
 
@@ -430,8 +445,15 @@ impl Command {
             Command::PanelKey(..) | Command::PanelSelect(_) => "Move in Database Panel",
             Command::PanelToggle(_) => "Expand or Collapse",
             Command::PanelActivate(_) => "Open in Database Panel",
-            Command::PanelSearch(_) => "Search Database Panel",
+            Command::FilterPanel => "Filter Database Panel…",
+            Command::ClearPanelFilter => "Clear Panel Filter",
             Command::PanelWidth(_) => "Resize Database Panel",
+            Command::PaneShare(_) => "Resize Results Pane",
+            Command::TallerPane => "Taller Results Pane",
+            Command::ShorterPane => "Shorter Results Pane",
+            Command::ResetPane => "Reset Results Pane Height",
+            Command::ChartBarWidth(_) => "Resize Chart Side Bar",
+            Command::ToggleChartBar => "Show / Hide Chart Side Bar",
             Command::PanelMenu(_) => "Connection Menu",
             Command::PanelEdit(_) => "Edit Connection…",
             Command::RefreshSchema => "Refresh Schema",
@@ -537,6 +559,8 @@ pub enum TextField {
     HistoryFilter,
     /// The shown result's filter, by its statement's id.
     ResultFilter(u64),
+    /// The Database panel's filter.
+    PanelFilter,
 }
 
 /// The text field taking the keys, as both adapters draw it.
@@ -714,6 +738,8 @@ pub struct Sql {
     /// The caret and selection of the text field they were last set in; another field starts at its end.
     field_cursor: Option<(TextField, Cursor)>,
     panel: panel::Panel,
+    /// The results pane's height and the chart side bar's width.
+    layout: layout::Layout,
     /// The panel's rows need building again (connections, consoles or a schema changed).
     panel_dirty: bool,
     /// The files open at the last sync: a change may have added a console.
@@ -767,6 +793,8 @@ const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run ag
 pub const DELETE_CHOICES: usize = 3;
 /// Why a command waits for the end of a write transaction.
 pub const IN_TRANSACTION: &str = "A transaction is open: Commit or Rollback first";
+/// Why a connection, named beside it, cannot be edited or deleted now.
+pub const ITS_TRANSACTION: &str = "Its write transaction is open: Commit or Rollback first";
 /// Why only Rollback goes on.
 pub const ABORTED: &str = "The transaction was aborted: Rollback first";
 /// Why a writable connection's whole result is not run again.
@@ -791,7 +819,7 @@ impl Sql {
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
-            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), panel_dirty: true,
+            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
             comparing: None, launch: None,
         };
@@ -816,6 +844,9 @@ impl Sql {
     /// The Database panel: its rows, selection, search, shown state and width.
     pub fn panel(&self) -> &panel::Panel { &self.panel }
 
+    /// The results pane's height and the chart side bar's width.
+    pub fn layout(&self) -> &layout::Layout { &self.layout }
+
     /// The panel's rows again from the connections, their consoles and schemas.
     fn rebuild(&mut self) {
         let (links, failed) = (&self.links, &self.failed);
@@ -835,6 +866,24 @@ impl Sql {
         let selected = || self.panel.selected_row().filter(|_| self.panel.shown).and_then(|r| self.connections.iter().find(|c| c.id == r.connection));
         if self.area == Area::Panel { return selected(); }
         active_file(editor).and_then(|f| self.connection_of(&f)).or_else(selected)
+    }
+
+    /// Closes the panel's filter on its row `i`: the nodes above it expanded and it selected, then a node expanded and a
+    /// console opened.
+    fn reveal_match(&mut self, i: usize, editor: &mut dyn Editor) -> Effect {
+        let Some(row) = self.panel.rows().get(i).filter(|r| r.item != panel::Item::Note).cloned() else { return Effect::None };
+        let ancestors = self.panel.ancestors(i);
+        self.panel.close_filter(false);
+        self.panel.select_id(row.id.clone(), &ancestors);
+        self.panel.read_consoles(&self.consoles);
+        self.rebuild();
+        let Some(at) = self.panel.selected() else { return Effect::None };
+        match row.item {
+            _ if row.expanded.is_some() => { if !self.panel.is_expanded(&row.id) { self.panel_toggle(at); } }
+            panel::Item::Console(_) => return self.apply(Command::PanelActivate(at), editor),
+            _ => {}
+        }
+        Effect::None
     }
 
     /// Expands or collapses panel row `i`; an expanded Schema opens its connection, an expanded Consoles reads its files.
@@ -1011,7 +1060,7 @@ impl Sql {
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::RowMenu { .. }) => PANEL_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
-                    Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
+                    Some(Dialog::Connections { .. }) => self.connection_choices().get(pick).map_or(Err("No such connection"), |(_, ready)| *ready),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
@@ -1077,16 +1126,9 @@ impl Sql {
             Command::ChooseConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
             Command::AddConnection | Command::EditConnection | Command::DeleteConnection if self.config.connections.is_none() => Err("Lenz SQL has no settings folder for connections.toml"),
             Command::AddConnection => Ok(()),
-            Command::EditConnection | Command::DeleteConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
-            // Saving reopens a changed connection, which would end its run or drop a page on its way.
-            Command::EditConnection | Command::DeleteConnection if self.run.is_some() => Err(RUNNING),
-            Command::EditConnection | Command::DeleteConnection if self.exporting.is_some() => Err(EXPORTING),
-            Command::EditConnection | Command::DeleteConnection if self.comparing.is_some() => Err(COMPARING),
-            Command::EditConnection | Command::DeleteConnection if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) =>
-                Err("A page is on its way: wait for it or Stop it first"),
-            // Saving or deleting closes the connection, which would roll the transaction back.
-            Command::EditConnection | Command::DeleteConnection if self.links.iter().any(|l| l.tx != Tx::None) => Err(IN_TRANSACTION),
-            Command::EditConnection | Command::DeleteConnection => Ok(()),
+            // From the Database panel they act on the selected row's connection, else on one chosen from the list.
+            Command::EditConnection | Command::DeleteConnection => self.change_ready((self.area == Area::Panel).then(|| self.panel.selected_row()).flatten()
+                .map(|r| r.connection.as_str()).filter(|id| self.connections.iter().any(|c| c.id == *id))),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
                 | Command::FormSave | Command::FormSubmit => Err(NO_FORM),
             Command::ChooseConnection => match active_file(editor) {
@@ -1152,10 +1194,16 @@ impl Sql {
             Command::History => editor.state().active().and_then(|t| editor.state().view(t.id())).and_then(|v| v.edit_disabled()).map_or(Ok(()), Err),
             Command::Dismiss => Err("No dialog is open"),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
-            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
-            Command::PanelKey(..) | Command::PanelSearch(_) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
+            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) | Command::PaneShare(_) | Command::ChartBarWidth(_) => Ok(()),
+            Command::TallerPane => self.layout.step(true).map(|_| ()),
+            Command::ShorterPane => self.layout.step(false).map(|_| ()),
+            Command::ResetPane => self.layout.share.map(|_| ()).ok_or("The results pane has its default height"),
+            Command::ToggleChartBar => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("No chart is shown"),
+            Command::FilterPanel => Ok(()),
+            Command::ClearPanelFilter => self.panel.filter().map(|_| ()).ok_or("The Database panel has no filter"),
+            Command::PanelKey(..) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
                 | Command::PanelMenu(_) | Command::PanelEdit(_) if !self.panel.shown => Err(PANEL_HIDDEN),
-            Command::PanelKey(..) | Command::PanelSearch(_) => Ok(()),
+            Command::PanelKey(..) => Ok(()),
             Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
             Command::PanelMenu(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
@@ -1165,7 +1213,8 @@ impl Sql {
             Command::PanelEdit(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
                 Some(r) if !r.is_connection() => Err("Only a connection's row edits it"),
-                Some(_) => self.ready(&Command::EditConnection, editor),
+                Some(_) if self.config.connections.is_none() => Err("Lenz SQL has no settings folder for connections.toml"),
+                Some(r) => self.change_ready(Some(&r.connection)),
             },
             Command::PanelToggle(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
@@ -1351,12 +1400,15 @@ impl Sql {
                 }
             }
             Command::Run | Command::RunFile => {
+                // A completion list open while typing has nothing left to complete once the statement runs.
+                editor.dispatch(Code::CloseCompletion);
                 // A preview tab that ran is kept: the next file opened beside it, rather than in it, keeps its results.
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let kind = match command { Command::RunFile => RunKind::File, _ if selection(editor.session()).is_some() => RunKind::Selection, _ => RunKind::Statement };
                 self.start(kind, editor.session());
             }
             Command::RunStatement(line) => {
+                editor.dispatch(Code::CloseCompletion);
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let at = active_file(editor.session()).and_then(|f| self.gutters.get(&f)?.at(line)).map(|(start, _)| start);
                 let Some(at) = at else { return Effect::None };
@@ -1480,6 +1532,8 @@ impl Sql {
             Command::PanelKey(key, page) => {
                 self.area = Area::Panel;
                 let at = self.panel.selected().unwrap_or(0);
+                // Enter on a match ends the filter there: the row shown in the whole tree, then opened as there.
+                if key == lenz_content::tree::Key::Enter && self.panel.filter().is_some_and(|f| !f.is_empty()) { return self.reveal_match(at, editor); }
                 match lenz_content::tree::action(self.panel.rows().iter(), at, key, page) {
                     lenz_content::tree::Action::Select(i) | lenz_content::tree::Action::Parent(i) => self.panel.select(i),
                     lenz_content::tree::Action::Toggle(i) => self.panel_toggle(i),
@@ -1503,11 +1557,31 @@ impl Sql {
                     _ => {}
                 }
             }
-            Command::PanelSearch(input) => {
-                self.area = Area::Panel;
-                if let Some(i) = self.panel.search_input(input) { return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None); }
+            Command::FilterPanel => {
+                if !self.panel.shown { self.panel.set_shown(true); }
+                (self.area, self.filtering) = (Area::Panel, false);
+                match self.panel.filter() {
+                    Some(text) => self.field_cursor = Some((TextField::PanelFilter, Cursor { anchor: Some(0), caret: Some(text.len()) })),
+                    None => {
+                        self.panel.open_filter();
+                        self.panel.read_consoles(&self.consoles);
+                    }
+                }
+                self.panel_dirty = true;
+            }
+            Command::ClearPanelFilter => {
+                self.panel.close_filter(true);
+                self.panel.read_consoles(&self.consoles);
+                self.panel_dirty = true;
             }
             Command::PanelWidth(width) => self.panel.set_width(width),
+            Command::PaneShare(share) => self.layout.set_share(share),
+            Command::TallerPane | Command::ShorterPane => {
+                if let Ok(share) = self.layout.step(command == Command::TallerPane) { self.layout.set_share(share); }
+            }
+            Command::ResetPane => self.layout.share = None,
+            Command::ChartBarWidth(cells) => self.layout.set_bar(cells),
+            Command::ToggleChartBar => self.layout.bar_shown = !self.layout.bar_shown,
             Command::PanelMenu(i) => {
                 self.area = Area::Panel;
                 self.panel.select(i);
@@ -1814,6 +1888,34 @@ impl Sql {
         self.dialog = None;
         self.refresh();
         self.notice = Some(notice);
+    }
+
+    /// Whether connection `id` (or, with none, some connection) can be edited or deleted now, else why not.
+    fn change_ready(&self, id: Option<&str>) -> Ready {
+        if self.connections.is_empty() { return Err(NO_CONNECTIONS); }
+        // Saving reopens a changed connection, which would end its run or drop a page on its way.
+        if self.run.is_some() { return Err(RUNNING); }
+        if self.exporting.is_some() { return Err(EXPORTING); }
+        if self.comparing.is_some() { return Err(COMPARING); }
+        if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) { return Err("A page is on its way: wait for it or Stop it first"); }
+        // Saving or deleting closes that connection, which would roll its transaction back; others stay open.
+        let in_transaction = |id: &str| self.links.iter().any(|l| l.connection.id == id && l.tx != Tx::None);
+        match id {
+            Some(id) if in_transaction(id) => Err(ITS_TRANSACTION),
+            Some(_) => Ok(()),
+            None if self.connections.iter().all(|c| in_transaction(&c.id)) => Err(IN_TRANSACTION),
+            None => Ok(()),
+        }
+    }
+
+    /// The connection list's rows, each with whether it can be chosen now: Edit and Delete refuse a connection whose
+    /// write transaction is open.
+    pub fn connection_choices(&self) -> Vec<(String, Ready)> {
+        let changing = matches!(self.dialog, Some(Dialog::Connections { to: Choose::Edit | Choose::Delete, .. }));
+        self.connections.iter().map(|c| {
+            let ready = if changing { self.change_ready(Some(&c.id)) } else { Ok(()) };
+            (format!("{} — {}", c.name, c.path.display()), ready)
+        }).collect()
     }
 
     /// The open row menu's connection name and its rows, each with whether it can run now.
@@ -2192,6 +2294,7 @@ impl Sql {
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
             Some(_) => Err("Nothing to type in here"),
+            None if self.area == Area::Panel && let Some(text) = self.panel.filter() => Ok((TextField::PanelFilter, text, true)),
             None => self.results(editor).and_then(Results::shown).filter(|_| self.filtering)
                 .map(|s| (TextField::ResultFilter(s.id), s.view.filter.as_str(), true)).ok_or("No filter is being typed"),
         }
@@ -2254,6 +2357,7 @@ impl Sql {
             (TextField::CompareFolder, Some(Dialog::Compare(c))) => c.folder = text,
             (TextField::WritesName, Some(Dialog::AllowWrites { typed, .. })) => *typed = text,
             (TextField::HistoryFilter, Some(Dialog::History { selected, filter })) => (*filter, *selected) = (text, 0),
+            (TextField::PanelFilter, None) => { self.panel.set_filter(text); self.panel_dirty = true; }
             (TextField::ResultFilter(_), None) => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
             _ => {}
         }

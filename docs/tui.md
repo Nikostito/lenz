@@ -50,8 +50,9 @@ inside Lenz Code's whole view:
   codicon in a theme colour: the Consoles folder and its files, Schema, a PostgreSQL schema (muted), a table (accent),
   a view, and a column by its type's family (number, text, date/time, boolean, structured, binary, other) in that
   literal's syntax colour; a column's type is dimmed at the row's end, shortened to the room its name leaves, and
-  speed search matches the name only. The GUI draws codicons in an installed Nerd Font, or small coloured squares
-  without one; the terminal assumes a Nerd Font, as Lenz Code's tree does. Its **Consoles** are
+  speed search matches the name only. The GUI draws codicons from the Lenz Icons font it embeds, so they show whatever
+  fonts are installed; the terminal draws them in its own font, as Lenz Code's tree does, and follows Lenz Code's
+  File Icons setting (and `LENZ_ICONS=plain`): off, it shows the tree's plain marks. Its **Consoles** are
   the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
   named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
   writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
@@ -70,7 +71,10 @@ inside Lenz Code's whole view:
   rows with their reasons (the terminal dims them; the reason is the notice once picked). The GUI opens it at the
   pointer and the terminal at the clicked cell, both inside the window; from a key, under the row. Its pencil mark
   (under the pointer, or on the selected row) and F2 open the connection's form without the chooser; F2 rather than
-  a letter, because typing in the panel is speed search. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
+  a letter, because typing in the panel starts its filter. The filter (typing, Ctrl+F, or the title's magnifier, `/`
+  in the terminal) shows only the rows whose names match, from the schemas read so far, with their nodes; Up/Down
+  move, Enter ends it on the row in the whole tree, Esc or × clears it. Both adapters draw it as a field under the
+  title; the window's magnifier and field have a tooltip, the terminal's field a placeholder. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
   expanded schema is read again at start. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
   becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
   Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
@@ -88,7 +92,13 @@ inside Lenz Code's whole view:
 - The results pane under the editor shows the active file's last run, a tab per statement: a table (names with
   dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
-  times. Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
+  times. Results stay until their file closes; closing a file while it runs stops the run. Its top edge drags its
+  height: in the GUI a handle on the line over its heading (a resize pointer, lit under the pointer), in the terminal
+  the heading row itself (lit under the pointer, with a hint; a drag from a tab shows it and drags too); a double
+  click there resets it. **Taller Results Pane**, **Shorter Results Pane** (tenths of the room) and **Reset Results
+  Pane Height** in F7 do it from the keys; they have no shortcut, as Lenz Code's view uses Ctrl/Alt/Shift+Up/Down.
+  The height is a share of the room, kept per window for the session (not saved), and clamped at every size so the
+  pane keeps three lines and Lenz Code's view its tabs, status and a few lines, as far as the room allows. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
   values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
   when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
@@ -102,7 +112,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
   kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
   without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
-  it in a narrow pane; none in a tiny one) changes it, each change drawn at once: the kind, X and Series pickers
+  it in a narrow pane; none in a tiny one) changes it; its left edge drags its width (a double click on it in the GUI
+  resets it), clamped so the bar keeps 20 columns and the chart 36, and **Show / Hide Chart Side Bar** (F7) gives the
+  chart the pane's width or the bar back, each change drawn at once: the kind, X and Series pickers
   (‹ steps back, the name and › forward) and the Y columns, which show their series' colours as the legend; the X
   column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
   Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal
@@ -110,10 +122,13 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   under the pointer its nearest X and values. The GUI paints round 1-2-5 ticks over faint rules, every category label
   that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
   the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
-  with every category label that fits and a column marking the pointer.
+  with every category label that fits and a column marking the pointer. Over text categories a chart draws the
+  first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
+  64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
+  as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
 - Export: **Export Result…** (F7, `e` in the grid, or the results heading's **CSV** button, which opens it with CSV
   and its path chosen, so Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
-  booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
+  booleans and NULL typed; exact numbers as strings, so no digit is lost) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
   SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
@@ -129,7 +144,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   open, Rollback kept in a narrow window); other
   programs see the changes only after Commit. Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, `END`, `ABORT`,
   `START`, `PREPARE TRANSACTION`, but not `ROLLBACK TO` a savepoint) and `ATTACH` are refused unsent; Edit and
-  Delete wait for the transaction's end, and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
+  Delete of that connection wait for the transaction's end (the list and the panel refuse its row; the others can be
+  edited and deleted meanwhile), and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
   the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
   Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
   open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
