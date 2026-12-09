@@ -302,7 +302,7 @@ mode (not WAL) makes writers in other programs wait.
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions (Object
 Details shows a table's); a result edits only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
-connection's name, so a rename starts a new one; the terminal's list dialogs other than Find, Snippets and Copy As, and the connection form, take the pointer only in
+connection's name, so a rename starts a new one; the terminal's list dialogs other than Find, Snippets, Copy As, the command menu and the menus, and the connection form, take the pointer only in
 the text field taking the keys, so a click cannot choose one of their rows; the terminal shows no tooltips; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
