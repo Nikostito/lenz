@@ -4941,6 +4941,11 @@ impl ReaderView {
                 cx.notify();
             }
         }
+        // Search Everywhere: the row under the pointer is selected, its tab under the pointer lit.
+        if matches!(self.modal, Some(Modal::Navigation { .. })) {
+            if self.navigation_hover(ev.position) { cx.notify(); }
+            return;
+        }
         let modal_hover = if let Some(form) = self.form_layout() {
             form.buttons.into_iter().find(|b| b.contains(&ev.position))
         } else if let Some(Modal::StatusDetails { kind, .. }) = self.modal.as_ref() {
