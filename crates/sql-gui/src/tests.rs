@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use code_core::session::{Command as Code, CommandId, Selection};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px, size};
-use sql_core::{Area, Command, Config, Dialog, MENU, State};
+use sql_core::{Area, Command, Config, Dialog, MENU, Results, State};
 
 use crate::{SqlWindow, open_window};
 
@@ -1111,4 +1111,88 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     click(&mut f, "Commit");
     settle(&mut f, |w, _| w.sql.notice() == Some("Committed Numbers"));
     assert_eq!(label(&f), "changed");
+}
+
+const KEYED: &str = "create table k(id integer primary key, name text, doc text); insert into k values (1, 'a', '{\"n\":1}'), (2, 'b', null);";
+
+fn shown<R>(f: &mut Fixture, read_it: impl FnOnce(&sql_core::Statement) -> R) -> R {
+    read(f, |w, cx| read_it(w.sql.results(w.session(cx)).and_then(Results::shown).expect("a shown result")))
+}
+
+/// The table view through the window's keys and pointer: F4 opens a panel table, Enter types in a cell, n stages
+/// NULL, Delete marks a row, Ctrl+S applies once writes are allowed; the toolbar's Apply and Discard show while
+/// edits wait. The value viewer's Tab steps its mode.
+#[gpui::test]
+fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(KEYED));
+    let db = f._dir.path().join("a.db");
+    let names = || rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        .prepare("select coalesce(name, 'NULL') from k order by id").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    // A click on its row gives the panel the keys.
+    click_row(&mut f, 0);
+    f.v.simulate_keystrokes("end right");
+    settle(&mut f, |w, _| w.sql.panel().rows().iter().any(|r| r.label == "k"));
+    f.v.simulate_keystrokes("down f4");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(Results::shown).is_some_and(|s| s.edit.is_some()) && !w.sql.busy());
+    assert!(read(&mut f, |w, cx| w.session(cx).state().active().map(|t| t.source().to_path_buf())).is_some_and(|p| p.ends_with(".tables/k.sql")));
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Results, "the grid has the keys");
+    // Enter types in the cell, at the end of its text; Enter keeps it.
+    f.v.simulate_keystrokes("right enter");
+    assert!(f.v.debug_bounds("text-cell").is_some(), "the cell holds a field");
+    f.v.simulate_input("z");
+    f.v.simulate_keystrokes("enter");
+    assert!(f.v.debug_bounds("text-cell").is_none());
+    assert_eq!(shown(&mut f, |s| (s.shown_value(0, 1).cloned(), s.mark(0, 1))), (Some(sql_core::result::Value::Text("az".into())), sql_core::table::Mark::Edited));
+    f.v.simulate_keystrokes("down n");
+    f.v.simulate_keystrokes("delete");
+    assert_eq!(shown(&mut f, |s| (s.mark(1, 1), s.edits.count())), (sql_core::table::Mark::Deleted, 2));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("apply").is_some() && f.v.debug_bounds("discard").is_some(), "the toolbar offers Apply and Discard");
+    // Delete again unmarks the row; its NULL stays staged.
+    f.v.simulate_keystrokes("delete");
+    assert_eq!(shown(&mut f, |s| (s.mark(1, 1), s.edits.count())), (sql_core::table::Mark::Edited, 2));
+    f.v.simulate_keystrokes("ctrl-s");
+    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some("The connection is read-only: Allow Writes… first, then Apply"));
+    menu(&mut f, &Command::AllowWrites);
+    settle(&mut f, |w, cx| w.sql.status(w.session(cx)).ends_with("writes allowed"));
+    f.v.simulate_keystrokes("ctrl-s");
+    settle(&mut f, |w, _| !w.sql.busy());
+    assert_eq!(names(), ["a", "b"], "applied in the transaction, not committed");
+    menu(&mut f, &Command::Commit);
+    settle(&mut f, |w, _| w.sql.notice() == Some("Committed Numbers"));
+    assert_eq!(names(), ["az", "NULL"]);
+    // The viewer: v opens the cursor's value as JSON when it reads as JSON; Tab steps to hex.
+    f.v.simulate_keystrokes("up right v");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Value { title, cell: Some(_), .. }) if title == "doc · row 1 · JSON"));
+    click(&mut f, "value-mode");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Value { title, text, .. }) if title == "doc · row 1 · Hex" && text.starts_with("00000000  7b 22")));
+    f.v.simulate_keystrokes("escape");
+}
+
+/// The list and form dialogs through the window: Find narrows by typing and a click selects the column in the
+/// panel; a bind parameter's value typed in its field runs the statement.
+#[gpui::test]
+fn find_and_bind_parameters_take_typing_and_clicks(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(KEYED));
+    console(&mut f, "select name from k where id = :id;", 0);
+    // A click on its row gives the panel the keys.
+    click_row(&mut f, 0);
+    f.v.simulate_keystrokes("end right");
+    settle(&mut f, |w, _| w.sql.panel().rows().iter().any(|r| r.label == "k"));
+    menu(&mut f, &Command::FindObject);
+    f.v.simulate_input("do");
+    let rows = read(&mut f, |w, cx| w.sql.pick(w.session(cx)).map(|(_, rows, _)| rows.into_iter().map(|r| r.label).collect::<Vec<_>>()));
+    assert_eq!(rows, Some(vec!["k.doc".to_owned()]));
+    click(&mut f, "pick-0");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().selected_row().map(|r| r.id.clone())).as_deref(), Some("Numbers/schema/k/doc"));
+    let console_file = read(&mut f, |w, _| w.sql.consoles().join("Numbers/console.sql"));
+    editor(&mut f, Code::Open(console_file));
+    settle(&mut f, |_, _| true);
+    f.v.simulate_keystrokes("ctrl-enter");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Prompt(p)) if p.title == "Bind Parameters"));
+    assert!(f.v.debug_bounds("text-prompt-0").is_some());
+    f.v.simulate_input("2");
+    click(&mut f, "prompt-submit");
+    settle(&mut f, |w, _| !w.sql.busy());
+    assert_eq!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).map(|r| r.statements[0].sql.clone())).as_deref(), Some("select name from k where id = 2"));
 }

@@ -116,6 +116,7 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 pane_h: line * 12.0,
                 resizing: None,
                 window_h: 0.0,
+                area_seen: Area::Editor,
                 selecting: false,
                 widths: Default::default(),
                 column_drag: None,
@@ -203,6 +204,8 @@ pub struct SqlWindow {
     resizing: Option<(f32, f32)>,
     /// The window's height at the last paint, for the pane's share.
     window_h: f32,
+    /// The core's key area at the last render: a change by a reply (a table view's run) moves the focus too.
+    area_seen: Area,
     /// A drag over the grid extends its selection.
     selecting: bool,
     /// Grid column widths the user dragged, per statement and column, and the drag (statement, column, start x,
@@ -1595,6 +1598,10 @@ impl Render for Tip {
 impl Render for SqlWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.field_boxes.borrow_mut().clear();
+        if self.sql.area() != self.area_seen {
+            self.area_seen = self.sql.area();
+            self.settle_focus(window, cx);
+        }
         let palette = self.session(cx).state().palette().clone();
         // The pane takes the core's share of the height (as dragged, while a drag lasts), keeps at least three lines and
         // leaves Lenz Code's view room, also after a resize.

@@ -662,3 +662,67 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ddl = |dir: &Path| std::fs::read(dir.join("cache/lenz-sql/compare/Numbers/tables/t.sql")).unwrap();
     assert_eq!(ddl(gui_dir.path()), ddl(tui_dir.path()));
 }
+
+/// A table view opened from the panel, edited (a typed value, NULL, a row deleted and kept), applied with Ctrl+S
+/// once writes are allowed and committed: both adapters' state, staged edits and database rows agree at each step.
+#[gpui::test]
+fn editing_a_table_view_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    const KEYED: &str = "create table k(id integer primary key, name text); insert into k values (1, 'a'), (2, 'b'), (3, 'c');";
+    let space = || {
+        let dir = folder(Some(KEYED));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, "").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    let rows = |dir: &Path| rusqlite::Connection::open_with_flags(dir.join("a.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        .prepare("select id || ':' || coalesce(name, 'NULL') from k order by id").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let edits = |sql: &Sql, session: &Session| sql.results(session).and_then(|r| r.shown()).map(|s| (s.edits.clone(), s.rows.len(), s.edit.as_ref().map(|e| e.key.clone())));
+
+    let none = KeyModifiers::NONE;
+    let menu = |command: sql_core::Command| -> (String, Keys) {
+        let n = sql_core::MENU.iter().position(|c| *c == command).unwrap();
+        let mut tui = vec![(KeyCode::F(7), none)];
+        tui.extend(std::iter::repeat_n((KeyCode::Down, none), n));
+        tui.push((KeyCode::Enter, none));
+        (format!("f7 {}enter", "down ".repeat(n)), tui)
+    };
+    let (allow, commit) = (menu(sql_core::Command::AllowWrites), menu(sql_core::Command::Commit));
+    let k = |code| (code, none);
+    // (step, GUI keystrokes, terminal keys, the table's rows then)
+    let steps: Vec<(&str, String, Keys, &[&str])> = vec![
+        ("expanding the schema", "alt-1 right end right".into(), vec![(KeyCode::Char('1'), KeyModifiers::ALT), k(KeyCode::Right), k(KeyCode::End), k(KeyCode::Right)], &["1:a", "2:b", "3:c"]),
+        ("opening the table", "down f4".into(), vec![k(KeyCode::Down), k(KeyCode::F(4))], &["1:a", "2:b", "3:c"]),
+        ("typing a value", "right enter z enter".into(), vec![k(KeyCode::Right), k(KeyCode::Enter), k(KeyCode::Char('z')), k(KeyCode::Enter)], &["1:a", "2:b", "3:c"]),
+        ("NULL and a deleted row", "down n down delete".into(), vec![k(KeyCode::Down), k(KeyCode::Char('n')), k(KeyCode::Down), k(KeyCode::Delete)], &["1:a", "2:b", "3:c"]),
+        ("allowing writes", allow.0, allow.1, &["1:a", "2:b", "3:c"]),
+        ("applying", "ctrl-s".into(), vec![(KeyCode::Char('s'), KeyModifiers::CONTROL)], &["1:a", "2:b", "3:c"]),
+        ("committing", commit.0, commit.1, &["1:az", "2:NULL"]),
+    ];
+    for (step, keys, terminal, expected) in steps {
+        gui.v.simulate_keystrokes(&keys);
+        // The schema, the table view's run and a reopening arrive from the database: wait for each.
+        let ready = |sql: &Sql| !sql.busy() && (step != "expanding the schema" || sql.panel().rows().iter().any(|r| r.label == "k"));
+        gui.until(move |w, _| ready(w.sql()));
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, move |app| ready(&app.sql));
+        let t = seen(&tui.sql, tui.editor.session(), &tui_console);
+        assert_eq!(gui.seen(), t, "after {step}");
+        let g = gui.window.read_with(&gui.v, |w, cx| edits(w.sql(), w.session(cx))).unwrap();
+        assert_eq!(g, edits(&tui.sql, tui.editor.session()), "edits after {step}");
+        assert_eq!((rows(gui_dir.path()), rows(tui_dir.path())), (expected.iter().map(|r| (*r).to_owned()).collect(), expected.iter().map(|r| (*r).to_owned()).collect()), "after {step}");
+        match step {
+            "opening the table" => assert!(t.6.as_ref().is_some_and(|p| p.ends_with(".tables/k.sql")) && t.4 == Area::Results, "{t:?}"),
+            "NULL and a deleted row" => assert_eq!(g.as_ref().map(|e| e.0.count()), Some(3)),
+            "applying" => assert_eq!(t.2.as_deref(), Some("Applied 3 changes to \"k\"; Commit or Rollback ends the transaction")),
+            _ => {}
+        }
+    }
+}

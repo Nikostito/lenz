@@ -1332,12 +1332,13 @@ impl App {
                 let Some((title, rows, at)) = self.sql.pick(session) else { return };
                 let filtered = pk.kind != PickKind::CopyAs;
                 let mut lines: Vec<(String, bool)> = if filtered { vec![("Find: ".to_owned(), true)] } else { Vec::new() };
+                // One line a row, cut to the box: a click finds its row by its line.
                 lines.extend(rows.iter().map(|r| match r.ready {
-                    Ok(()) if r.detail.is_empty() => (r.label.clone(), true),
-                    Ok(()) => (format!("{} — {}", r.label, r.detail), true),
-                    Err(why) => (format!("{} — {why}", r.label), false),
+                    Ok(()) if r.detail.is_empty() => (clip(&r.label, width).into_owned(), true),
+                    Ok(()) => (clip(&format!("{} — {}", r.label, r.detail), width).into_owned(), true),
+                    Err(why) => (clip(&format!("{} — {why}", r.label), width).into_owned(), false),
                 }));
-                if pk.kind == PickKind::Snippets { lines.push(("Enter inserts · Delete removes".to_owned(), false)); }
+                if pk.kind == PickKind::Snippets { lines.push((clip("Enter inserts · Delete removes", width).into_owned(), false)); }
                 let offset = usize::from(filtered);
                 let n = rows.len();
                 // Rows of one line each: the box's rows, scrolled as the list draws them.
@@ -1346,7 +1347,7 @@ impl App {
                 let inner_h = usize::from(area.height.min(u16::try_from(n + offset + 2).unwrap_or(u16::MAX)).saturating_sub(2));
                 let first = (at + offset + 1).saturating_sub(inner_h);
                 let w = dialog_width(area);
-                let (x, top) = (area.x + (area.width - w) / 2 + 1, area.y + (area.height - (inner_h as u16 + 2)) / 2 + 1);
+                let (x, top) = (area.x + area.width.saturating_sub(w) / 2 + 1, area.y + area.height.saturating_sub(inner_h as u16 + 2) / 2 + 1);
                 self.dialog_at = (0..n).filter_map(|i| {
                     let line = (i + offset).checked_sub(first).filter(|l| *l < inner_h)?;
                     Some((Rect { x, y: top + line as u16, width: w.saturating_sub(2), height: 1 }, Command::MenuPick(i)))

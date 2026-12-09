@@ -964,3 +964,87 @@ fn compare_schemas_writes_the_connections_ddl_and_hands_over_lenz_diff() {
     assert_eq!(launch.args[2], dir.join("snap").display().to_string());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;", "the keys typed in the dialog reached no file");
 }
+
+const KEYED: &str = "create table k(id integer primary key, name text, doc text); insert into k values (1, 'a', '{\"n\":1}'), (2, 'b', null);";
+
+/// The table view through the terminal's keys: F4 opens a panel table, Enter types in a cell, n stages NULL, Delete
+/// marks a row (struck through), Ctrl+S applies once writes are allowed, and the heading offers Apply and Discard.
+#[test]
+fn a_table_opens_from_the_panel_and_its_cells_edit_and_apply_by_keys() {
+    let dir = folder(Some(KEYED));
+    let db = dir.path().join("a.db");
+    let names = || rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        .prepare("select coalesce(name, 'NULL') from k order by id").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let mut app = App::new(config(dir.path()));
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    keys(&mut app, &[KeyCode::Right, KeyCode::End, KeyCode::Right]);
+    settle_until(&mut app, |app| app.sql.panel().rows().iter().any(|r| r.label == "k"));
+    keys(&mut app, &[KeyCode::Down, KeyCode::F(4)]);
+    settle_until(&mut app, |app| app.sql.results(app.editor.session()).and_then(|r| r.shown()).is_some_and(|s| s.edit.is_some()) && !app.sql.busy());
+    assert_eq!(app.sql.area(), Area::Results);
+    keys(&mut app, &[KeyCode::Right, KeyCode::Enter]);
+    type_text(&mut app, "z");
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "az"), "the cell's field shows the typing: {rows:#?}");
+    keys(&mut app, &[KeyCode::Enter, KeyCode::Down, KeyCode::Char('n'), KeyCode::Delete]);
+    let shown = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).map(|s| (s.mark(0, 1), s.mark(1, 1), s.edits.count()));
+    assert_eq!(shown(&app), Some((sql_core::table::Mark::Edited, sql_core::table::Mark::Deleted, 2)));
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let text: Vec<String> = (0..30).map(|y| (0..100).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+    assert!(shows(&text, "[Apply 2]") && shows(&text, "[Discard]"), "{text:#?}");
+    let (x, y) = app.cells_at.iter().find(|(_, c)| *c == crate::Cell::Value(1, 1)).map(|(r, _)| (r.x, r.y)).expect("the cell is drawn");
+    assert!(buffer[(x, y)].modifier.contains(ratatui::style::Modifier::CROSSED_OUT), "the row to delete is struck through");
+    keys(&mut app, &[KeyCode::Delete]);
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(app.sql.notice(), Some("The connection is read-only: Allow Writes… first, then Apply"));
+    keys(&mut app, &menu_row(&Command::AllowWrites));
+    settle_until(&mut app, |app| app.sql.status(app.editor.session()).ends_with("writes allowed"));
+    // F9 in the grid applies the edits.
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    assert_eq!(names(), ["a", "b"], "applied in the transaction, not committed");
+    keys(&mut app, &menu_row(&Command::Commit));
+    settle_until(&mut app, |app| app.sql.notice() == Some("Committed Numbers"));
+    assert_eq!(names(), ["az", "NULL"]);
+    // The viewer: v opens the cursor's value as JSON when it reads as JSON; Tab steps to hex.
+    keys(&mut app, &[KeyCode::Up, KeyCode::Right, KeyCode::Char('v')]);
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Value { title, cell: Some(_), .. }) if title == "doc · row 1 · JSON"));
+    keys(&mut app, &[KeyCode::Tab]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "doc · row 1 · Hex") && shows(&rows, "00000000  7b 22"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}
+
+/// The list and form dialogs through the terminal: Find narrows by typing and Enter selects the column in the
+/// panel; a bind parameter's value typed in its field runs the statement; a click on a row picks it.
+#[test]
+fn find_and_bind_parameters_take_typing_and_clicks() {
+    let dir = folder(Some(KEYED));
+    let mut app = App::new(config(dir.path()));
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, "select name from k where id = :id;").unwrap();
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    keys(&mut app, &[KeyCode::Right, KeyCode::End, KeyCode::Right]);
+    settle_until(&mut app, |app| app.sql.panel().rows().iter().any(|r| r.label == "k"));
+    keys(&mut app, &menu_row(&Command::FindObject));
+    type_text(&mut app, "do");
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Find Table or Column") && shows(&rows, "k.doc — Numbers · TEXT column"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    let rows = screen(&mut app, 100, 30);
+    let y = rows.iter().position(|r| r.contains("k.doc")).unwrap() as u16;
+    let x = rows[usize::from(y)].find("k.doc").map(|x| rows[usize::from(y)][..x].chars().count() as u16).unwrap();
+    click(&mut app, x, y);
+    assert_eq!(app.sql.panel().selected_row().map(|r| r.id.as_str()), Some("Numbers/schema/k/doc"));
+    app.editor.0.dispatch(Code::Open(path.clone()));
+    settle_until(&mut app, |app| app.editor.session().state().active().is_some_and(|t| t.loaded()));
+    keys(&mut app, &[KeyCode::Esc, KeyCode::F(9)]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Bind Parameters") && shows(&rows, ":id") && shows(&rows, "[ Run ]"), "{rows:#?}");
+    type_text(&mut app, "2");
+    keys(&mut app, &[KeyCode::Enter]);
+    settle(&mut app);
+    assert_eq!(sqls(&app), ["select name from k where id = 2"]);
+}
