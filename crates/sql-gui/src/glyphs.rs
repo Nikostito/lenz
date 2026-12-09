@@ -35,3 +35,5 @@ pub(crate) const LOADING: char = '\u{eb19}';
 pub(crate) const FILTER: char = '\u{eaf1}';
 pub(crate) const SCREEN_FULL: char = '\u{eb4c}';
 pub(crate) const SCREEN_NORMAL: char = '\u{eb4d}';
+pub(crate) const CHECK: char = '\u{eab2}';
+pub(crate) const DISCARD: char = '\u{eae2}';

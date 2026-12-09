@@ -289,10 +289,13 @@ async fn end_backend(server: &Server, password: Option<&str>, pid: i32) {
 /// milliseconds) by SET, not as a startup option.
 async fn connect(server: &Server, password: Option<&str>, redshift: bool) -> Result<(Client, MakeRustlsConnect), String> {
     let tls = tls(server)?;
+    // Through an SSH tunnel the session reaches 127.0.0.1 at the tunnel's port; TLS still checks the server's name.
+    let tunnel = match &server.ssh { Some(ssh) => Some(crate::ssh::open(ssh, &server.host, server.port)?), None => None };
     let mut config = tokio_postgres::Config::new();
-    config.host(&server.host).port(server.port).dbname(&server.database).user(&server.user).application_name("lenz-sql")
+    config.host(&server.host).port(tunnel.as_ref().map_or(server.port, |t| t.port)).dbname(&server.database).user(&server.user).application_name("lenz-sql")
         .connect_timeout(Duration::from_secs(10))
         .ssl_mode(if server.tls == Tls::Disable { SslMode::Disable } else { SslMode::Require });
+    if tunnel.is_some() { config.hostaddr(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)); }
     if let Some(password) = password { config.password(password); }
     if let Some(timeout) = server.statement_timeout.as_ref().filter(|_| !redshift) { config.options(format!("-c statement_timeout={timeout}")); }
     let (client, connection) = config.connect(tls.clone()).await.map_err(|e| {
@@ -302,7 +305,8 @@ async fn connect(server: &Server, password: Option<&str>, redshift: bool) -> Res
             _ => why,
         }
     })?;
-    tokio::spawn(async move { let _ = connection.await; });
+    // The tunnel lasts as long as the session.
+    tokio::spawn(async move { let _ = connection.await; drop(tunnel); });
     // The list allows digits and letters only.
     if let Some(timeout) = server.statement_timeout.as_ref().filter(|_| redshift) {
         client.batch_execute(&format!("SET statement_timeout TO {timeout}")).await.map_err(|e| error(&e))?;

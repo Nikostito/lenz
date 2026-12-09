@@ -230,7 +230,7 @@ fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_te
     let mut app = App::new(config(dir.path()));
     keys(&mut app, &[KeyCode::F(7)]);
     // Tall enough for the whole menu.
-    let rows = screen(&mut app, 120, 40);
+    let rows = screen(&mut app, 120, 70);
     assert!(shows(&rows, "Run Statement  F9 — Open an SQL file first"), "{rows:#?}");
     assert!(shows(&rows, "About Lenz SQL"));
     let at = sql_core::MENU.iter().position(|c| *c == Command::About).unwrap();
@@ -465,7 +465,7 @@ fn the_connection_form_adds_tests_and_edits_through_keys_and_holds_every_key() {
     type_text(&mut app, "Bee");
     keys(&mut app, &[KeyCode::Tab]);
     app.handle(Event::Paste("b.\ndb".into()));
-    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]);
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]);
     settle_until(&mut app, |app| !matches!(app.sql.dialog(), Some(Dialog::Form(f)) if matches!(f.test, sql_core::Probe::Testing(_) | sql_core::Probe::Idle)));
     let rows = screen(&mut app, 100, 30);
     assert!(shows(&rows, "Opened read-only: 1 table or view"), "{rows:#?}");
@@ -895,6 +895,10 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     keys(&mut app, &[KeyCode::Enter]);
     settle_until(&mut app, |app| app.sql.status(app.editor.session()).ends_with("writes allowed"));
     keys(&mut app, &[KeyCode::F(9)]);
+    // A statement that may write on Production asks first; Enter runs it.
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Run on Numbers?") && shows(&rows, "[ Run ]"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Enter]);
     settle(&mut app);
     assert_eq!(states(&app), [State::Done]);
     assert_eq!(label(), "one");
@@ -913,7 +917,7 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     settle_until(&mut app, |app| app.sql.notice() == Some("Rolled back Numbers"));
     assert!(!shows(&screen(&mut app, 100, 30), "Transaction open"));
     assert_eq!(label(), "one");
-    keys(&mut app, &[KeyCode::F(9)]);
+    keys(&mut app, &[KeyCode::F(9), KeyCode::Enter]);
     settle(&mut app);
     keys(&mut app, &menu_row(&Command::Commit));
     settle_until(&mut app, |app| app.sql.notice() == Some("Committed Numbers"));

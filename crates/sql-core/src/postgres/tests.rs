@@ -52,7 +52,7 @@ impl Container {
     }
 
     fn server(&self, tls: Tls) -> Server {
-        Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None }
+        Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None, ssh: None }
     }
 
     /// `sql` through `psql` in the container, as the owner: its output, unaligned.

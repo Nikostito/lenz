@@ -55,6 +55,26 @@ impl Value {
         }
     }
 
+    /// The value viewer's text in `mode`: as stored, JSON indented (when it reads as JSON), or bytes in hexadecimal
+    /// with their text beside them.
+    pub fn viewed(&self, mode: ViewMode) -> String {
+        let bytes: &[u8] = match self { Value::Text(t) => t.as_bytes(), Value::Blob(b) => b, _ => &[] };
+        match mode {
+            ViewMode::Text => match self { Value::Text(t) => t.clone(), other => other.full() },
+            ViewMode::Json => match self {
+                Value::Text(t) => serde_json::from_str::<serde_json::Value>(t).ok().and_then(|j| serde_json::to_string_pretty(&j).ok())
+                    .unwrap_or_else(|| format!("Not JSON:\n\n{t}")),
+                other => other.full(),
+            },
+            ViewMode::Hex if bytes.is_empty() => self.full(),
+            ViewMode::Hex => bytes.chunks(16).enumerate().map(|(i, line)| {
+                let hex = line.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+                let text: String = line.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
+                format!("{:08x}  {hex:<47}  {text}", i * 16)
+            }).collect::<Vec<_>>().join("\n"),
+        }
+    }
+
     fn rank(&self) -> u8 {
         match self {
             Value::Null => 0,
@@ -78,6 +98,19 @@ impl Value {
             _ => self.rank().cmp(&other.rank()),
         }
     }
+}
+
+/// How the value viewer shows a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Text,
+    Json,
+    Hex,
+}
+
+impl ViewMode {
+    pub fn label(self) -> &'static str { match self { ViewMode::Text => "Text", ViewMode::Json => "JSON", ViewMode::Hex => "Hex" } }
+    pub fn next(self) -> Self { match self { ViewMode::Text => ViewMode::Json, ViewMode::Json => ViewMode::Hex, ViewMode::Hex => ViewMode::Text } }
 }
 
 /// A float as SQLite prints it: whole numbers keep `.0`.
@@ -144,6 +177,32 @@ impl Rows {
         self.more
     }
 
+    /// Value `column` of fetched row `row` is now `value` (an edit applied), its counts and size kept current.
+    pub fn set(&mut self, row: usize, column: usize, value: Value) {
+        let Some(cell) = self.rows.get_mut(row).and_then(|r| r.get_mut(column)) else { return };
+        let old = std::mem::replace(cell, value);
+        self.bytes = (self.bytes + cell.size()).saturating_sub(old.size());
+        if let Some(counts) = self.counts.get_mut(column) {
+            for (v, add) in [(&old, false), (&*cell, true)] {
+                let slot = match v { Value::Integer(_) => 0, Value::Real(_) => 1, Value::Text(_) => 2, Value::Blob(_) => 3, Value::Boolean(_) => 4, Value::Null => continue };
+                counts[slot] = if add { counts[slot] + 1 } else { counts[slot].saturating_sub(1) };
+            }
+        }
+    }
+
+    /// Removes fetched rows `gone` (deleted from the table).
+    pub fn remove(&mut self, gone: &std::collections::BTreeSet<usize>) {
+        for &r in gone.iter().rev() {
+            if r >= self.rows.len() { continue; }
+            let row = self.rows.remove(r);
+            for (column, v) in row.iter().enumerate() {
+                self.bytes = self.bytes.saturating_sub(v.size());
+                let slot = match v { Value::Integer(_) => 0, Value::Real(_) => 1, Value::Text(_) => 2, Value::Blob(_) => 3, Value::Boolean(_) => 4, Value::Null => continue };
+                if let Some(c) = self.counts.get_mut(column) { c[slot] = c[slot].saturating_sub(1); }
+            }
+        }
+    }
+
     /// Column `i`'s type for its header: as declared, else the storage class most of its fetched values have.
     pub fn type_label(&self, i: usize) -> Cow<'_, str> {
         if let Some(declared) = self.columns.get(i).and_then(|c| c.declared.as_deref()) { return Cow::Borrowed(declared); }
@@ -207,6 +266,21 @@ mod tests {
         assert_eq!(text("{\"a\":\n[1,2]}").display(), "{\"a\":↵[1,2]}");
         assert_eq!(text("{\"a\":[1,2]}").full(), "{\n  \"a\": [\n    1,\n    2\n  ]\n}");
         assert_eq!(Value::Blob(vec![0, 255]).display(), "x'00ff'");
+    }
+
+    #[test]
+    fn the_viewer_shows_text_json_and_hex_and_edits_keep_counts() {
+        let v = text("{\"a\":1}");
+        assert_eq!(v.viewed(ViewMode::Text), "{\"a\":1}");
+        assert_eq!(v.viewed(ViewMode::Json), "{\n  \"a\": 1\n}");
+        assert_eq!(text("ab").viewed(ViewMode::Hex), format!("00000000  61 62{}  ab", " ".repeat(42)));
+        assert!(text("x").viewed(ViewMode::Json).starts_with("Not JSON"));
+        let mut rows = Rows::new(vec![Column { name: "n".into(), declared: None }]);
+        rows.add(vec![vec![Value::Integer(1)], vec![text("a")]], false);
+        rows.set(1, 0, Value::Integer(2));
+        assert!(rows.only_numbers(0));
+        rows.remove(&[0].into_iter().collect());
+        assert_eq!(rows.rows(), [vec![Value::Integer(2)]]);
     }
 
     #[test]

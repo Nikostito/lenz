@@ -253,7 +253,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         ("opening Add Connection", add.0.clone(), add.1.clone()),
         ("saving an empty form", "enter".into(), vec![enter]),
         ("typing the name and path", "b e e tab b . d b".into(), [chars("bee"), vec![tab], chars("b.db")].concat()),
-        ("testing it", "tab tab tab enter".into(), vec![tab, tab, tab, enter]),
+        ("testing it", "tab tab tab tab tab enter".into(), vec![tab, tab, tab, tab, tab, enter]),
         ("saving it", "tab enter".into(), vec![tab, enter]),
         ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
             [edit.1.clone(), vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
@@ -574,9 +574,10 @@ fn write_mode_on_a_production_connection_ends_alike_in_both_adapters(cx: &mut Te
         ("dismissing it", format!("{} x escape", allow.0), [allow.1.clone(), chars("x"), vec![esc]].concat(), "one"),
         ("running read-only", "ctrl-enter".into(), vec![run], "one"),
         ("the right name", format!("{} N u m b e r s enter", allow.0), [allow.1, chars("Numbers"), vec![enter]].concat(), "one"),
-        ("writing", "ctrl-enter".into(), vec![run], "one"),
+        // A statement that may write on Production asks first; Enter runs it.
+        ("writing", "ctrl-enter enter".into(), vec![run, enter], "one"),
         ("rolling back", rollback.0, rollback.1, "one"),
-        ("writing again", "ctrl-enter".into(), vec![run], "one"),
+        ("writing again", "ctrl-enter enter".into(), vec![run, enter], "one"),
         ("committing", commit.0, commit.1, "changed"),
     ];
     for (step, keys, terminal, row) in steps {

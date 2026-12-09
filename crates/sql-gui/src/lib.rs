@@ -13,6 +13,7 @@ use gpui::{
     WindowHandle, WindowOptions, div, point, prelude::*, px,
 };
 use lenz_content::{appearance::FontPreferences, theme::{Palette, mix}, tree::Row};
+use sql_core::PickKind;
 use lenz_gpui::{color, tree};
 use lenz_content::field_edit::{Command as FieldEdit, Cursor};
 use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Field, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
@@ -332,7 +333,7 @@ impl SqlWindow {
         match self.sql.dialog() {
             Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                 | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. }) | Dialog::Compare(sql_core::Compare { selected, .. })
-                | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. })
+                | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(sql_core::Pick { selected, .. }))
                 => self.menu.scroll_to_item(*selected),
             // The form's note is its first item, the kind its second, then its fields; the buttons stay below.
             Some(Dialog::Form(form)) => match form.focus {
@@ -377,6 +378,8 @@ impl SqlWindow {
             else if matches!(dialog, Dialog::RunTargets { .. }) && Command::Run.key(false) == Some(chord(k).as_str()) { self.command(Command::MenuRun, window, cx); }
             // Alt+Down opens the Database field's dropdown, as a combo box's does.
             else if let Dialog::Form(form) = &dialog && form.focus == Stop::Field(Field::Database) && alt && !ctrl && key == "down" { self.command(Command::ListDatabases, window, cx); }
+            // Delete on an unfiltered Snippets list removes the selected one.
+            else if let Dialog::Pick(p) = &dialog && p.kind == PickKind::Snippets && p.filter.is_empty() && key == "delete" { self.command(Command::DeleteSnippet, window, cx); }
             else if let Some(edit) = self.field_key(&dialog, event, cx) { self.command(Command::Edit(edit), window, cx); }
             else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
             return true;
@@ -390,9 +393,23 @@ impl SqlWindow {
             }
             return true;
         }
+        // A grid cell being typed in: Enter keeps the value, Tab keeps it and moves right, Escape drops it.
+        if self.sql.typing(self.session(cx)).is_some() {
+            match key {
+                "enter" if ctrl => self.command(Command::ApplyEdits, window, cx),
+                "enter" => self.command(Command::CommitCell, window, cx),
+                "tab" => { self.command(Command::CommitCell, window, cx); self.command(Command::MoveValue(GridMove::Right), window, cx); }
+                "escape" => self.command(Command::CancelCell, window, cx),
+                "s" if ctrl => self.command(Command::ApplyEdits, window, cx),
+                _ => if let Some(edit) = field_command(event, cx) { self.command(Command::Edit(edit), window, cx); },
+            }
+            return true;
+        }
         let pressed = chord(k);
         if let Some(command) = KEYS.iter().find(|c| c.key(false) == Some(pressed.as_str())) {
-            self.command(command.clone(), window, cx);
+            // In a grid with edits, the run key applies them.
+            let command = if *command == Command::Run { self.sql.run_key(self.session(cx)) } else { command.clone() };
+            self.command(command, window, cx);
             return true;
         }
         if self.sql.area() == Area::Results { return self.result_key(key, typed, (ctrl, k.modifiers.shift), window, cx); }
@@ -407,6 +424,8 @@ impl SqlWindow {
         let selected = self.sql.panel().selected();
         let plain = !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
         let command = if let (Some(i), true, "f2") = (selected, plain && !k.modifiers.shift, k.key.as_str()) { Command::PanelEdit(i) }
+            else if plain && !k.modifiers.shift && k.key == "f4" { Command::OpenTable }
+            else if plain && !k.modifiers.shift && k.key == "f3" { Command::ObjectDetails }
             else if let (Some(i), true, true) = (selected, plain, (k.key == "f10" && k.modifiers.shift) || k.key == "menu") {
                 self.menu_at = None;
                 Command::PanelMenu(i)
@@ -442,6 +461,11 @@ impl SqlWindow {
         let (x, char_w) = (f32::from(ev.position.x) - self.panel_x, lenz_gpui::cell_w(self.font_size));
         let chevron = tree::chevron(row.depth, char_w).contains(&x);
         let mark = self.edit_mark_x(row.problem.is_some());
+        // A double click on a table or view opens it as a table view.
+        if ev.click_count == 2 && matches!(row.item, Item::Relation(_) | Item::View(_)) && !chevron {
+            self.command(Command::PanelSelect(i), window, cx);
+            return self.command(Command::OpenTable, window, cx);
+        }
         let command = match &row.item {
             Item::Connection(_) if (mark - 0.5 * char_w..mark + 1.5 * char_w).contains(&x) => Command::PanelEdit(i),
             _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
@@ -482,7 +506,11 @@ impl SqlWindow {
             });
             let icon = (shared.glyph != ' ').then(|| (logo, shared.glyph.to_string(), r.icon_color(palette, palette.sidebar_bg)));
             // A Production connection's row in the error colour.
-            let tone = if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { palette.error } else { palette.fg };
+            let tone = match (&r.item, self.sql.color(&r.connection)) {
+                (Item::Connection(_), _) if self.sql.production(&r.connection) => palette.error,
+                (Item::Connection(_), Some(c)) => c.rgb(),
+                _ => palette.fg,
+            };
             // A connection's Edit mark shows while the pointer is over its row or it is selected.
             let edit = r.is_connection() && (hover == Some(i) || Some(i) == selected);
             PanelRow { id: r.id.clone(), depth: r.depth, label: r.label.clone(), detail: r.detail.clone(), icon, expanded: r.expanded,
@@ -630,7 +658,11 @@ impl SqlWindow {
         let command = match (key, typed) {
             _ if ctrl && key == "c" => if shift { Command::CopyWithHeaders } else { Command::Copy },
             _ if ctrl && key == "a" => Command::SelectAllValues,
+            _ if ctrl && key == "s" => Command::ApplyEdits,
             _ if ctrl => return false,
+            ("f2", _) => Command::EditCell,
+            ("delete", _) => Command::DeleteRows,
+            ("enter", _) if !shift && self.sql.ready(&Command::EditCell, self.session(cx)).is_ok() => Command::EditCell,
             ("escape", _) => Command::SwitchArea,
             _ if to.is_some() && shift => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
@@ -645,6 +677,12 @@ impl SqlWindow {
             (_, Some("/")) => Command::EditFilter,
             (_, Some("[")) => Command::PreviousResult,
             (_, Some("]")) => Command::NextResult,
+            (_, Some("v")) => Command::ViewValue,
+            (_, Some("n")) => Command::SetNull,
+            (_, Some("u")) => Command::RevertEdits,
+            (_, Some("g")) => Command::FollowReference,
+            (_, Some("#")) => Command::CountRows,
+            (_, Some("A")) => Command::FetchAll,
             _ => return false,
         };
         self.command(command, window, cx);
@@ -766,7 +804,21 @@ impl SqlWindow {
                 "escape" => Some(Command::Dismiss),
                 _ => None,
             },
-            Dialog::History { .. } => list(key),
+            Dialog::History { .. } | Dialog::Pick(_) => list(key),
+            Dialog::Prompt(p) => match key {
+                "up" => Some(Command::MenuMove(Move::Up)),
+                "tab" if shift => Some(Command::MenuMove(Move::Up)),
+                "down" | "tab" => Some(Command::MenuMove(Move::Down)),
+                "left" | "right" | "space" if p.fields.get(p.focus).is_some_and(|f| !f.choices.is_empty()) => Some(Command::MenuCycle(key != "left")),
+                "enter" => Some(Command::MenuRun),
+                "escape" => Some(Command::Dismiss),
+                _ => None,
+            },
+            Dialog::Value { cell: Some(_), .. } if matches!(key, "tab") || matches!(typed, Some("e" | "c")) => Some(match (key, typed) {
+                ("tab", _) => Command::ValueMode,
+                (_, Some("e")) => Command::EditValue,
+                _ => Command::CopyValue,
+            }),
             Dialog::About | Dialog::Value { .. } => {
                 let page = f32::from(self.about.bounds().size.height).max(self.line_h());
                 let by = match key {
@@ -962,6 +1014,77 @@ impl SqlWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))
         }).collect::<Vec<_>>();
         div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(items)
+    }
+
+    /// A list dialog's rows with a dimmed detail on the right: each clickable, the selected one kept in view.
+    fn pick_list(&self, rows: Vec<sql_core::PickRow>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dim = color(palette.dim);
+        let items = rows.into_iter().enumerate().map(|(i, row)| div()
+            .id(("pick", i))
+            .debug_selector(move || format!("pick-{i}"))
+            .mx_1()
+            .px_2()
+            .flex()
+            .gap_2()
+            .rounded_sm()
+            .cursor_pointer()
+            .when(i == selected, |r| r.bg(color(lenz_gpui::popup::selected(palette))))
+            .when(row.ready.is_err(), |r| r.text_color(dim))
+            .hover(|r| r.bg(color(palette.selected_bg)))
+            .child(div().flex_none().whitespace_nowrap().child(row.label))
+            .child(div().flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap().text_color(dim).text_size(px(self.font_size * 0.9))
+                .child(match row.ready { Err(why) => why.to_owned(), Ok(()) => row.detail }))
+            .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))).collect::<Vec<_>>();
+        div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).py_1().children(items)
+    }
+
+    /// A form dialog: its note, each field (text, or a choice between arrows), then its button and Cancel.
+    fn prompt(&self, p: &sql_core::Prompt, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dim = color(palette.dim);
+        let label_w = px(self.font_size * 0.6 * 14.0);
+        let focus_bg = color(lenz_gpui::popup::selected(palette));
+        let fields = p.fields.iter().enumerate().map(|(i, f)| {
+            let focused = p.focus == i;
+            let value = if f.choices.is_empty() {
+                div().flex().bg(color(palette.bg)).child(self.text_box(TextField::Prompt(i), f.value.clone(), format!("text-prompt-{i}").into(), palette, cx))
+            } else {
+                div().min_h(px(self.line_h())).child(format!("‹ {} ›", f.value))
+            };
+            let choice = !f.choices.is_empty();
+            div()
+                .id(("prompt-field", i))
+                .debug_selector(move || format!("prompt-field-{i}"))
+                .py_1()
+                .px_1()
+                .rounded_sm()
+                .flex()
+                .items_center()
+                .when(focused, |r| r.bg(focus_bg))
+                .child(div().w(label_w).flex_none().child(f.label.clone()))
+                .child(value.flex_1().min_w(px(0.0)).px_1().border_1().rounded_sm().border_color(color(if focused { palette.accent } else { palette.border })))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // A click on a focused choice takes the next one.
+                    let command = if focused && choice { Command::MenuCycle(true) } else { Command::PromptFocus(i) };
+                    this.command(command, window, cx);
+                }))
+        }).collect::<Vec<_>>();
+        let n = p.fields.len();
+        let ready = self.sql.prompt_ready(self.session(cx)).is_ok();
+        let button = |id: &'static str, label: &'static str, at: usize, primary: bool, cx: &mut Context<Self>| {
+            raised(div().id(id).debug_selector(move || id.into()).px_3(), palette, !primary || ready)
+                .when(p.focus == at, |b| b.border_color(color(palette.accent)))
+                .when(primary && ready, |b| b.bg(color(palette.accent)).text_color(color(palette.bg)).font_weight(FontWeight::SEMIBOLD))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::PromptFocus(at), window, cx)))
+        };
+        let buttons = div().flex().justify_end().gap_2().p_2().child(button("prompt-submit", p.submit, n, true, cx)).child(button("prompt-cancel", "Cancel", n + 1, false, cx));
+        div()
+            .id("prompt")
+            .debug_selector(|| "prompt".into())
+            .child(Self::title(p.title.clone()))
+            .when(!p.note.is_empty(), |d| d.child(div().px_3().pb_1().text_size(px(self.font_size * 0.9)).text_color(dim).child(p.note.clone())))
+            .child(div().id("prompt-fields").px_2().flex_1().min_h(px(0.0)).overflow_y_scroll().children(fields))
+            .child(buttons)
     }
 
     /// The connection form: its note, kind and fields scroll; its outcome and buttons stay below them.
@@ -1201,6 +1324,10 @@ impl SqlWindow {
             .child(self.tool("Stop", glyphs::STOP, palette.error, Command::Stop, compact, palette, &glyphs, cx))
             .child(separator())
             .children(results.and_then(Results::shown).and_then(|s| self.view_controls(s, glyphs.clone(), palette, compact, cx)))
+            // Staged edits: how many, Apply and Discard.
+            .when(results.and_then(Results::shown).is_some_and(|s| !s.edits.is_empty()), |d| d.child(separator())
+                .child(self.tool("apply", glyphs::CHECK, palette.syntax.string, Command::ApplyEdits, compact, palette, &glyphs, cx))
+                .child(self.tool("discard", glyphs::DISCARD, palette.error, Command::DiscardEdits, compact, palette, &glyphs, cx)))
             .child(div().flex_1())
             .child(self.tool("Maximize", if maximized { glyphs::SCREEN_NORMAL } else { glyphs::SCREEN_FULL }, palette.dim, Command::MaximizeResults, true, palette, &glyphs, cx))
             .child(self.tool("Panel", glyphs::LAYOUT_SIDEBAR_RIGHT, palette.dim, Command::FocusPanel, true, palette, &glyphs, cx))
@@ -1251,7 +1378,8 @@ impl SqlWindow {
         let summary = div().flex().flex_row().gap_2().text_color(dim).child(div().flex_none().debug_selector(|| "summary".into()).child(format!("{summary}{filter}")))
             .when_some(filtering, |d, f| d.child(div().flex().flex_1().min_w(px(0.0)).max_w(px(self.font_size * 0.6 * 40.0)).px_1().bg(color(palette.bg))
                 .text_color(color(palette.fg)).child(self.text_box(TextField::ResultFilter(s.id), f, "text-filter".into(), palette, cx))))
-            .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)));
+            .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)).child(self.button("FetchAll", Command::FetchAll, palette, cx))
+                .when(s.total.is_none(), |d| d.child(self.button("CountRows", Command::CountRows, palette, cx))));
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content)).child(summary)), kept)
     }
 
@@ -1295,18 +1423,29 @@ impl SqlWindow {
             let width = self.widths.get(&(id, c)).copied().unwrap_or(fit as f32 * char_w + 10.0);
             let numeric = s.rows.numeric(c);
             let mut cells = Vec::with_capacity(shown);
+            let typing = self.sql.typing(self.session(cx));
             for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
-                let value = s.rows.rows().get(r).and_then(|row| row.get(c));
+                let value = s.shown_value(r, c);
                 let null = matches!(value, Some(sql_core::result::Value::Null));
                 let text = value.map(|v| v.display().into_owned()).unwrap_or_default();
                 let row = top + n;
+                let mark = s.mark(r, c);
+                // The cell typed in holds a field; a staged value is tinted, a row to delete struck through.
+                let field = (typing == Some((row, c))).then(|| s.edits.typing.as_ref().map(|t| t.2.clone()).unwrap_or_default());
+                let content = match field {
+                    Some(text) => self.text_box(TextField::Cell(id), text, "text-cell".into(), palette, cx).into_any_element(),
+                    None => text.into_any_element(),
+                };
                 cells.push(cell(div())
                     .id(("value", c * 1_000_000 + row))
                     .debug_selector(move || format!("value-{row}-{c}"))
                     .when(numeric, |d| d.flex().justify_end())
                     .when(null, |d| d.text_color(dim).italic())
+                    .when(mark == sql_core::table::Mark::Edited, |d| d.bg(color(mix(palette.bg, palette.syntax.string, 0.22))))
+                    .when(mark == sql_core::table::Mark::Deleted, |d| d.bg(color(mix(palette.bg, palette.error, 0.18))).line_through().text_color(color(palette.error)))
                     .when(s.selected(row, c), |d| d.bg(selected_bg))
-                    .child(text)
+                    .when(typing == Some((row, c)), |d| d.border_1().border_color(color(palette.accent)))
+                    .child(content)
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         this.selecting = true;
                         let command = if ev.modifiers.shift { Command::ExtendTo { row, column: c } } else { Command::SelectValue { row, column: c } };
@@ -1575,7 +1714,7 @@ impl Render for SqlWindow {
             Dialog::RowMenu { selected } => return root.child(gpui::deferred(self.row_menu(*selected, &palette, cx)).with_priority(2)),
             Dialog::Commands { selected } => {
                 let rows = MENU.iter().map(|c| {
-                    let label = match c.key(false) { Some(key) => format!("{}  {key}", c.label()), None => c.label().to_owned() };
+                    let label = match c.shortcut(false) { Some(key) => format!("{}  {key}", c.label()), None => c.label().to_owned() };
                     (label, self.sql.ready(c, self.session(cx)).err())
                 }).collect();
                 div().id("commands").child(Self::title("SQL Commands")).child(self.list("command", rows, *selected, &palette, cx))
@@ -1614,6 +1753,16 @@ impl Render for SqlWindow {
                 let rows = rows.into_iter().map(|(label, ready)| (label, ready.err())).collect();
                 div().id("choices").child(Self::title(title)).child(self.list_with("choice", rows, selected, field, &palette, cx))
             }
+            Dialog::Pick(p) => {
+                let (title, rows, selected) = self.sql.pick(self.session(cx)).unwrap_or_default();
+                let field = (p.kind != PickKind::CopyAs).then(|| div().flex().mx_3().px_1().border_1().border_color(color(palette.accent)).rounded_sm().bg(color(palette.bg))
+                    .child(div().text_color(color(palette.dim)).pr_1().child("Find"))
+                    .child(self.text_box(TextField::PickFilter, p.filter.clone(), "text-pick".into(), &palette, cx)));
+                let hint = (p.kind == PickKind::Snippets).then(|| div().px_3().text_size(px(self.font_size * 0.9)).text_color(color(palette.dim))
+                    .child("Enter inserts at the caret · Delete removes the selected one"));
+                div().id("pick").child(Self::title(title)).children(field).child(self.pick_list(rows, selected, &palette, cx)).children(hint)
+            }
+            Dialog::Prompt(p) => self.prompt(p, &palette, cx),
             Dialog::Form(form) => self.form(form, &palette, cx),
             Dialog::AllowWrites { name, typed, .. } => {
                 let note = format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a transaction until Commit or Rollback.");
@@ -1635,7 +1784,7 @@ impl Render for SqlWindow {
             }
             Dialog::About | Dialog::Value { .. } => {
                 let (title, lines): (String, Vec<String>) = match &dialog {
-                    Dialog::Value { title, text } => (title.clone(), text.lines().map(str::to_owned).collect()),
+                    Dialog::Value { title, text, .. } => (title.clone(), text.lines().map(str::to_owned).collect()),
                     _ => (Command::About.label().to_owned(), std::iter::once(lenz_content::about::version_line("lenz-sql"))
                         .chain(lenz_content::about::ROWS.iter().map(|(label, value)| format!("{label}: {value}"))).collect()),
                 };
@@ -1647,7 +1796,14 @@ impl Render for SqlWindow {
                     .track_scroll(&self.about)
                     .px_3()
                     .children(lines.into_iter().map(|line| div().min_h(px(self.line_h())).child(line)));
-                let close = div().flex().justify_end().p_2().child(self.button("Close", Command::Dismiss, &palette, cx));
+                let viewer = matches!(&dialog, Dialog::Value { cell: Some(_), .. });
+                let close = div().flex().justify_end().gap_2().p_2()
+                    .when(viewer, |d| d.child(self.button("value-mode", Command::ValueMode, &palette, cx))
+                        .child(self.button("value-copy", Command::CopyValue, &palette, cx))
+                        .child(self.button("value-edit", Command::EditValue, &palette, cx)))
+                    .child(self.button("Close", Command::Dismiss, &palette, cx));
+                // The viewer's text in the editor's font, as code; a plan's or details' too.
+                let text = text.when(matches!(&dialog, Dialog::Value { .. }), |t| t.font(self.font.clone()));
                 div().id("about-box").child(Self::title(title)).child(text).child(close)
             }
         };

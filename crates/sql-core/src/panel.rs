@@ -411,7 +411,7 @@ pub fn schemas(catalog: &Catalog) -> Vec<String> {
 }
 
 /// A qualified name's schema and the rest, split at the first dot outside double quotes.
-fn split_schema(name: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_schema(name: &str) -> Option<(&str, &str)> {
     let mut quoted = false;
     let mut parts = name.splitn(2, |c| { if c == '"' { quoted = !quoted; } c == '.' && !quoted });
     Some((parts.next()?, parts.next()?))
@@ -430,8 +430,8 @@ mod tests {
 
     #[test]
     fn a_servers_tables_sit_under_their_schemas() {
-        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None };
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false }];
+        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None, ssh: None };
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false }];
         let relation = |name: &str| Relation { name: name.into(), columns: vec![Column { name: "id".into(), data_type: "integer".into() }], view: name.ends_with('u') };
         let catalog = Catalog { relations: vec![relation("\"a.b\".t"), relation("public.t"), relation("public.u")], functions: Vec::new(), file: None };
         let mut panel = Panel::load(None);
@@ -454,8 +454,8 @@ mod tests {
     fn hidden_schemas_leave_the_tree_and_are_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("panel.json");
-        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None };
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false }];
+        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None, ssh: None };
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false }];
         let relation = |name: &str| Relation { name: name.into(), columns: Vec::new(), view: false };
         let catalog = Catalog { relations: vec![relation("audit.log"), relation("public.t"), relation("public.u"), relation("stage.x")], functions: Vec::new(), file: None };
         assert_eq!(schemas(&catalog), ["audit", "public", "stage"]);

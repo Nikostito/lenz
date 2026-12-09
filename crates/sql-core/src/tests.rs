@@ -2,6 +2,7 @@
 use super::*;
 
 mod fields;
+mod work;
 mod writes;
 
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
@@ -231,7 +232,7 @@ fn results_page_sort_filter_and_view_values_per_file() {
     f.sql.run(Command::SelectValue { row: 0, column: 1 }, &mut f.editor).unwrap();
     assert_eq!(f.sql.area(), Area::Results);
     f.sql.run(Command::ViewValue, &mut f.editor).unwrap();
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "'row ' || i · row 1000".into(), text: "row 1000".into() }));
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Value { title, text, cell: Some(_) }) if title == "'row ' || i · row 1000 · Text" && text == "row 1000"));
     f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
     f.sql.run(Command::EditFilter, &mut f.editor).unwrap();
     f.sql.run(Command::Filter("99".into()), &mut f.editor).unwrap();
@@ -524,7 +525,7 @@ fn the_form_moves_with_tab_and_lists_every_kind() {
     assert_eq!(f.sql.run(Command::EditConnection, &mut f.editor), Err(NO_CONNECTIONS));
     f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
-    for _ in 0..4 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
+    for _ in 0..6 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
     assert_eq!(f.form().focus, Stop::Test);
     f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Field(Field::Id));
@@ -673,7 +674,8 @@ fn a_connections_row_menu_and_edit_mark_act_on_that_connection() {
     assert_eq!(f.sql.dialog(), Some(&Dialog::RowMenu { selected: 0 }));
     let (title, rows) = f.sql.row_menu(&f.editor).unwrap();
     assert_eq!(title, "Other");
-    assert_eq!(rows.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(), PANEL_MENU);
+    assert_eq!(rows.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(), [PANEL_MENU, &[Command::ImportCsvTable]].concat(), "a connection's own, then import");
+    assert_eq!(rows.last().unwrap().1, Err("The connection is read-only: Allow Writes… first, then import"));
     assert_eq!(rows.iter().find(|(c, _)| *c == Command::ReadOnly).unwrap().1, Err("The connection is read-only already"));
     f.run(Command::MenuMove(Move::Down));
     f.run(Command::MenuMove(Move::Up));
@@ -1038,7 +1040,7 @@ fn compare_schemas_writes_one_normalized_file_per_object_and_opens_lenz_diff_on_
     let notice = f.sql.notice().unwrap().to_owned();
     assert!(notice.contains("Lenz Diff is not beside Lenz SQL") && notice.contains(&bin.join("lenz-diff").display().to_string()), "{notice}");
     // The status bar cuts a long notice short: a dialog shows it whole.
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "Compare Schemas".into(), text: notice }));
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "Compare Schemas".into(), text: notice, cell: None }));
     f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
 
     std::fs::write(bin.join("lenz-diff"), "").unwrap();

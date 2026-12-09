@@ -87,7 +87,7 @@ pub fn identifier(name: &str) -> String {
 }
 
 /// A value as a SQL literal.
-fn literal(value: &Value) -> String {
+pub(crate) fn literal(value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_owned(),
         Value::Integer(i) => i.to_string(),

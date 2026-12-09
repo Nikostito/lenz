@@ -162,7 +162,7 @@ fn ctrl_enter_runs_only_the_statement_at_the_caret_and_the_pane_shows_its_tab(cx
     click(&mut f, "value-2-1");
     assert_eq!(read(&mut f, |w, cx| (w.sql.area(), w.sql.results(w.session(cx)).unwrap().statements[0].cursor)), (Area::Results, (2, 1)));
     f.v.simulate_keystrokes("enter");
-    assert_eq!(dialog(&mut f), Some(Dialog::Value { title: "label · row 3".into(), text: "NULL".into() }));
+    assert!(matches!(dialog(&mut f), Some(Dialog::Value { title, text, cell: Some(_) }) if title == "label · row 3 · Text" && text == "NULL"), "a table without a key: Enter views the value");
     f.v.simulate_keystrokes("escape escape");
     assert_eq!((dialog(&mut f), read(&mut f, |w, _| w.sql.area())), (None, Area::Editor));
     // The pane's button runs again and leaves the keys with Lenz Code's view, as a click on its background does.
@@ -461,9 +461,8 @@ fn the_grid_filter_and_history_take_typing_and_history_inserts_into_the_file(cx:
     assert_eq!((filtering, order), (false, vec![0]));
     assert_eq!(text_of(&mut f), text, "typing the filter left the file alone");
     // History from the menu: typing filters the list, never the file; choosing an entry inserts it at the caret.
-    f.v.simulate_keystrokes("escape f7");
-    let at = MENU.iter().position(|c| *c == Command::History).unwrap();
-    click(&mut f, &format!("command-{at}"));
+    f.v.simulate_keystrokes("escape");
+    menu(&mut f, &Command::History);
     f.v.simulate_input("label");
     assert_eq!(dialog(&mut f), Some(Dialog::History { selected: 0, filter: "label".into() }));
     assert_eq!(read(&mut f, |w, cx| w.sql.history_rows(w.session(cx)).len()), 1);
@@ -1035,6 +1034,9 @@ fn the_grid_leaves_room_for_the_transaction_row_and_keeps_the_cursor_above_the_s
     click(&mut f, "writes-allow");
     settle(&mut f, |w, cx| w.sql.status(w.session(cx)).ends_with("writes allowed"));
     menu(&mut f, &Command::RunFile);
+    // Statements that may write on Production ask first: its button runs them.
+    assert!(matches!(dialog(&mut f), Some(Dialog::Prompt(_))));
+    click(&mut f, "prompt-submit");
     settle(&mut f, |_, _| true);
     assert_eq!(states(&mut f), [State::Done, State::Done]);
     assert!(f.v.debug_bounds("transaction").is_some(), "the transaction's row shows");
@@ -1080,7 +1082,8 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     f.v.simulate_keystrokes("ctrl-v");
     click(&mut f, "writes-allow");
     settle(&mut f, |w, cx| w.sql.status(w.session(cx)).ends_with("writes allowed"));
-    f.v.simulate_keystrokes("ctrl-enter");
+    // A statement that may write on Production asks first; Enter runs it.
+    f.v.simulate_keystrokes("ctrl-enter enter");
     settle(&mut f, |_, _| true);
     assert_eq!(states(&mut f), [State::Done]);
     assert!(f.v.debug_bounds("transaction").is_some(), "the transaction shows with Commit and Rollback");
@@ -1103,7 +1106,7 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     assert_eq!(label(&f), "one");
     editor(&mut f, Code::Open(path));
     settle(&mut f, |_, _| true);
-    f.v.simulate_keystrokes("ctrl-enter");
+    f.v.simulate_keystrokes("ctrl-enter enter");
     settle(&mut f, |_, _| true);
     click(&mut f, "Commit");
     settle(&mut f, |w, _| w.sql.notice() == Some("Committed Numbers"));

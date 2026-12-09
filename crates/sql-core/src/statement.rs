@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use std::sync::Arc;
 
-use crate::{chart::{Chart, Plot}, export, result::{Rows, View}};
+use crate::{chart::{Chart, Plot}, export, result::{Rows, Value, View}, table::{Editable, Edits, Mark, Source}};
 
 /// One statement of a run, and what came of it.
 #[derive(Debug)]
@@ -36,6 +36,18 @@ pub struct Statement {
     pub chart: Option<Chart>,
     /// The chart drawn in place of the table, computed again when the rows or the view change; `None`: the table.
     pub plot: Option<Arc<Plot>>,
+    /// The table it reads its rows from as they are, if it is a plain SELECT of one table.
+    pub source: Option<Source>,
+    /// Its columns against its table, once the table was described: edits, foreign keys.
+    pub edit: Option<Editable>,
+    /// Why its table could not be described, when it could not.
+    pub edit_error: Option<&'static str>,
+    /// Edits staged on its rows until Apply.
+    pub edits: Edits,
+    /// The whole result's row count, once Count Rows read it; or why it could not.
+    pub total: Option<Result<u64, String>>,
+    /// Fetch All: each page asks for the next until the result ends or reaches its bound.
+    pub fetch_all: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +64,7 @@ pub enum State {
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String) -> Self {
         Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
-            chart: None, plot: None }
+            chart: None, plot: None, source: None, edit: None, edit_error: None, edits: Edits::default(), total: None, fetch_all: false }
     }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
@@ -65,6 +77,25 @@ impl Statement {
     /// Draws [`Statement::chart`] from the rows in the view.
     pub(crate) fn replot(&mut self) {
         self.plot = self.chart.as_ref().map(|c| Arc::new(c.plot(&self.rows, &self.order)));
+    }
+
+    /// The value fetched row `row` shows in column `column`: an edit staged on it, else as fetched.
+    pub fn shown_value(&self, row: usize, column: usize) -> Option<&Value> {
+        self.edits.cells.get(&(row, column)).or_else(|| self.rows.rows().get(row)?.get(column))
+    }
+
+    /// How fetched row `row`'s cell in `column` shows its staged edit.
+    pub fn mark(&self, row: usize, column: usize) -> Mark {
+        if self.edits.deleted.contains(&row) { Mark::Deleted } else if self.edits.cells.contains_key(&(row, column)) { Mark::Edited } else { Mark::None }
+    }
+
+    /// Why its rows do not edit their table, or `None` when they do.
+    pub fn read_only(&self) -> Option<&'static str> {
+        match (&self.source, &self.edit) {
+            (_, Some(e)) => e.key.as_ref().err().copied(),
+            (Some(_), None) => Some(self.edit_error.unwrap_or("Its table is being described")),
+            (None, None) => Some(crate::table::NO_SOURCE),
+        }
     }
 
     /// The selected rows (in the view's order) and columns.
@@ -109,7 +140,9 @@ impl Statement {
             State::Done => {
                 let rows = self.rows.len();
                 let more = if self.rows.truncated { " (truncated at the result bound)" } else if self.rows.more { "+" } else { "" };
-                format!("{rows}{more} rows · {time} client time{fetched}")
+                let of = match &self.total { Some(Ok(n)) => format!(" of {n}"), Some(Err(_)) => " of ?".to_owned(), None => String::new() };
+                let edits = match self.edits.count() { 0 => String::new(), 1 => " · 1 row edited".to_owned(), n => format!(" · {n} rows edited") };
+                format!("{rows}{more}{of} rows · {time} client time{fetched}{edits}")
             }
         }
     }

@@ -19,17 +19,26 @@ pub mod consoles;
 pub mod db;
 pub mod duckdb;
 pub mod export;
+pub mod format;
 mod gutter;
 pub mod history;
+pub mod import;
+pub mod meta;
 pub mod panel;
+pub mod params;
 pub mod postgres;
 pub mod result;
 pub mod secrets;
 pub mod split;
+pub mod snippets;
 pub mod sqlite;
+pub mod ssh;
 pub mod statement;
+pub mod table;
 pub mod targets;
+mod tools;
 pub mod wizard;
+mod work;
 
 use code_core::session::{Command as Code, CommandId, Session};
 use code_core::sql_metadata::Catalog;
@@ -106,6 +115,8 @@ pub struct Config {
     pub panel: Option<PathBuf>,
     /// The folder Export Result offers first: the home folder.
     pub exports: Option<PathBuf>,
+    /// Saved snippets, `$XDG_CONFIG_HOME/lenz-sql/snippets.json`; none: kept in memory only.
+    pub snippets: Option<PathBuf>,
     /// Where Compare Schemas writes each side's DDL, `$XDG_CACHE_HOME/lenz-sql/compare`.
     pub compare: PathBuf,
     /// This executable, beside which Lenz Diff is found; the terminal app opens Lenz Diff's terminal app.
@@ -145,6 +156,7 @@ impl Config {
             trash: data.as_ref().and_then(|d| d.parent()).map(|d| d.join("Trash")),
             panel: state.as_ref().map(|d| d.join("panel.json")),
             exports: lenz_content::dirs::home().map(PathBuf::from),
+            snippets: config.as_ref().map(|d| d.join("snippets.json")),
             compare: at(&cache, "compare"),
             exe: std::env::current_exe().ok(),
             terminal: false,
@@ -329,12 +341,67 @@ pub enum Command {
     Commit,
     /// Roll back the open write transaction, also an aborted one.
     Rollback,
+    /// Open the table or view selected in the Database panel as a table view: its rows, in a file of its own, run.
+    OpenTable,
+    /// The selected panel table's, or the shown result's table's, columns, keys, indexes and DDL.
+    ObjectDetails,
+    /// A statement for the selected panel table, inserted at the caret of its connection's console or copied.
+    GenerateSql(table::Generate),
+    /// Open the rows the cursor's foreign key references, in a table view of the referenced table.
+    FollowReference,
+    /// Type a new value in the grid's cursor cell.
+    EditCell,
+    /// Keep the typed value as the cell's staged edit.
+    CommitCell,
+    /// Stop typing, the cell as it was.
+    CancelCell,
+    /// Stage NULL in the selected cells.
+    SetNull,
+    /// Mark the selected rows for deletion, or unmark them.
+    DeleteRows,
+    /// Drop the staged edits of the selected cells and rows.
+    RevertEdits,
+    /// Send the shown result's staged edits to its table by its primary key, in the connection's transaction.
+    ApplyEdits,
+    /// Drop every staged edit of the shown result.
+    DiscardEdits,
+    /// Count the whole result's rows.
+    CountRows,
+    /// Fetch every remaining page, up to the result's bound.
+    FetchAll,
+    /// Choose a format to copy the selected values in: CSV, TSV, JSON, Markdown, HTML or SQL INSERT.
+    CopyAs,
+    /// The value viewer's next mode: text, JSON, hex.
+    ValueMode,
+    /// Copy the viewed value in full.
+    CopyValue,
+    /// Close the viewer and type a new value for its cell.
+    EditValue,
+    /// The query plan of the selection, or the statement at the caret.
+    ExplainPlan,
+    /// Format the selection, else the statement at the caret.
+    FormatSql,
+    /// Keep the selection, else the statement at the caret, as a named snippet.
+    SaveSnippet,
+    /// The saved snippets; choosing one inserts it at the caret.
+    Snippets,
+    /// Remove the selected snippet from the list.
+    DeleteSnippet,
+    /// Find a table, view or column by name in the schemas read so far.
+    FindObject,
+    /// Import a CSV or TSV file into the selected panel table.
+    ImportCsv,
+    /// Import a CSV or TSV file as a new table of the target connection.
+    ImportCsvTable,
+    /// The open form dialog's row `i` takes the keys (a click on a field), or its button is pressed.
+    PromptFocus(usize),
 }
 
 /// Whether a command can run now, else why not.
 pub type Ready = Result<(), &'static str>;
 
-/// The rows of a connection's menu in the Database panel ([`Dialog::RowMenu`]), each acting on that row's connection.
+/// The connection rows of a Database panel row's menu ([`Dialog::RowMenu`]), each acting on that row's connection; a
+/// table's or view's row has its own first ([`Sql::row_commands`]).
 pub const PANEL_MENU: &[Command] = &[
     Command::EditConnection, Command::NewConsole, Command::RefreshSchema, Command::ChooseSchemas, Command::AllowWrites, Command::ReadOnly, Command::DeleteConnection,
 ];
@@ -373,11 +440,15 @@ pub enum Move {
 
 /// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
-    Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
-    Command::CopyWithHeaders, Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
+    Command::Run, Command::RunFile, Command::Stop, Command::ExplainPlan, Command::FormatSql, Command::FetchMore, Command::FetchAll, Command::CountRows,
+    Command::ViewValue, Command::Copy, Command::CopyWithHeaders, Command::CopyAs,
+    Command::EditCell, Command::SetNull, Command::DeleteRows, Command::RevertEdits, Command::ApplyEdits, Command::DiscardEdits, Command::FollowReference,
+    Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult,
+    Command::OpenTable, Command::ObjectDetails, Command::FindObject, Command::ImportCsv, Command::ImportCsvTable,
+    Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
-    Command::History, Command::MaximizeResults, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema, Command::ChooseSchemas,
-    Command::CompareSchemas,
+    Command::History, Command::Snippets, Command::SaveSnippet, Command::MaximizeResults, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole,
+    Command::RefreshSchema, Command::ChooseSchemas, Command::CompareSchemas,
     Command::Reload, Command::About, Command::Quit,
 ];
 
@@ -462,6 +533,37 @@ impl Command {
             Command::ReadOnly => "Read-Only",
             Command::Commit => "Commit",
             Command::Rollback => "Rollback",
+            Command::OpenTable => "Open Table",
+            Command::ObjectDetails => "Object Details",
+            Command::GenerateSql(table::Generate::Select) => "Generate SELECT",
+            Command::GenerateSql(table::Generate::Insert) => "Generate INSERT",
+            Command::GenerateSql(table::Generate::Update) => "Generate UPDATE",
+            Command::GenerateSql(table::Generate::Delete) => "Generate DELETE",
+            Command::GenerateSql(table::Generate::Ddl) => "Generate DDL",
+            Command::FollowReference => "Go to Referenced Row",
+            Command::EditCell => "Edit Value",
+            Command::CommitCell => "Keep Typed Value",
+            Command::CancelCell => "Cancel Typing",
+            Command::SetNull => "Set to NULL",
+            Command::DeleteRows => "Delete Rows",
+            Command::RevertEdits => "Revert Selected Edits",
+            Command::ApplyEdits => "Apply Edits",
+            Command::DiscardEdits => "Discard All Edits",
+            Command::CountRows => "Count Rows",
+            Command::FetchAll => "Fetch All",
+            Command::CopyAs => "Copy As…",
+            Command::ValueMode => "Text / JSON / Hex",
+            Command::CopyValue => "Copy Value",
+            Command::EditValue => "Edit Value",
+            Command::ExplainPlan => "Explain Plan",
+            Command::FormatSql => "Format SQL",
+            Command::SaveSnippet => "Save as Snippet…",
+            Command::Snippets => "Snippets…",
+            Command::DeleteSnippet => "Delete Snippet",
+            Command::FindObject => "Find Table or Column…",
+            Command::ImportCsv => "Import CSV…",
+            Command::ImportCsvTable => "Import CSV as New Table…",
+            Command::PromptFocus(_) => "Focus Field",
         }
     }
 
@@ -480,6 +582,28 @@ impl Command {
             _ => None,
         }
     }
+
+    /// The key that runs it where it applies, the results grid or the Database panel, as the menus show it beside
+    /// the label; [`Command::key`]'s keys work everywhere.
+    pub fn local_key(&self, terminal: bool) -> Option<&'static str> {
+        match self {
+            Command::EditCell => Some("Enter / F2 in the grid"),
+            Command::SetNull => Some("n in the grid"),
+            Command::DeleteRows => Some("Delete in the grid"),
+            Command::RevertEdits => Some("u in the grid"),
+            Command::ApplyEdits if terminal => Some("Ctrl+S or F9 in the grid"),
+            Command::ApplyEdits => Some("Ctrl+S or Ctrl+Enter in the grid"),
+            Command::FollowReference => Some("g in the grid"),
+            Command::CountRows => Some("# in the grid"),
+            Command::FetchAll => Some("A in the grid"),
+            Command::OpenTable => Some("F4 in the panel"),
+            Command::ObjectDetails => Some("F3 in the panel"),
+            _ => None,
+        }
+    }
+
+    /// The key the menus show: [`Command::key`], else [`Command::local_key`].
+    pub fn shortcut(&self, terminal: bool) -> Option<&'static str> { self.key(terminal).or_else(|| self.local_key(terminal)) }
 }
 
 /// What the adapter must do after a command, beyond drawing the new state.
@@ -505,8 +629,12 @@ pub enum Dialog {
     Delete { selected: usize, id: String, name: String },
     /// The connection's history, newest first, narrowed by `filter`.
     History { selected: usize, filter: String },
-    /// A value in full, from the cell viewer.
-    Value { title: String, text: String },
+    /// A value in full, from the cell viewer (`cell`), or text to read: Object Details, a query plan.
+    Value { title: String, text: String, cell: Option<Viewer> },
+    /// A list to choose from, narrowed by typing ([`Sql::pick`]).
+    Pick(Pick),
+    /// A few fields and a button ([`Prompt`]): bind parameters, a snippet's name, an import, a question.
+    Prompt(Prompt),
     /// The shown chart's settings as rows to choose ([`Sql::choices`]), each change drawn at once; the last one closes.
     Chart { selected: usize },
     /// Where and how to export the shown result, as rows to choose ([`Sql::choices`]), the last one writing it.
@@ -523,6 +651,93 @@ pub enum Dialog {
     /// then Done ([`Sql::schema_choices`]). Choosing a row toggles it; Done closes.
     Schemas { selected: usize, connection: String },
     About,
+}
+
+/// The value viewer's cell: its result, fetched row and column, and how it shows the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Viewer {
+    pub statement: u64,
+    pub row: usize,
+    pub column: usize,
+    pub mode: result::ViewMode,
+}
+
+/// What a [`Dialog::Pick`] lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickKind {
+    /// Tables, views and columns of every schema read.
+    Objects,
+    Snippets,
+    /// The formats Copy As writes the selection in.
+    CopyAs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub kind: PickKind,
+    pub selected: usize,
+    pub filter: String,
+}
+
+/// A row of a [`Dialog::Pick`]: its text, a dimmed detail, and why it cannot be chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickRow {
+    pub label: String,
+    pub detail: String,
+    pub ready: Ready,
+}
+
+/// A run waiting on a [`Prompt`]: its file as it was, and its statements (bytes and text).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub file: PathBuf,
+    pub key: code_core::text::SnapshotKey,
+    pub statements: Vec<(Range<usize>, String)>,
+    /// The bind parameters' values, once typed.
+    pub values: Option<Vec<(String, String)>>,
+}
+
+/// What a [`Dialog::Prompt`] asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PromptKind {
+    /// The values of a run's placeholders, a field each.
+    Parameters(Waiting),
+    /// Statements that may write, on a Production connection: run them?
+    ConfirmRun(Waiting),
+    /// Apply the shown result's edits on a Production connection?
+    ConfirmApply,
+    /// A name for this SQL.
+    SaveSnippet { sql: String },
+    /// A file to import into connection `connection`'s `table`, or into a new table.
+    Import { connection: String, table: Option<meta::TableRef> },
+}
+
+/// A dialog of fields, then its button and Cancel: [`Prompt::focus`] counts both.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub title: String,
+    /// A line or two above the fields, kept current as they change.
+    pub note: String,
+    pub fields: Vec<PromptField>,
+    pub focus: usize,
+    /// Its button's label.
+    pub submit: &'static str,
+}
+
+impl Prompt {
+    /// Whether the focus is on its button (`Some(true)`), on Cancel (`Some(false)`), or on a field.
+    pub fn button(&self) -> Option<bool> {
+        match self.focus.checked_sub(self.fields.len()) { None => None, Some(0) => Some(true), Some(_) => Some(false) }
+    }
+}
+
+/// A field of a [`Prompt`]: typed text, or one of its choices (Left and Right step through them).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptField {
+    pub label: String,
+    pub value: String,
+    pub choices: Vec<String>,
 }
 
 /// The export dialog's choices.
@@ -563,6 +778,12 @@ pub enum TextField {
     HistoryFilter,
     /// The shown result's filter, by its statement's id.
     ResultFilter(u64),
+    /// The grid cell being typed in, by its result's statement id.
+    Cell(u64),
+    /// A [`Dialog::Pick`]'s filter.
+    PickFilter,
+    /// A [`Dialog::Prompt`]'s field.
+    Prompt(usize),
 }
 
 /// The text field taking the keys, as both adapters draw it.
@@ -617,6 +838,8 @@ struct Link {
     tx: Tx,
     /// A Commit (`true`) or Rollback on its way.
     ending: Option<bool>,
+    /// Tables described for editing, details and Generate SQL, by their SQL name.
+    tables: HashMap<String, work::Described>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -757,6 +980,21 @@ pub struct Sql {
     comparing: Option<Comparing>,
     /// Lenz Diff to start, for the adapter.
     launch: Option<lenz_content::open::Launch>,
+    /// Catalog reads on their way, by number, and what each is for.
+    reads: HashMap<u64, work::Reading>,
+    /// A table view opened and waiting for its file to load, to run it.
+    pending_run: Option<PathBuf>,
+    /// A table view's next run sorts its view by this column, as its ORDER BY does.
+    next_sort: Option<(PathBuf, usize, bool)>,
+    /// Edits being applied.
+    applying: Option<work::Applying>,
+    /// A CSV import on its way.
+    importing: Option<tools::Importing>,
+    snippets: snippets::Snippets,
+    /// The values last typed for bind parameters, by name.
+    params: HashMap<String, String>,
+    /// SQL Generate SQL wrote, for a console of this connection id: inserted at the next sync.
+    insert: Option<(String, String)>,
 }
 
 /// A schema compare on its way: its number, the connections it reads (each with its link serial, once written its
@@ -811,7 +1049,7 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, compare, exe, terminal } = config;
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, snippets, compare, exe, terminal } = config;
         let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone(), compare, exe, terminal };
         let (connections, mut problems) = connections::load(config.connections.as_deref()).unwrap_or_else(|e| (Vec::new(), vec![e]));
         problems.extend(consoles::ensure(&root, &connections));
@@ -824,7 +1062,8 @@ impl Sql {
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
-            comparing: None, launch: None,
+            comparing: None, launch: None, reads: HashMap::new(), pending_run: None, next_sort: None, applying: None, importing: None,
+            snippets: snippets::Snippets::load(snippets), params: HashMap::new(), insert: None,
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -922,6 +1161,7 @@ impl Sql {
     pub fn busy(&self) -> bool {
         self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
+            || !self.reads.is_empty() || self.applying.is_some() || self.importing.is_some() || self.pending_run.is_some()
     }
 
     /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
@@ -954,6 +1194,12 @@ impl Sql {
             None => format!("{} · {}{tag}", c.name, c.kind.label()),
         }
     }
+
+    /// Connection `id`'s colour, if it has one: both adapters draw its panel row in it.
+    pub fn color(&self, id: &str) -> Option<connections::Color> { self.connections.iter().find(|c| c.id == id).and_then(|c| c.color) }
+
+    /// The colour of the active file's connection, if it has one: both adapters mark the results pane with it.
+    pub fn active_color(&self, editor: &Session) -> Option<connections::Color> { active_file(editor).and_then(|f| self.connection_of(&f)).and_then(|c| c.color) }
 
     /// Whether connection `id` is tagged Production: both adapters colour its panel row.
     pub fn production(&self, id: &str) -> bool { self.connections.iter().any(|c| c.id == id && c.production) }
@@ -1063,7 +1309,8 @@ impl Sql {
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
-            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. }));
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) | Dialog::RunTargets { .. } | Dialog::Schemas { .. }
+            | Dialog::Pick(_) | Dialog::Prompt(_)));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -1076,12 +1323,20 @@ impl Sql {
                     (Command::MenuPick(i), _) => *i,
                     (_, Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                         | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. })) => *selected,
+                        | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
-                    Some(Dialog::RowMenu { .. }) => PANEL_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::RowMenu { .. }) => self.row_commands().get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::Pick(_)) => self.pick(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.ready)).unwrap_or(Err("No such row")),
+                    Some(Dialog::Prompt(p)) => match pick.checked_sub(p.fields.len()) {
+                        None if pick >= p.fields.len() => Err("No such field"),
+                        Some(1) => Ok(()),
+                        Some(n) if n > 1 => Err("No such button"),
+                        _ if matches!(command, Command::MenuPick(_)) && pick < p.fields.len() => Ok(()),
+                        _ => self.prompt_ready(editor),
+                    },
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
@@ -1101,6 +1356,25 @@ impl Sql {
                 Some(Dialog::Compare(c)) if c.right == self.connections.len() => Ok(()),
                 Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
                 _ => Err(NO_COMPARE),
+            },
+            Command::MenuCycle(_) if let Some(Dialog::Prompt(p)) = &self.dialog => match p.fields.get(p.focus) {
+                Some(f) if !f.choices.is_empty() => Ok(()),
+                _ => Err("Nothing to change here"),
+            },
+            Command::PromptFocus(i) => match &self.dialog {
+                Some(Dialog::Prompt(p)) if *i < p.fields.len() + 2 => Ok(()),
+                Some(Dialog::Prompt(_)) => Err("No such field"),
+                _ => Err("No form is open"),
+            },
+            Command::ValueMode | Command::CopyValue | Command::EditValue => match &self.dialog {
+                Some(Dialog::Value { cell: Some(_), .. }) if *command == Command::EditValue => self.viewer_edit_ready(editor),
+                Some(Dialog::Value { cell: Some(_), .. }) => Ok(()),
+                _ => Err("No value is open"),
+            },
+            Command::DeleteSnippet => match &self.dialog {
+                Some(Dialog::Pick(Pick { kind: PickKind::Snippets, selected, .. })) if *selected < self.snippet_rows().len() => Ok(()),
+                Some(Dialog::Pick(Pick { kind: PickKind::Snippets, .. })) => Err("No snippet is selected"),
+                _ => Err("Snippets is not open"),
             },
             Command::MenuCycle(_) => match (&self.dialog, self.choices(editor)) {
                 (Some(Dialog::Chart { .. }), Some((_, rows, at))) if at < 3 => rows[at].1,
@@ -1167,7 +1441,7 @@ impl Sql {
                 self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
             }),
             Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
-                || self.draining().next().is_some() => Ok(()),
+                || self.draining().next().is_some() || self.applying.is_some() || self.importing.is_some() || shown.is_some_and(|s| s.fetch_all) => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
@@ -1272,6 +1546,13 @@ impl Sql {
             Command::Rollback => self.endable(editor, false),
             Command::WritesText(_) | Command::ConfirmWrites => Err(NO_QUESTION),
             Command::Edit(edit) => self.edit_ready(edit, editor),
+            Command::ValueMode | Command::CopyValue | Command::EditValue => Err("No value is open"),
+            Command::DeleteSnippet => Err("Snippets is not open"),
+            Command::PromptFocus(_) => Err("No form is open"),
+            Command::OpenTable | Command::ObjectDetails | Command::GenerateSql(_) | Command::FollowReference | Command::EditCell | Command::CommitCell
+                | Command::CancelCell | Command::SetNull | Command::DeleteRows | Command::RevertEdits | Command::ApplyEdits | Command::DiscardEdits
+                | Command::CountRows | Command::FetchAll | Command::CopyAs | Command::ExplainPlan | Command::FormatSql | Command::SaveSnippet
+                | Command::Snippets | Command::FindObject | Command::ImportCsv | Command::ImportCsvTable => self.work_ready(command, editor),
         }
     }
 
@@ -1376,7 +1657,9 @@ impl Sql {
                 let rows = match &self.dialog {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => MENU.len(),
-                    Some(Dialog::RowMenu { .. }) => PANEL_MENU.len(),
+                    Some(Dialog::RowMenu { .. }) => self.row_commands().len(),
+                    Some(Dialog::Pick(_)) => self.pick(editor.session()).map_or(0, |p| p.1.len()),
+                    Some(Dialog::Prompt(p)) => p.fields.len() + 2,
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::RunTargets { targets, .. }) => targets.len(),
@@ -1386,7 +1669,7 @@ impl Sql {
                 };
                 if let Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
                     | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })
-                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. })
+                    | Dialog::RunTargets { selected, .. } | Dialog::Schemas { selected, .. } | Dialog::Pick(Pick { selected, .. }) | Dialog::Prompt(Prompt { focus: selected, .. }))
                     = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
@@ -1395,6 +1678,20 @@ impl Sql {
                         Move::First => 0,
                         Move::Last => last,
                     };
+                }
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Pick(_))) => {
+                if let (Command::MenuPick(i), Some(Dialog::Pick(p))) = (&command, &mut self.dialog) { p.selected = *i; }
+                self.choose_pick(editor);
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Prompt(_))) => {
+                let Some(Dialog::Prompt(p)) = &mut self.dialog else { return Effect::None };
+                if let Command::MenuPick(i) = command { p.focus = i; }
+                match p.button() {
+                    Some(false) => self.dialog = None,
+                    // A click on a field focuses it; Enter in one, or the button, submits.
+                    None if matches!(command, Command::MenuPick(_)) => {}
+                    _ => self.submit_prompt(editor),
                 }
             }
             Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Schemas { .. })) => {
@@ -1415,14 +1712,14 @@ impl Sql {
                         }
                     }
                     Some(Dialog::RowMenu { selected }) => {
-                        if let Some(chosen) = PANEL_MENU.get(pick(selected)).cloned() {
+                        if let Some(chosen) = self.row_commands().get(pick(selected)).cloned() {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
                     Some(Dialog::Connections { selected, to }) => {
                         let Some(connection) = self.connections.get(pick(selected)).cloned() else { return Effect::None };
                         match to {
-                            Choose::File(file) => self.pick(file, &connection),
+                            Choose::File(file) => self.pick_connection(file, &connection),
                             Choose::Edit => {
                                 let path = self.config.connections.as_deref().and_then(|list| connections::written_path(list, &connection.id));
                                 let path = path.unwrap_or_else(|| connection.path.to_string_lossy().into_owned());
@@ -1473,14 +1770,11 @@ impl Sql {
                     if let Some(link) = link.and_then(|serial| self.links.iter().find(|l| l.serial == serial)) { link.db.fetch(id, fetch); }
                 }
             }
-            Command::ViewValue => {
-                if let Some((title, text)) = self.results(editor.session()).and_then(Results::shown).and_then(value) {
-                    self.dialog = Some(Dialog::Value { title, text });
-                }
-            }
+            Command::ViewValue => self.open_viewer(editor.session()),
             Command::ShowResult(i) => self.show_result(editor.session(), |_| i),
             Command::PreviousResult => self.show_result(editor.session(), |r| r.shown.saturating_sub(1)),
             Command::NextResult => self.show_result(editor.session(), |r| r.shown + 1),
+            Command::Sort(column) if self.sort_on_server(column, editor) => {}
             Command::Sort(column) => self.with_shown(editor.session(), |s| {
                 s.view.sort = match s.view.sort {
                     Some((c, true)) if c == column => Some((column, false)),
@@ -1553,6 +1847,7 @@ impl Sql {
                 self.dialog = Some(Dialog::Compare(Compare { selected: 3, left, right, folder: String::new() }));
             }
             Command::ComparePath(text) => if let Some(Dialog::Compare(c)) = &mut self.dialog { c.folder = text; },
+            Command::MenuCycle(forward) if matches!(self.dialog, Some(Dialog::Prompt(_))) => self.cycle_prompt(forward),
             Command::MenuCycle(forward) => self.choose(Some(forward), editor),
             Command::Copy | Command::CopyWithHeaders => {
                 let headers = matches!(command, Command::CopyWithHeaders);
@@ -1656,6 +1951,20 @@ impl Sql {
             }
             Command::EditFilter => (self.area, self.filtering) = (Area::Results, true),
             Command::EndFilter => self.filtering = false,
+            Command::PromptFocus(i) => {
+                let Some(Dialog::Prompt(p)) = &mut self.dialog else { return Effect::None };
+                p.focus = i;
+                match p.button() {
+                    Some(true) => self.submit_prompt(editor),
+                    Some(false) => self.dialog = None,
+                    None => {}
+                }
+            }
+            Command::ValueMode | Command::CopyValue | Command::EditValue | Command::DeleteSnippet | Command::OpenTable | Command::ObjectDetails
+                | Command::GenerateSql(_) | Command::FollowReference | Command::EditCell | Command::CommitCell | Command::CancelCell | Command::SetNull
+                | Command::DeleteRows | Command::RevertEdits | Command::ApplyEdits | Command::DiscardEdits | Command::CountRows | Command::FetchAll
+                | Command::CopyAs | Command::ExplainPlan | Command::FormatSql | Command::SaveSnippet | Command::Snippets | Command::FindObject
+                | Command::ImportCsv | Command::ImportCsvTable => self.work_apply(command, editor),
         }
         Effect::None
     }
@@ -1698,6 +2007,8 @@ impl Sql {
             self.panel_dirty = true;
         }
         if self.panel_dirty { self.rebuild(); }
+        self.run_pending(editor.session());
+        self.deliver_insert(editor);
         self.tell_sql(editor, &open);
         self.click(editor);
         self.tell_runs(editor, &open);
@@ -1843,7 +2154,7 @@ impl Sql {
     }
 
     /// `file` runs against `connection` from now on, also after a restart.
-    fn pick(&mut self, file: PathBuf, connection: &Connection) {
+    fn pick_connection(&mut self, file: PathBuf, connection: &Connection) {
         if let Err(e) = self.files.set(file, connection.id.clone()) { self.notice = Some(format!("The choice is kept until Lenz SQL quits: {e}")); }
         self.open(&connection.id);
     }
@@ -1982,8 +2293,23 @@ impl Sql {
     pub fn row_menu(&self, editor: &Session) -> Option<(String, Vec<(Command, Ready)>)> {
         if !matches!(self.dialog, Some(Dialog::RowMenu { .. })) { return None; }
         let row = self.panel.selected_row()?;
-        let name = self.connections.iter().find(|c| c.id == row.connection)?.name.clone();
-        Some((name, PANEL_MENU.iter().map(|c| (c.clone(), self.ready(c, editor))).collect()))
+        let name = match &row.item {
+            panel::Item::Relation(t) | panel::Item::View(t) => t.clone(),
+            _ => self.connections.iter().find(|c| c.id == row.connection)?.name.clone(),
+        };
+        Some((name, self.row_commands().into_iter().map(|c| { let ready = self.ready(&c, editor); (c, ready) }).collect()))
+    }
+
+    /// The selected panel row's menu: a table's or view's own commands first, then its connection's.
+    pub fn row_commands(&self) -> Vec<Command> {
+        use table::Generate as G;
+        let own: &[Command] = match self.panel.selected_row().map(|r| &r.item) {
+            Some(panel::Item::Relation(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Insert),
+                Command::GenerateSql(G::Update), Command::GenerateSql(G::Delete), Command::GenerateSql(G::Ddl), Command::ImportCsv],
+            Some(panel::Item::View(_)) => &[Command::OpenTable, Command::ObjectDetails, Command::GenerateSql(G::Select), Command::GenerateSql(G::Ddl)],
+            _ => return PANEL_MENU.iter().chain(&[Command::ImportCsvTable]).cloned().collect(),
+        };
+        own.iter().chain(PANEL_MENU).cloned().collect()
     }
 
     /// Delete Connection's choices, each with why it cannot be chosen.
@@ -2032,7 +2358,7 @@ impl Sql {
         match db::Db::open(&connection, self.serial, &self.secrets(), self.duckdb_cli(), writes, self.outbox.clone()) {
             Ok(db) => {
                 let history = history::History::open(self.config.history.as_deref(), &connection.name);
-                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0, writes, tx: Tx::None, ending: None });
+                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0, writes, tx: Tx::None, ending: None, tables: HashMap::new() });
             }
             Err(e) => {
                 self.notice = Some(format!("Cannot open {}: {e}", connection.name));
@@ -2269,7 +2595,7 @@ impl Sql {
             }
             Err(e) => {
                 // The status bar cuts a long path short: the dialog shows where Lenz looked in full.
-                self.dialog = Some(Dialog::Value { title: "Compare Schemas".into(), text: e.clone() });
+                self.dialog = Some(Dialog::Value { title: "Compare Schemas".into(), text: e.clone(), cell: None });
                 self.notice = Some(e);
             }
         }
@@ -2353,9 +2679,17 @@ impl Sql {
             Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
+            Some(Dialog::Pick(p)) if p.kind != PickKind::CopyAs => Ok((TextField::PickFilter, p.filter.as_str(), true)),
+            Some(Dialog::Prompt(p)) => match p.fields.get(p.focus) {
+                Some(f) if f.choices.is_empty() => Ok((TextField::Prompt(p.focus), f.value.as_str(), true)),
+                _ => Err("Nothing to type in here"),
+            },
             Some(_) => Err("Nothing to type in here"),
-            None => self.results(editor).and_then(Results::shown).filter(|_| self.filtering)
-                .map(|s| (TextField::ResultFilter(s.id), s.view.filter.as_str(), true)).ok_or("No filter is being typed"),
+            None => {
+                let shown = self.results(editor).and_then(Results::shown);
+                if let Some((s, (_, _, text))) = shown.and_then(|s| Some((s, s.edits.typing.as_ref()?))) { return Ok((TextField::Cell(s.id), text.as_str(), true)); }
+                shown.filter(|_| self.filtering).map(|s| (TextField::ResultFilter(s.id), s.view.filter.as_str(), true)).ok_or("No filter is being typed")
+            }
         }
     }
 
@@ -2399,6 +2733,7 @@ impl Sql {
                 Some(Dialog::Compare(c)) => c.selected = 2,
                 _ => {}
             }
+            if let (Some(Dialog::Prompt(p)), TextField::Prompt(i)) = (&mut self.dialog, field) { p.focus = i; }
         }
         let mut cursor = self.cursor_of(field);
         let outcome = cursor.execute(&mut text, edit);
@@ -2417,6 +2752,12 @@ impl Sql {
             (TextField::WritesName, Some(Dialog::AllowWrites { typed, .. })) => *typed = text,
             (TextField::HistoryFilter, Some(Dialog::History { selected, filter })) => (*filter, *selected) = (text, 0),
             (TextField::ResultFilter(_), None) => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
+            (TextField::Cell(_), None) => self.with_shown(editor.session(), |s| if let Some(t) = &mut s.edits.typing { t.2 = text; }),
+            (TextField::PickFilter, Some(Dialog::Pick(p))) => (p.filter, p.selected) = (text, 0),
+            (TextField::Prompt(i), Some(Dialog::Prompt(p))) => {
+                if let Some(f) = p.fields.get_mut(i) { f.value = text; }
+                self.refresh_prompt();
+            }
             _ => {}
         }
     }
@@ -2469,16 +2810,55 @@ impl Sql {
             RunKind::Selection | RunKind::File => {}
         }
         if ranges.is_empty() { self.notice = Some("No statement to run here".into()); return; }
-        let Some(link) = self.connection_of(&file).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)) else { return };
-        let (link, name) = (link.serial, link.connection.name.clone());
+        let statements = ranges.into_iter().map(|r| (r.start + offset..r.end + offset, part.get(r).unwrap_or_default().to_owned())).collect();
+        let _ = now;
+        self.launch(Waiting { file, key: snapshot.key(), statements, values: None }, false);
+    }
+
+    /// Runs `waiting`'s statements: first asking for its bind parameters' values, then, on a Production connection
+    /// allowing writes, whether to run statements that may write (unless `confirmed`).
+    fn launch(&mut self, mut waiting: Waiting, confirmed: bool) {
+        let Some(connection) = self.connection_of(&waiting.file).cloned() else { return };
+        let Some(link) = self.links.iter().find(|l| l.connection.id == connection.id) else { return };
+        if waiting.values.is_none() {
+            let names: Vec<String> = waiting.statements.iter().flat_map(|(_, sql)| params::placeholders(sql, connection.kind)).map(|p| p.name).fold(Vec::new(), |mut v, n| {
+                if !v.contains(&n) { v.push(n); }
+                v
+            });
+            if !names.is_empty() {
+                self.ask_parameters(waiting, names);
+                return;
+            }
+        }
+        if let Some(values) = &waiting.values {
+            let kind = connection.kind;
+            for (_, sql) in &mut waiting.statements {
+                let found = params::placeholders(sql, kind);
+                *sql = params::substitute(sql, &found, |name| values.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()));
+            }
+        }
+        if !confirmed && connection.production && link.writes && waiting.statements.iter().any(|(_, sql)| !export::plain_read(sql)) {
+            let n = waiting.statements.len();
+            let note = format!("{} is tagged Production and allows writes. {} may change its data.", connection.name,
+                if n == 1 { "The statement".to_owned() } else { format!("Some of the {n} statements") });
+            self.dialog = Some(Dialog::Prompt(Prompt { kind: PromptKind::ConfirmRun(waiting), title: format!("Run on {}?", connection.name), note,
+                fields: Vec::new(), focus: 0, submit: "Run" }));
+            return;
+        }
+        let now = (self.config.clock)();
+        let (link, name, kind) = (link.serial, link.connection.name.clone(), connection.kind);
         let first = self.serial + 1;
-        let statements = ranges.into_iter().map(|r| {
+        let sort = self.next_sort.take().filter(|(f, ..)| *f == waiting.file).map(|(_, c, asc)| (c, asc));
+        let statements = waiting.statements.into_iter().enumerate().map(|(i, (range, sql))| {
             self.serial += 1;
-            let sql = part.get(r.clone()).unwrap_or_default().to_owned();
-            Statement::new(self.serial, r.start + offset..r.end + offset, sql)
+            let mut s = Statement::new(self.serial, range, sql);
+            s.source = table::source_of(&s.sql, kind);
+            if i == 0 { s.view.sort = sort; }
+            s
         }).collect();
+        let file = waiting.file;
         if let Some(old) = self.results.insert(file.clone(), Results { statements, shown: 0, connection: name, total: None }) { self.close(&old); }
-        self.mark = Some((file.clone(), 0..0, snapshot.key()));
+        self.mark = Some((file.clone(), 0..0, waiting.key));
         self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: None });
         self.send_next();
     }
@@ -2531,6 +2911,7 @@ impl Sql {
         // A Stop or an error that aborted the write transaction: only Rollback goes on.
         let aborted = self.links.iter().any(|l| l.serial == run.link && l.tx == Tx::Aborted);
         self.notice = Some(if aborted { format!("{notice}; the transaction was aborted: Rollback") } else { notice });
+        if !run.stopping && !run.failed { self.auto_commit(run.link); }
     }
 
     /// Ends the run at once (its file closed): the running statement is interrupted and the rest skipped.
@@ -2564,6 +2945,7 @@ impl Sql {
             self.notice = Some("Stopping the export…".into());
             return;
         }
+        if self.stop_work() { return; }
         let Some(run) = &mut self.run else {
             // Nothing else: the shown result's fetch.
             if !stopped && let (Some(link), Some(s)) = (self.result_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
@@ -2587,7 +2969,7 @@ impl Sql {
                 | Event::Catalog { connection, .. } | Event::Transaction { connection, .. } => *connection,
             Event::Read { .. } => {
                 let Event::Read { connection, request, tables } = event else { return };
-                self.compared(connection, request, tables);
+                if self.reads.contains_key(&request) { self.read_done(connection, request, tables); } else { self.compared(connection, request, tables); }
                 return;
             }
             Event::Exported { .. } => {
@@ -2622,6 +3004,8 @@ impl Sql {
             }
         };
         let Some(at) = self.links.iter().position(|l| l.serial == serial) else { return };
+        // Apply's and an import's own statements.
+        let event = match self.work_event(event) { Some(event) => event, None => return };
         let sent = self.run.as_ref().filter(|r| r.link == serial).and_then(|r| r.sent).map(|(id, _)| id);
         match event {
             Event::Catalog { request, catalog, .. } => {
@@ -2685,9 +3069,14 @@ impl Sql {
                 let keep = s.rows.add(rows, more);
                 s.reorder();
                 let (count, sql) = (s.changes.unwrap_or(s.rows.len() as u64), s.sql.clone());
+                let all = s.fetch_all && keep;
+                if !keep { s.fetch_all = false; }
                 // A result past its bound, or one Stop already closed, ends its cursor.
                 if more && !keep { self.links[at].db.close(statement); }
                 if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
+                // Its table, described once, makes it editable.
+                if first { self.describe_result(at, statement); }
+                if all { self.fetch_next(at, statement); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
             Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } => {}
@@ -2698,6 +3087,7 @@ impl Sql {
                 if !running {
                     // A fetch that failed or was stopped: the rows fetched stay.
                     s.fetching = false;
+                    s.fetch_all = false;
                     s.rows.more = false;
                     self.notice = Some(match restarted(&error) {
                         Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
