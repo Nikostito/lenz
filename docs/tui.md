@@ -15,8 +15,16 @@ inside Lenz Code's whole view:
   OS keyring under service `lenz-sql`; **plaintext**, `secrets.toml` beside the list, written readable by the user
   only, with a warning under the choice; **none**, not for Redshift), the password (shown as dots, empty on Edit to keep the stored
   one) and TLS (**verify-full**, the default, with an optional CA file; **require**, encrypted without checking the
-  certificate; **disable**). Every kind has **Production** (no/yes): yes is written as `production = true` and
-  tags the connection (below). Fields with choices step with Left/Right/Space, or a click on the focused field in the
+  certificate; **disable**) and an optional **SSH tunnel** (host, user, port 22 by default, key file: the system's
+  `ssh` forwards a free local port with `BatchMode`, so only your keys or agent sign in, never a typed password; TLS
+  still checks the server's own name). Its **Database** field lists the server's databases (F4 or Alt+Down, or the
+  ▾ beside it in the GUI) after signing in as Test does, to `postgres` (Redshift: `dev`) while the field is empty.
+  Every kind has **Production** (no/yes): yes is written as `production = true` and tags the connection (below);
+  **Colour** (none, red, orange, yellow, green, blue, purple; `color = …`) draws the connection's panel row, and the
+  results heading (a stripe in the GUI, its name in the terminal), in that colour; **Transactions** (manual or auto;
+  `auto_commit = true`) commits each run, Apply and import at its end once writes are allowed. The form is in parts
+  under headings (Connection, Sign-in, Encryption, SSH tunnel, Safety, Consoles folder): the GUI shows the kinds as
+  cards with a badge and what each reaches, the terminal the kind's line with the same words. Fields with choices step with Left/Right/Space, or a click on the focused field in the
   GUI, and take no typing. Passwords never go into the list, a notice or the history; Delete removes the stored one.
   `statement_timeout` (for example `"30s"`; milliseconds on Redshift) is a list key only. Read-only, each PostgreSQL statement runs alone in
   its own `READ ONLY` transaction, paged through a cursor, and `COPY … TO` is refused before it is sent; Stop sends the server's
@@ -65,8 +73,11 @@ inside Lenz Code's whole view:
   expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
   offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
   keys. A connection's row has a menu (right-click, or Shift+F10 on it; also the Menu key, in a terminal only where it
-  reports that key): Edit Connection…, New Console, Refresh Schema, Allow Writes…, Read-Only and Delete
-  Connection…, each on that row's connection, refused
+  reports that key): Edit Connection…, New Console, Refresh Schema, **Choose Schemas…** (a server's: checkboxes,
+  Space or Enter toggling one, "All schemas" all of them; hidden schemas leave the tree, kept in `panel.json`, and the
+  Schema row says "2 of 5 schemas"), Allow Writes…, Read-Only, Delete Connection… and Import CSV as New Table…, each
+  on that row's connection; a table's row adds Open Table, Object Details, Generate SELECT / INSERT / UPDATE / DELETE /
+  DDL and Import CSV… first (a view's, Open Table, Object Details, Generate SELECT and DDL), refused
   rows with their reasons (the terminal dims them; the reason is the notice once picked). The GUI opens it at the
   pointer and the terminal at the clicked cell, both inside the window; from a key, under the row. Its pencil mark
   (under the pointer, or on the selected row) and F2 open the connection's form without the chooser; F2 rather than
@@ -75,7 +86,13 @@ inside Lenz Code's whole view:
   becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
   Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
 - **Run Statement** (Ctrl+Enter in the GUI, F9 in the terminal) runs the selection, split into statements, or the
-  statement at the caret (between statements, the one before it); **Run File** (Ctrl+Shift+Enter, Shift+F9) runs
+  statement at the caret (between statements, the one before it); when the caret is inside a CTE or a subquery of
+  that statement, a list offers the whole statement, the CTE (by its name) or the subquery, outermost first (the run
+  key again, or Enter, runs the choice; an edit of the file since makes it stale); a statement with **bind parameters**
+  (`?`, `?1`, `$1`, `$name`, `:name`, `@name`, found by the dialect's tokenizer, so none in strings, comments or
+  dollar-quoted bodies; PostgreSQL's `?` is its JSON operator) asks for their values first, typed as SQL (`42`,
+  `'text'`, `NULL`) and offered again next time; the statement runs with them in its text, as its tab and history
+  show it. Statements that may write on a **Production** connection allowing writes ask before they run. **Run File** (Ctrl+Shift+Enter, Shift+F9) runs
   every statement top to bottom and stops at the first error; **Stop** (Ctrl+F2) ends the running statement and
   skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
   the statement and time while one runs, and the running statement is marked in the editor until it ends or the
@@ -85,19 +102,37 @@ inside Lenz Code's whole view:
   stopped or skipped; pointing at it in the GUI says which). Clicking ▶ runs that statement alone without moving the
   caret (refused, with the reason, while a run is in progress); clicking an outcome shows its result tab. Marks move
   with lines added above; an edit inside a statement returns it to ▶. A file without statements has no column.
-- The results pane under the editor shows the active file's last run, a tab per statement: a table (names with
+- The results pane under the editor shows the active file's last run: a strip of tabs, one per statement, the shown
+  one marked (the GUI lights it in the window's background with an accent bar; each tab names its outcome and the
+  statement, in full under the pointer), and a toolbar (GUI: raised buttons with icons from the bundled Codicons font,
+  so no Nerd Font is needed, words dropped in a narrow pane, each naming its command, key or reason under the pointer;
+  terminal: the heading's marks and words): Run, Run File, Stop, Table | Chart, Filter, Export, Apply and Discard
+  while edits wait, then Maximize, the Panel and the command menu. The pane's height is a share of the window, dragged
+  by its edge (lit under the pointer in the GUI) and kept in `panel.json`; **Maximize / Restore Results** (F7, the
+  toolbar's button, a double click on the edge in the GUI) gives it the room and back. Each result is a table (names with
   dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
-  view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
-  times. Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
+  view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (`v`, Enter on a result that
+  does not edit, the cell's text, its JSON indented, or its bytes in hexadecimal with their text: Tab steps,
+  `c` copies, `e` types a new value); statement and fetch times; **Fetch All** (`A`, or the summary's button in the
+  GUI) fetches every page up to the bound and **Count Rows** (`#`, or its button) counts the whole result, the summary
+  then saying "500+ of 12,345 rows". Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
   values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
   when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
-  caret.
+  caret. **Save as Snippet…** keeps the selection or the statement at the caret under a name, for every connection,
+  in `$XDG_CONFIG_HOME/lenz-sql/snippets.json`; **Snippets…** lists them (typing narrows by name or text), Enter
+  inserts one at the caret and Delete removes the selected one while the filter is empty. **Format SQL** rewrites the
+  selection or the statement at the caret (clauses on their own lines, a SELECT's columns one a line, AND/OR in
+  conditions, subqueries indented, SQL's words in capitals; strings, quoted names and comments as they were) as one
+  undoable edit. **Explain Plan** shows the plan of the selection or the statement at the caret: SQLite's EXPLAIN
+  QUERY PLAN as a tree, the servers' and DuckDB's text as given. The editor completes table names after FROM and
+  columns, qualified or not, from the connection's schema.
 - Selection and copy: a click selects a value, Shift+click, Shift+arrows or a drag a rectangle, a row number its
   row, Ctrl+A every fetched value; the wheel scrolls without changing it, and sorting or filtering narrows it to the
   cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
-  copies in the terminal too, through OSC 52.
+  copies in the terminal too, through OSC 52. **Copy As…** (F7) copies it as CSV, TSV, JSON, JSON Lines, Markdown,
+  HTML or SQL INSERT (named for the result's table when it has one).
 - Charts: the results heading's **Table | Chart** toggle (**Show Chart** and **Show Table** in F7, `c` in the grid)
   draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
   kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
@@ -111,9 +146,11 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
   the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
   with every category label that fits and a column marking the pointer.
-- Export: **Export Result…** (F7, `e` in the grid, or the results heading's **CSV** button, which opens it with CSV
-  and its path chosen, so Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
-  booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
+- Export: **Export Result…** (F7, `e` in the grid, or the toolbar's **Export** button; CSV and its path chosen, so
+  Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers, booleans and NULL typed), JSON
+  Lines, Markdown (a pipe table), HTML (a standalone page), SQL INSERT statements (named for the file) or Excel
+  (XLSX, streamed: a bold, frozen header row, numbers as numbers, at most 1,048,575 rows and 32,767 characters a
+  cell). The file path is typed in the dialog (`~/` is the home folder; the home folder is
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
   SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
@@ -134,7 +171,41 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
   open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
   colour, the status says "Production", and Allow Writes on it asks for the connection's name: a wrong name or Esc
-  leaves it read-only.
+  leaves it read-only; then statements that may write, Apply and an import ask before they run.
+- Table views: **Open Table** (F4 in the panel, a double click on a table or view row in the GUI, a second click in
+  the terminal, or its row menu) opens the table in a file of its own, `<consoles>/<connection>/.tables/<name>.sql`,
+  holding `SELECT * FROM <table>;`, and runs it; the grid takes the keys. Its text is SQL like any console's: add a
+  WHERE or ORDER BY and run it again. While its result has rows left to fetch, sorting by a column rewrites its
+  ORDER BY and runs it again, so the order is the whole table's; once all are fetched the sort is the grid's own.
+- Editing: a result of one table's own columns (`SELECT` of `*` or column names, one table without joins, no
+  DISTINCT, GROUP BY, HAVING, WITH or set operation) is matched to its table once that is described, and edits its
+  rows when the table has a primary key the result shows; otherwise the reason is the notice (a view, no key, the
+  key left out, a computed column, binary values). Enter or F2 types in the cursor's cell (the GUI draws the field in
+  it), Enter, Tab, Up or Down keep the value (Tab and the arrows then move), Esc drops it; `n` stages NULL (refused on
+  a NOT NULL column), Delete marks the selected rows for deletion and unmarks them, `u` reverts the selection's edits,
+  **Discard All Edits** drops them. A typed value takes the kind of the one it replaces when it reads as one. Staged
+  values show tinted (GUI) or underlined in the strings' colour (terminal), rows to delete struck through in the
+  error colour, and the summary counts edited rows. **Apply Edits** (Ctrl+S in the grid; the run key, Ctrl+Enter or
+  F9, while edits wait; the toolbar's Apply) needs writes allowed and sends each changed row's UPDATE, then each
+  deleted row's DELETE, by the primary key's fetched values, in the connection's transaction: Commit or Rollback ends
+  it (or auto-commit does). A row the table no longer has as fetched changes nothing; its edits stay staged and the
+  notice counts it. Applied values replace the fetched ones; deleted rows leave the result.
+- Object Details (F3 in the panel, its row menu, or F7 on a result of one table) shows a table's or view's columns
+  (type, NOT NULL, default, primary-key position, references), foreign keys, indexes, other constraints and DDL: the
+  database's own (SQLite, DuckDB, a PostgreSQL view's definition) or one put together from the catalog (a PostgreSQL
+  table). **Go to Referenced Row** (`g`) opens the rows the cursor's foreign key references in a table view of the
+  referenced table, with a WHERE on its key; Lenz Code's Back returns to the earlier file. **Generate SQL** writes a
+  table's SELECT, INSERT, UPDATE (by its key), DELETE or DDL, its values as `:column` parameters, at the caret of the
+  active console when it runs on that connection, else onto the clipboard.
+- **Find Table or Column…** (F7) lists the tables and views of every schema read so far, and with a filter typed their
+  columns too; choosing one selects it in the Database panel, expanding what leads to it (and showing a hidden
+  schema).
+- **Import CSV…** (a table's row menu, F7) and **Import CSV as New Table…** (a connection's) read a CSV or TSV file
+  (delimiter found from its first line, or chosen; a header row or not; empty fields as NULL or empty text) a record
+  at a time, quoted fields with line breaks included, and insert 200 rows a statement into the table's columns
+  matched by header name (any case) or position, as text the database casts; the form names each file column's
+  target before it starts. A new table gets a TEXT column per header name. Writes must be allowed; the rows go in the
+  connection's transaction; Stop ends the import between statements.
 - Schema compare: **Compare Schemas…** (F7) picks a left and right side with Left/Right: two connections, or a
   connection and a folder of `.sql` files (typed or pasted; `~/` is the home folder, a relative path starts there).
   Each connection's schema is read on its own worker, in a read-only transaction on PostgreSQL (a savepoint, rolled
@@ -154,10 +225,15 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   Redshift's constraints, distribution and sort keys, encodings and function bodies. A folder side must use the same layout. A side with a write transaction open is refused
   until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
-  stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
-  filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
-- Text fields: the connection form's, Export's path, Compare's folder, Allow Writes' name, Query History's filter and
-  the grid's filter keep a caret and a selection in the shared field model, as Lenz Code's popups do: Left/Right,
+  stays on its keys; each row names its key, and a key that works in one place only ("Ctrl+S in the grid", "F4 in
+  the panel"). F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
+  filter, `f` fetch, `A` fetch all, `#` count, `v` value, Enter or F2 edit, `n` NULL, Delete delete rows, `u` revert,
+  `g` referenced row, Ctrl+S apply, `[` `]` tabs, Esc back). The list dialogs (Find, Snippets, Copy As) take typing
+  in their filter and Up/Down/Enter; the form dialogs (bind parameters, a snippet's name, an import, a Production
+  question) move with Tab, Shift+Tab, Up and Down, step a choice with Left/Right/Space, submit with Enter and close
+  with Esc; both take clicks in both adapters. A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
+- Text fields: the connection form's, Export's path, Compare's folder, Allow Writes' name, Query History's filter,
+  the list dialogs' filters, the form dialogs' fields, the cell being typed in and the grid's filter keep a caret and a selection in the shared field model, as Lenz Code's popups do: Left/Right,
   Home/End, Ctrl+Left/Right by word, Shift to select, Ctrl+A, Ctrl+C, Ctrl+X, Delete and Ctrl+Backspace; a click
   places the caret, a double click selects a word, a triple click all of it, and a drag selects. Typing reaches
   Export's path and Compare's folder from any row; the arrows, Home and End move their caret only on their own row
@@ -177,15 +253,18 @@ A result with rows left keeps its cursor open for Fetch More until it is fetched
 closes: meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal
 mode (not WAL) makes writers in other programs wait.
 
-Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions, and
-activating a table inserts nothing; the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
+Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions (Object
+Details shows a table's); rows cannot be added in the grid (Generate INSERT writes the statement); a result edits
+only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
-connection's name, so a rename starts a new one; the terminal's dialogs other than the connection form take the pointer only in the text field taking the keys, so
-a click cannot choose one of their rows; Ctrl+Enter reaches the terminal app only where the terminal
+connection's name, so a rename starts a new one; the terminal's list dialogs other than Find, Snippets and Copy As, and the connection form, take the pointer only in
+the text field taking the keys, so a click cannot choose one of their rows; the terminal shows no tooltips; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
 roll it back without asking;
-a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. The results pane
+a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. DuckDB's Object
+Details, Explain and editing queries (`duckdb_columns()`, `duckdb_constraints()` and friends) have not been run here,
+for want of the `duckdb` CLI; SSH tunnels have been checked only against a failing `ssh`, not a live bastion. The results pane
 uses Lenz Code's theme. About shows text without the logo.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,

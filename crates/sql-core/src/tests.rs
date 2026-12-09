@@ -311,6 +311,16 @@ fn a_console_completes_from_its_connections_schema() {
     f.settle(|_, e| e.state().completion().is_some());
     let labels: Vec<_> = f.editor.state().completion().unwrap().rows().map(|r| r.label.clone()).collect();
     assert!(labels.iter().any(|l| l == "t"), "{labels:?}");
+    // A column of the table named in FROM, after a qualifier too.
+    for (n, (text, want)) in [("select * from t where la", "label"), ("select t. from t", "x")].into_iter().enumerate() {
+        f.open(&console.with_file_name(format!("complete {n}.sql")), text);
+        f.caret(if text.ends_with("la") { text.len() } else { "select t.".len() });
+        f.editor.dispatch(Code::Complete);
+        f.settle(|_, e| e.state().completion().is_some());
+        let labels: Vec<_> = f.editor.state().completion().unwrap().rows().map(|r| r.label.clone()).collect();
+        assert!(labels.iter().any(|l| l == want), "{text}: {labels:?}");
+        f.editor.dispatch(Code::CloseCompletion);
+    }
 }
 
 #[test]
