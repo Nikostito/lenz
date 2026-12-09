@@ -1609,7 +1609,7 @@ impl SqlWindow {
         // the icons and drops the words; every button names itself and its key under the pointer.
         // Apply and Discard, while edits wait, need the room of two more buttons.
         let edited = results.and_then(Results::shown).is_some_and(|s| !s.edits.is_empty());
-        let compact = pane_w < if edited { 128.0 } else { 90.0 } * lenz_gpui::cell_w(self.font_size);
+        let compact = pane_w < if edited { 145.0 } else { 90.0 } * lenz_gpui::cell_w(self.font_size);
         let maximized = self.sql.panel().maximized();
         let separator = || div().flex_none().w(px(1.0)).h(px(self.line_h() * 0.8)).mx_1().bg(color(palette.border));
         let toolbar = div()
