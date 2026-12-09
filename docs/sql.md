@@ -45,21 +45,33 @@ colour of that kind of literal, with the type dimmed at the row's end.
 To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**, **New
 Console**, **Refresh Schema**, **Choose Schemas…** (tick the server schemas the panel shows), **Allow Writes…**,
 **Read-Only**, **Delete Connection…** and **Import CSV as New Table…**. A table's row menu adds **Open Table**,
-**Object Details** (columns, keys, foreign keys, indexes, constraints and DDL; F3), **Generate SELECT / INSERT /
-UPDATE / DELETE / DDL** and **Import CSV…**. **Find Table or Column…** (F7) searches every schema read so far. The pencil at the end of
-a connection's row (under the pointer, or on the selected row) and F2 open its form directly.
+**Object Details** (columns, keys and indexes, and DDL, a page each, the DDL highlighted; F3), **Generate SELECT /
+INSERT / UPDATE / DELETE / DDL** and **Import CSV…**. **Find Table or Column…** (F7) searches every schema read so
+far. The pencil at the end of a connection's row (under the pointer, or on the selected row) and F2 open its form
+directly. A column's row notes its place in the primary key or the table it references. The panel's title has
+**Refresh Schema**, **Collapse All**, **Find**, **Add Connection** and hide.
+
+**Schema Diagram** (F7) draws the connection's tables with their columns and a line for each foreign key (in the
+terminal, each reference names what it references); a double click or Enter opens a table. **Sessions…** lists a
+PostgreSQL server's sessions, to cancel a query (Enter) or end a session (Delete). **Compare Data…** compares the
+selected table's rows with the same table on another connection in Lenz Diff.
 
 ## Running and results
 
 Each statement gets a **run gutter** control on its first line: ▶ runs that statement alone, and after a run the
 control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicking an outcome shows its result.
 
-The **results pane** has a tab per statement of the last run, the shown one marked, and a toolbar with Run, Run
-File, Stop, Table | Chart, Filter and Export, then Maximize (the pane's height is kept, and its edge drags it). Each
+The **F7 menu** groups the commands under headings and narrows as you type; each row shows its key.
+
+The **results pane** has a tab per statement of the last run, named for its table or its statement, the shown one
+marked, with a × to close it, and a toolbar with Run, Run File, Stop, Table | Chart, Filter and Export, then Maximize (the pane's height is kept, and its edge drags it). Each
 tab is a table fetched 500 rows at a time (Fetch More, or moving past the last row), bounded at 200,000 rows or
 64 MiB, with view-only sort and filter and a value viewer.
 NULL is dimmed and distinct from empty text. Select values by click, drag or Shift+arrows and copy them as
-tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). The toolbar's **Table |
+tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal); the summary adds the
+selection's count, sum, mean, least and greatest. `=` keeps the rows holding the cursor's value in its column and
+`F` asks for text a column must hold; **Clear Column Filters** drops them. A right-click on a value (Shift+F10 from
+the keys) opens the grid's menu. The toolbar's **Table |
 Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
 the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
 Y columns are listed in their series' colours. **Export Result…**, or the toolbar's **Export** button, writes CSV,
@@ -81,8 +93,10 @@ header click sorts on the server while rows remain to fetch.
 
 A result of one table's own columns, when the table has a primary key the result shows, edits its rows: Enter or F2
 types in a cell (Enter, Tab or an arrow keeps the value), `n` sets NULL, Delete marks rows for deletion, `u` reverts
-the selection. Edits stay marked until **Apply Edits** (Ctrl+S, or the run key in the grid) sends them by key in the
-connection's transaction, which needs **Allow Writes…** first; Commit or Rollback ends it. **Go to Referenced Row**
+the selection. **Insert Row** (Insert) adds a row and **Duplicate Row** (`D`) copies the cursor's one. Edits stay
+marked until **Apply Edits** (Ctrl+S, or the run key in the grid) sends them by key in the connection's transaction,
+which needs **Allow Writes…** first (the toolbar offers it where Apply goes); Commit or Rollback ends it. **Preview
+Pending Changes** (`P`) shows the statements Apply would send. **Go to Referenced Row**
 (`g`) follows a foreign key to the row it references.
 
 ## Writing

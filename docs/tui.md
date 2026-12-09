@@ -66,8 +66,12 @@ inside Lenz Code's whole view:
   `console 2.sql` and so on. Its **Schema** lists tables and views with their columns and types (on PostgreSQL,
   under their schema), read on the
   connection's worker when first expanded and again on **Refresh Schema** (F7); a reply to an earlier read is
-  dropped. Alt+1 shows the panel with the keys, or hides it when it has them (also the pane's **Panel** button and
-  the × in the panel's title; the + there runs Add Connection…); hidden, it gives Lenz Code's view the width. Keys
+  dropped. A column of a described table notes its place in the primary key ("PK · INTEGER") or what it references
+  ("→ customers · INTEGER"). Alt+1 shows the panel with the keys, or hides it when it has them (also the pane's
+  **Panel** button and the × in the panel's title); hidden, it gives Lenz Code's view the width. The title's buttons
+  are Refresh Schema, **Collapse All** (every node but the connections), Find Table or Column, Add Connection and
+  hide, each dimmed while it cannot run; a narrow panel keeps the last two (the terminal draws ↻ ⊟, a Nerd Font
+  search glyph, + and ×). Keys
   in it: arrows, Home/End, Page Up/Down, Left/Right to collapse or expand, Enter to activate, typing to speed
   search, Esc back to the editor. **Select Opened Console** reveals the active console. A click on a chevron
   expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
@@ -103,17 +107,23 @@ inside Lenz Code's whole view:
   caret (refused, with the reason, while a run is in progress); clicking an outcome shows its result tab. Marks move
   with lines added above; an edit inside a statement returns it to ▶. A file without statements has no column.
 - The results pane under the editor shows the active file's last run: a strip of tabs, one per statement, the shown
-  one marked (the GUI lights it in the window's background with an accent bar; each tab names its outcome and the
-  statement, in full under the pointer), and a toolbar (GUI: raised buttons with icons from the bundled Codicons font,
+  one marked (the GUI lights it in the window's background with an accent bar; each tab names its outcome and its
+  table for a table's rows, else its statement cut short, the statement in full under the pointer; a failed one in
+  the error colour). **Close Result** drops a tab, closing its cursor: its × (on the shown tab, and in the GUI on
+  another under the pointer). With no connection yet, the empty pane offers an **Add Connection…** button. And a
+  toolbar (GUI: raised buttons with icons from the bundled Codicons font,
   so no Nerd Font is needed, words dropped in a narrow pane, each naming its command, key or reason under the pointer;
-  terminal: the heading's marks and words): Run, Run File, Stop, Table | Chart, Filter, Export, Apply and Discard
-  while edits wait, then Maximize, the Panel and the command menu. The pane's height is a share of the window, dragged
+  terminal: the heading's marks and words): Run, Run File, Stop, Table | Chart, Filter, Export, Apply (while the
+  result's connection is read-only, **Allow Writes…** in its place), Preview and Discard while edits wait, then
+  Maximize, the Panel and the command menu. The pane's height is a share of the window, dragged
   by its edge (lit under the pointer in the GUI) and kept in `panel.json`; **Maximize / Restore Results** (F7, the
   toolbar's button, a double click on the edge in the GUI) gives it the room and back. Each result is a table (names with
   dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
-  view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (`v`, Enter on a result that
+  view-only sort and filter; NULL dimmed and distinct from empty text; a header marks a primary-key column (a key in the
+  GUI, `PK` in the terminal), a reference (a link, `FK`; its table under the pointer in the GUI), a column filter (a
+  funnel, `▿`) and a computed column (its name in italics); a value viewer (`v`, Enter on a result that
   does not edit, the cell's text, its JSON indented, or its bytes in hexadecimal with their text: Tab steps,
-  `c` copies, `e` types a new value); statement and fetch times; **Fetch All** (`A`, or the summary's button in the
+  `c` copies, `e` types a new value; JSON highlighted in the theme's syntax colours); statement and fetch times; **Fetch All** (`A`, or the summary's button in the
   GUI) fetches every page up to the bound and **Count Rows** (`#`, or its button) counts the whole result, the summary
   then saying "500+ of 12,345 rows". Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
@@ -129,10 +139,19 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   columns, qualified or not, from the connection's schema.
 - Selection and copy: a click selects a value, Shift+click, Shift+arrows or a drag a rectangle, a row number its
   row, Ctrl+A every fetched value; the wheel scrolls without changing it, and sorting or filtering narrows it to the
-  cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
+  cursor's value. A selection of more than one value adds to the summary how many it holds and, of its numbers, their
+  sum, mean, least and greatest ("12 selected · Σ 340 · avg 28.3 · min 1 · max 99"). Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
   copies in the terminal too, through OSC 52. **Copy As…** (F7) copies it as CSV, TSV, JSON, JSON Lines, Markdown,
   HTML or SQL INSERT (named for the result's table when it has one).
+- Column filters: **Filter by This Value** (`=`) keeps the rows whose cursor column shows exactly the cursor's value
+  (NULL: the NULLs); **Filter This Column…** (`F`) asks for text the column must hold (case ignored), `=text` for
+  exactly it or `NULL`; each column keeps one, together with the result's filter, and **Clear Column Filters** drops
+  them. The summary says how many rows they show; rows to insert stay in view whatever they hold.
+- The grid's menu (a right-click on a value, which selects it unless the selection holds it; Shift+F10 or the Menu
+  key under the cursor): Copy, Copy with Headers, Copy As…, View Value, Filter by This Value, Filter This Column…,
+  Clear Column Filters, Edit Value, Set to NULL, Insert Row, Duplicate Row, Delete Rows, Revert Selected Edits, Go to
+  Referenced Row and Export Result…, each with its key in the grid, a row that cannot run dimmed with its reason.
 - Charts: the results heading's **Table | Chart** toggle (**Show Chart** and **Show Table** in F7, `c` in the grid)
   draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
   kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
@@ -183,20 +202,41 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   key left out, a computed column, binary values). Enter or F2 types in the cursor's cell (the GUI draws the field in
   it), Enter, Tab, Up or Down keep the value (Tab and the arrows then move), Esc drops it; `n` stages NULL (refused on
   a NOT NULL column), Delete marks the selected rows for deletion and unmarks them, `u` reverts the selection's edits,
-  **Discard All Edits** drops them. A typed value takes the kind of the one it replaces when it reads as one. Staged
-  values show tinted (GUI) or underlined in the strings' colour (terminal), rows to delete struck through in the
-  error colour, and the summary counts edited rows. **Apply Edits** (Ctrl+S in the grid; the run key, Ctrl+Enter or
-  F9, while edits wait; the toolbar's Apply) needs writes allowed and sends each changed row's UPDATE, then each
-  deleted row's DELETE, by the primary key's fetched values, in the connection's transaction: Commit or Rollback ends
+  **Discard All Edits** drops them. **Insert Row** (Insert) adds a row after the fetched ones and types in its first
+  cell; **Duplicate Row** (`D`) adds a copy of the cursor's row with its key left NULL to type; a NULL left in a new
+  row is the table's default (its column is left out of the INSERT). A typed value takes the kind of the one it
+  replaces when it reads as one; in a NULL cell, or a new row's, the kind of the column's values, else of its
+  declared type. Staged values show tinted (GUI) or underlined in the strings' colour (terminal), rows to delete
+  struck through in the error colour, rows to insert in the added files' colour, and the summary counts edited rows
+  and rows to insert. **Preview Pending Changes** (`P`, or the toolbar's Preview) shows the statements Apply would
+  send, highlighted. **Apply Edits** (Ctrl+S in the grid; the run key, Ctrl+Enter or F9, while edits wait; the
+  toolbar's Apply) needs writes allowed and sends each changed row's UPDATE, then each deleted row's DELETE, by the
+  primary key's fetched values, then each new row's INSERT, in the connection's transaction: Commit or Rollback ends
   it (or auto-commit does). A row the table no longer has as fetched changes nothing; its edits stay staged and the
   notice counts it. Applied values replace the fetched ones; deleted rows leave the result.
+- Paged dialogs: Object Details, Explain Plan and Preview Pending Changes show their text in pages under tabs (Tab,
+  Shift+Tab, Left/Right or a digit turn them, as does a click on a tab), SQL highlighted in the connection's
+  dialect; the arrows, Page Up/Down, Home/End and the wheel scroll it, and the box keeps its longest page's height
+  as the pages turn.
 - Object Details (F3 in the panel, its row menu, or F7 on a result of one table) shows a table's or view's columns
-  (type, NOT NULL, default, primary-key position, references), foreign keys, indexes, other constraints and DDL: the
+  (type, NOT NULL, default, primary-key position, references), its keys and indexes (foreign keys, indexes, other
+  constraints) and DDL, a page each: the
   database's own (SQLite, DuckDB, a PostgreSQL view's definition) or one put together from the catalog (a PostgreSQL
   table). **Go to Referenced Row** (`g`) opens the rows the cursor's foreign key references in a table view of the
   referenced table, with a WHERE on its key; Lenz Code's Back returns to the earlier file. **Generate SQL** writes a
   table's SELECT, INSERT, UPDATE (by its key), DELETE or DDL, its values as `:column` parameters, at the caret of the
   active console when it runs on that connection, else onto the clipboard.
+- **Schema Diagram** (F7) reads the target connection's tables (those its panel shows, up to 60) and draws each with
+  its columns, a key's marked (⚷ in the terminal) and a reference's with an arrow: the GUI as boxes laid out in rows
+  on a canvas with a curve per foreign key to the column it references, the selected table's lit, the wheel
+  scrolling (Shift sideways); the terminal as the tables one under another, each reference followed by what it
+  references. The arrows select a table, Enter (or a double click; a single click selects) opens it as a table view.
+- **Sessions…** (F7, PostgreSQL) lists the server's client sessions: user, database, state and what it waits on,
+  seconds in the query and the query, this session marked and refused. Enter cancels the selected session's query
+  (`pg_cancel_backend`); Delete, with the filter empty, asks, then ends it (`pg_terminate_backend`); the list reads
+  again after each.
+- **Compare Data…** (F7, with a table selected in the panel) picks another connection, writes the table's rows on
+  both as CSV ordered by every column, and opens Lenz Diff on the two files, as Compare Schemas does.
 - **Find Table or Column…** (F7) lists the tables and views of every schema read so far, and with a filter typed their
   columns too; choosing one selects it in the Database panel, expanding what leads to it (and showing a hidden
   schema).
@@ -224,11 +264,15 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
   Redshift's constraints, distribution and sort keys, encodings and function bodies. A folder side must use the same layout. A side with a write transaction open is refused
   until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
-- Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
-  stays on its keys; each row names its key, and a key that works in one place only ("Ctrl+S in the grid", "F4 in
-  the panel"). F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
-  filter, `f` fetch, `A` fetch all, `#` count, `v` value, Enter or F2 edit, `n` NULL, Delete delete rows, `u` revert,
-  `g` referenced row, Ctrl+S apply, `[` `]` tabs, Esc back). The list dialogs (Find, Snippets, Copy As) take typing
+- Keys: F7 opens Lenz SQL's command menu: a filter field (every word typed must be in a command's name; Page Up/Down
+  reach the list's ends while Home and End move the caret), then the commands under their groups' headings (Run,
+  Results, Edit Rows, Database, Connections, Library, Lenz SQL), each with its key at the right, a disabled one with
+  its reason; the box keeps the whole menu's height as it narrows. Lenz Code's own menu stays on its keys; a key
+  that works in one place only says so ("Ctrl+S in the grid", "F4 in the panel"). Every centred dialog has a × at
+  its top right that closes it, as Esc does. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
+  filter, `f` fetch, `A` fetch all, `#` count, `v` value, Enter or F2 edit, `n` NULL, Insert add a row, `D`
+  duplicate, Delete delete rows, `u` revert, `P` preview, `=` and `F` column filters, Shift+F10 the grid's menu, `g`
+  referenced row, Ctrl+S apply, `[` `]` tabs, Esc back). The list dialogs (Find, Snippets, Copy As) take typing
   in their filter and Up/Down/Enter; the form dialogs (bind parameters, a snippet's name, an import, a Production
   question) move with Tab, Shift+Tab, Up and Down, step a choice with Left/Right/Space, submit with Enter and close
   with Esc; both take clicks in both adapters. A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
@@ -241,7 +285,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   ends. A field with choices still steps with Left, Right and Space. The password shows as dots, its caret among
   them, and Copy and Cut there do nothing. The window pastes with Ctrl+V; the terminal pastes with its own paste keys
   (bracketed paste) and Ctrl+V says so; a pasted line break is dropped.
-- The connection form takes the pointer in both: a click in a field focuses it with the caret at the click (a drag
+- The connection form's kind cards show each database's logo in the GUI (rasterized while the form is open and
+  released when it closes; the terminal names the kind); the focus lights a field's row apart from its section's
+  heading. The connection form takes the pointer in both: a click in a field focuses it with the caret at the click (a drag
   from there selects), a click on another row focuses it, a click on the focused Kind or choice row takes its next
   value, and a click on Test, Save or Cancel presses it. A terminal box too narrow for the 15-column labels narrows
   them, then leaves them out, so the focused field keeps at least its value's cells.
@@ -254,8 +300,7 @@ closes: meanwhile later statements on that connection read the same snapshot, an
 mode (not WAL) makes writers in other programs wait.
 
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions (Object
-Details shows a table's); rows cannot be added in the grid (Generate INSERT writes the statement); a result edits
-only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
+Details shows a table's); a result edits only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
 connection's name, so a rename starts a new one; the terminal's list dialogs other than Find, Snippets and Copy As, and the connection form, take the pointer only in
 the text field taking the keys, so a click cannot choose one of their rows; the terminal shows no tooltips; Ctrl+Enter reaches the terminal app only where the terminal
@@ -265,7 +310,8 @@ roll it back without asking;
 a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. DuckDB's Object
 Details, Explain and editing queries (`duckdb_columns()`, `duckdb_constraints()` and friends) have not been run here,
 for want of the `duckdb` CLI; SSH tunnels have been checked only against a failing `ssh`, not a live bastion. The results pane
-uses Lenz Code's theme. About shows text without the logo.
+uses Lenz Code's theme. About shows text without the logo. The terminal's schema diagram lists the tables with their
+references named rather than drawn as lines, and both stop at 60 tables; Sessions is PostgreSQL's only.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the
