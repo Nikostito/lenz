@@ -113,3 +113,18 @@ fn run_and_debug_open_their_choosers_and_evaluate_reads_what_is_typed() {
     a.run(CommandId::EvaluateExpression);
     assert!(a.modal.is_none(), "Evaluate is not offered without a debug session");
 }
+
+#[test]
+fn the_breakpoint_condition_chooser_sets_the_caret_lines_condition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.run(CommandId::EditBreakpointCondition);
+    a.handle(Event::Paste("b > 1".into()));
+    settle(&mut a, |a| a.session.state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains(" Breakpoint Condition ") && screen.contains("Stop only when this is true"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(a.session.state().breakpoints().at(&path, 0).and_then(|b| b.condition.clone()).as_deref(), Some("b > 1"));
+    let buf = buffer(&mut a, 80, 20);
+    assert_eq!(column(&a, &buf), [(0, "◆".to_owned())]);
+}

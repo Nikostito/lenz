@@ -35,6 +35,37 @@ impl Breakpoint {
     }
 }
 
+/// The project file's format version.
+const VERSION: u32 = 1;
+/// The largest project breakpoints file read.
+const MAX_FILE: u64 = 1 << 20;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    v: u32,
+    #[serde(default)]
+    breakpoints: Vec<SavedBreakpoint>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SavedBreakpoint {
+    /// Relative to the project, `/`-separated as the platform writes it.
+    path: String,
+    line: usize,
+    #[serde(default)]
+    anchor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log: Option<String>,
+    #[serde(default = "enabled")]
+    enabled: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
 /// Every breakpoint of a window's session, ordered by file then line, one per line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Breakpoints {
@@ -142,6 +173,62 @@ impl Breakpoints {
         moved
     }
 
+    /// Keep only the breakpoints in files under `root`.
+    pub(crate) fn retain_under(&mut self, root: &Path) {
+        let before = self.list.len();
+        self.list.retain(|b| b.mark.source.starts_with(root));
+        if self.list.len() != before { self.changed() }
+    }
+
+    /// Add `other`'s breakpoints on lines this has none.
+    pub(crate) fn merge(&mut self, other: Breakpoints) {
+        let before = self.list.len();
+        for b in other.list {
+            if self.at(&b.mark.source, b.mark.line).is_none() { self.list.push(b) }
+        }
+        if self.list.len() != before { self.changed() }
+    }
+
+    /// The project file holding `root`'s breakpoints, beside its places file `places`.
+    pub(crate) fn file_beside(places: &Path) -> PathBuf {
+        let stem = places.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        places.with_file_name(format!("{stem}.breakpoints.json"))
+    }
+
+    /// The breakpoints saved in `file` for the project at `root` (none without the file).
+    pub(crate) fn read(file: &Path, root: &Path) -> Result<Breakpoints, String> {
+        let bytes = match std::fs::metadata(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Breakpoints::default()),
+            Err(e) => return Err(e.to_string()),
+            Ok(m) if m.len() > MAX_FILE => return Err(format!("{} is larger than {} KiB", file.display(), MAX_FILE >> 10)),
+            Ok(_) => std::fs::read(file).map_err(|e| e.to_string())?,
+        };
+        let saved: Saved = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        if saved.v != VERSION { return Err(format!("{}: version {} is not one Lenz reads", file.display(), saved.v)) }
+        let mut out = Breakpoints::default();
+        for b in saved.breakpoints {
+            // A path leaving the project is not one of its files.
+            if Path::new(&b.path).components().any(|c| !matches!(c, std::path::Component::Normal(_))) { continue }
+            let mark = Mark { source: root.join(&b.path).into(), line: b.line.min(crate::places::MAX_POSITION), anchor: b.anchor.into(), offset: 0, mnemonic: None, moved: false };
+            out.list.push(Breakpoint { mark, condition: b.condition, log_message: b.log, enabled: b.enabled });
+        }
+        out.changed();
+        Ok(out)
+    }
+
+    /// The breakpoints inside `root` as the project file holds them.
+    pub(crate) fn to_json(&self, root: &Path) -> Vec<u8> {
+        let breakpoints = self.list.iter().filter_map(|b| Some(SavedBreakpoint {
+            path: b.mark.source.strip_prefix(root).ok()?.to_string_lossy().into_owned(),
+            line: b.mark.line,
+            anchor: b.mark.anchor.to_string(),
+            condition: b.condition.clone(),
+            log: b.log_message.clone(),
+            enabled: b.enabled,
+        })).collect();
+        serde_json::to_vec_pretty(&Saved { v: VERSION, breakpoints }).unwrap_or_default()
+    }
+
     /// `source` now reads as `doc` (changed on disk): its breakpoints go to the lines with their text. Whether any
     /// moved.
     pub(crate) fn relocate(&mut self, source: &Path, doc: &TextSnapshot) -> bool {
@@ -221,6 +308,35 @@ mod tests {
         // Another file's edit leaves it alone.
         let other = std::collections::HashSet::from([PathBuf::from("/y.rb")]);
         assert!(b.edited(&other, &typed, &doc("\n"), &[crate::text::TextEdit { range: 0..0, text: "\n".into() }]).is_empty());
+    }
+
+    #[test]
+    fn the_project_file_keeps_them_relative_and_refuses_paths_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("proj");
+        let mut b = Breakpoints::default();
+        b.toggle(&root.join("app/x.rb"), &doc("a\nb\n"), 1);
+        b.update(&root.join("app/x.rb"), 1, |b| b.condition = Some("x".into()));
+        b.toggle(Path::new("/elsewhere/y.rb"), &doc("a\n"), 0);
+        let file = Breakpoints::file_beside(&dir.path().join("0123.json"));
+        assert_eq!(file.file_name().unwrap(), "0123.breakpoints.json");
+        std::fs::write(&file, b.to_json(&root)).unwrap();
+        let read = Breakpoints::read(&file, &root).unwrap();
+        assert_eq!(read.all().len(), 1, "only the project's own");
+        assert_eq!((read.all()[0].mark.source.as_ref(), read.all()[0].line(), read.all()[0].condition.as_deref(), &*read.all()[0].mark.anchor), (root.join("app/x.rb").as_path(), 1, Some("x"), "b"));
+        std::fs::write(&file, r#"{"v":1,"breakpoints":[{"path":"../out.rb","line":0},{"path":"/etc/x.rb","line":0},{"path":"ok.rb","line":2}]}"#).unwrap();
+        let read = Breakpoints::read(&file, &root).unwrap();
+        assert_eq!(read.all().iter().map(|b| b.mark.source.to_path_buf()).collect::<Vec<_>>(), [root.join("ok.rb")]);
+        assert!(read.all()[0].enabled);
+        std::fs::write(&file, r#"{"v":9}"#).unwrap();
+        assert!(Breakpoints::read(&file, &root).is_err());
+        assert!(Breakpoints::read(&dir.path().join("none.json"), &root).unwrap().is_empty());
+        let mut mine = Breakpoints::default();
+        mine.toggle(&root.join("ok.rb"), &doc("1\n2\n3\n"), 0);
+        mine.merge(read.clone());
+        assert_eq!(mine.all().len(), 2, "another line of the same file is added");
+        mine.merge(read);
+        assert_eq!(mine.all().len(), 2, "the same file and line is not added twice");
     }
 
     #[test]

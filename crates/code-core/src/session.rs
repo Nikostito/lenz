@@ -652,6 +652,12 @@ pub enum Command {
     Debug(DebugCommand),
     /// Stop the debugger on every exception raised (remembered).
     SetStopOnExceptions(bool),
+    /// The condition (`None`: none) of the breakpoint on the active file's caret line, adding one there if needed.
+    SetBreakpointCondition(Option<String>),
+    /// Make the caret line's breakpoint a logpoint printing this (`None`: a breakpoint again), adding one if needed.
+    SetLogpoint(Option<String>),
+    /// Enable or disable the breakpoint on the caret's line.
+    ToggleBreakpointEnabled,
     /// Open the project's `.lenz/run.toml`, creating it with the detected configurations.
     EditRunConfigurations,
     /// A message from the adapter (a launch it could not start), shown with the core's own.
@@ -1059,6 +1065,9 @@ pub enum CommandId {
     AddWatch,
     ShowDebugger,
     StopOnExceptions,
+    EditBreakpointCondition,
+    SetLogpoint,
+    ToggleBreakpointEnabled,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1212,7 +1221,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 323] = [
+    pub const ALL: [CommandId; 326] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1354,6 +1363,9 @@ impl CommandId {
         Self::AddWatch,
         Self::ShowDebugger,
         Self::StopOnExceptions,
+        Self::EditBreakpointCondition,
+        Self::SetLogpoint,
+        Self::ToggleBreakpointEnabled,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1778,6 +1790,9 @@ impl CommandId {
             Self::AddWatch => "Add Watch…",
             Self::ShowDebugger => "Show Debugger",
             Self::StopOnExceptions => "Stop on Exceptions",
+            Self::EditBreakpointCondition => "Set Breakpoint Condition…",
+            Self::SetLogpoint => "Set Logpoint…",
+            Self::ToggleBreakpointEnabled => "Enable / Disable Breakpoint",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -1963,6 +1978,8 @@ pub enum Completion {
     /// The project's saved places read from `from` (or why not), for saving to `file` (a different file when `from`
     /// is its name before names were canonical).
     PlacesRead { generation: u64, file: PathBuf, from: PathBuf, result: Result<crate::places::Places, crate::places::ReadError> },
+    /// The project's saved breakpoints, read with its places.
+    BreakpointsRead { generation: u64, file: PathBuf, result: Result<crate::breakpoints::Breakpoints, String> },
     /// A save of sequence `seq` was written merged with another window's changes: the places written.
     PlacesMerged { generation: u64, seq: u64, places: crate::places::Places },
     /// Which listed files no longer exist, checked for the project of generation `generation`.
@@ -2110,6 +2127,7 @@ impl Input {
                 Completion::Projected(_) => "source projection",
                 Completion::LaidOut(_) => "source layout",
                 Completion::PlacesRead { .. } => "places read",
+                Completion::BreakpointsRead { .. } => "breakpoints read",
                 Completion::PlacesMerged { .. } => "places merged",
                 Completion::PlacesChecked { .. } => "places checked",
                 Completion::Checked { .. } => "checked",
@@ -4422,7 +4440,8 @@ impl Session {
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
             | CommandId::Relaunch | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
-            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions => self.launch_disabled(id),
+            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::EditBreakpointCondition | CommandId::SetLogpoint
+            | CommandId::ToggleBreakpointEnabled => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
@@ -5456,7 +5475,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Evaluate {..} => None,
+                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -6780,6 +6799,9 @@ impl Session {
             Command::ClearBreakpoints => self.clear_breakpoints(),
             Command::Debug(c) => self.debug_command(c),
             Command::SetStopOnExceptions(on) => self.set_stop_on_exceptions(on),
+            Command::SetBreakpointCondition(c) => self.edit_caret_breakpoint(|b| b.condition = c.filter(|c| !c.trim().is_empty())),
+            Command::SetLogpoint(m) => self.edit_caret_breakpoint(|b| b.log_message = m.filter(|m| !m.trim().is_empty())),
+            Command::ToggleBreakpointEnabled => self.edit_caret_breakpoint(|b| b.enabled = !b.enabled),
             Command::EditRunConfigurations => self.edit_run_configurations(),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
@@ -8681,6 +8703,10 @@ impl Session {
                 self.state.missing = missing;
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
+            Completion::BreakpointsRead { generation, file, result } => {
+                if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
+                self.breakpoints_read(file, result)
+            }
             Completion::PlacesRead { generation, file, from, result } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation {
                     return Effect::default();
@@ -10487,7 +10513,10 @@ impl Session {
             let _ = saved.recv();
             let (file, from) = crate::places::files_for(&places_dir, &root);
             let result = crate::places::read(&from, &root);
+            let breakpoints = crate::breakpoints::Breakpoints::file_beside(&file);
             let _ = tx.send_blocking(Completion::PlacesRead { generation, file, from, result });
+            let result = crate::breakpoints::Breakpoints::read(&breakpoints, &root);
+            let _ = tx.send_blocking(Completion::BreakpointsRead { generation, file: breakpoints, result });
             project::scan(&root, generation, &latest, |batch| {
                 let _ = tx.send_blocking(Completion::Scanned { generation, batch });
             });
@@ -10508,6 +10537,7 @@ impl Session {
             })),
             Target::Action(id) => self.disabled(*id).is_none().then_some(Chosen::Action(*id)),
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
+            Target::Breakpoint {text, log} => Some(Chosen::Command(if *log { Command::SetLogpoint(text.clone()) } else { Command::SetBreakpointCondition(text.clone()) })),
             Target::Evaluate {expression, watch} => Some(Chosen::Command(Command::Debug(if *watch { DebugCommand::AddWatch(expression.clone()) } else { DebugCommand::Evaluate(expression.clone()) }))),
             Target::Open {path, at} => Some(Chosen::Command(match at {
                 Some(at) => Command::OpenAt {path: path.clone(), at: *at},
@@ -10548,6 +10578,8 @@ impl Session {
             S::Debug => parts.push("Enter debugs".into()),
             S::Evaluate => parts.push("Type a Ruby expression · Enter evaluates in the selected frame (`,info` runs a debugger command)".into()),
             S::Watch => parts.push("Type a Ruby expression · Enter watches it".into()),
+            S::Condition => parts.push("Type a Ruby condition · Enter stops only when it is true".into()),
+            S::Logpoint => parts.push("Type a message, {expressions} in braces · Enter prints it instead of stopping".into()),
             _ => {}
         }
         parts.join(" · ")
@@ -10575,6 +10607,7 @@ impl Session {
             nearby: self.state.settings.rank_nearby_files,
             choices: match scope {
                 navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations().into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
+                navigation::Scope::Condition | navigation::Scope::Logpoint => self.caret_breakpoint_texts(scope == navigation::Scope::Logpoint),
                 navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
                 _ => Vec::new(),
             },

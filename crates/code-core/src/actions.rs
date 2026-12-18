@@ -447,6 +447,9 @@ impl Session {
             CommandId::AddWatch => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Watch)),
             CommandId::ShowDebugger => Command::Debug(crate::session::DebugCommand::Show),
             CommandId::StopOnExceptions => Command::SetStopOnExceptions(state.setting(CommandId::StopOnExceptions) != Some(true)),
+            CommandId::EditBreakpointCondition => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Condition)),
+            CommandId::SetLogpoint => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Logpoint)),
+            CommandId::ToggleBreakpointEnabled => Command::ToggleBreakpointEnabled,
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
@@ -771,7 +774,8 @@ impl CommandId {
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
             | Self::DebugTestAtCaret | Self::Relaunch | Self::StopLaunch | Self::EditRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
-            | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions => G::Debug,
+            | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::EditBreakpointCondition | Self::SetLogpoint
+            | Self::ToggleBreakpointEnabled => G::Debug,
             Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }

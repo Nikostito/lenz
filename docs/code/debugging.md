@@ -52,10 +52,18 @@ breakpoint). Click it, or press **Toggle Breakpoint** (Ctrl+F8) on the caret's l
 | ○ | A disabled breakpoint |
 | ➤ (accent) | Where the program is stopped (over the breakpoint's dot when it is on one) |
 
-Breakpoints follow their lines as you edit, and find their lines again when the file changes on disk. They last
-for the window's session; set them before Debug or while it runs, and they are sent at once. **Remove All
-Breakpoints** clears them. **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised.
-`binding.break` and `debugger` in your code stop too.
+Breakpoints follow their lines as you edit, and find their lines again by their text when the file changes on
+disk. Set them before Debug or while it runs: they are sent at once. They are saved for the project (beside its
+bookmarks, in Lenz's state folder) and come back when it opens again. **Remove All Breakpoints** clears them.
+
+On the caret's line, **Set Breakpoint Condition…** (Ctrl+Shift+F8) asks for a Ruby condition: the debugger stops
+there only when it is true. **Set Logpoint…** asks for a message, `{expressions}` in braces, that the debugger prints
+to the console instead of stopping. Both add the breakpoint when the line has none, offer the current text again,
+and have a row that removes it. **Enable / Disable Breakpoint** keeps a breakpoint in place without sending it.
+**Show Debugger** lists every breakpoint (with no debug session too); Enter on one opens its line.
+
+**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised. `binding.break` and
+`debugger` in your code stop too.
 
 ## Debugging
 
@@ -99,8 +107,9 @@ ends, with its console, until the next Debug; **Show Debugger** brings it back a
   Gemfile, the `rdbg` on the Ruby's PATH is used. Ruby 3.1 or later is tested; the gem supports 2.7.
 - Puma in cluster mode (`workers` above 0) is not supported: breakpoint changes do not reach every worker. Rails'
   development `puma.rb` runs single mode.
-- Not yet: attaching to a running process or a container, conditions and logpoints set from the editor (the core
-  supports them; there is no editor for them yet), inline values in the text, hover evaluation, choosing another
-  thread, run configuration forms (edit the file), and persisting breakpoints across restarts.
+- Not yet: attaching to a running process or a container, Run to Cursor, inline values in the text, hover
+  evaluation, choosing another thread, hit-count conditions, run configuration forms (edit the file), and
+  hiding library frames. Breakpoints moved by typing are saved with the next breakpoint change (their line's text
+  finds them again either way); two windows on one project save over each other's breakpoints.
 - The protocol findings behind this, with measurements, are in
   [the research note](../research/ruby-debugger-dap.md).

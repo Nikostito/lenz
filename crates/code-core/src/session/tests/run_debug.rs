@@ -47,7 +47,7 @@ fn breakpoints_toggle_in_the_gutter_follow_edits_and_explain_themselves() {
     assert!(s.state().has_debug_column(tab));
     assert_eq!(s.disabled(CommandId::ClearBreakpoints), Some("There are no breakpoints"));
     assert_eq!(s.disabled(CommandId::Resume), Some("The program is not stopped in the debugger"));
-    assert_eq!(s.disabled(CommandId::ShowDebugger), Some("Nothing was debugged yet"));
+    assert_eq!(s.disabled(CommandId::ShowDebugger), Some("Nothing was debugged yet and there are no breakpoints"));
     assert_eq!(s.disabled(CommandId::Relaunch), Some("Nothing was run yet"));
     assert_eq!(s.disabled(CommandId::RunCurrentFile), None);
 
@@ -275,4 +275,76 @@ fn debug_connects_stops_at_a_breakpoint_opens_its_line_and_steps_evaluates_and_s
     s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
     assert!(s.state().debug_marks(tab, 0..10).iter().all(|(_, m)| matches!(m, DebugMark::Breakpoint { .. })));
+}
+
+#[test]
+fn conditions_logpoints_and_disabling_change_the_caret_lines_breakpoint_and_the_view_lists_them() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    let file = d.path().join("app/x.rb");
+    caret_to(&mut s, 2);
+    assert_eq!(s.disabled(CommandId::ToggleBreakpointEnabled), Some("There is no breakpoint on the caret's line"));
+    assert_eq!(s.disabled(CommandId::EditBreakpointCondition), None);
+    assert_eq!(s.key_hint(CommandId::EditBreakpointCondition).as_deref(), Some("Ctrl+Shift+F8"));
+
+    // A condition typed in its chooser adds the breakpoint with it.
+    s.dispatch(Command::SearchEverywhere { scope: crate::navigation::Scope::Condition, query: "c > 2".into() });
+    settle(&mut s, |s| s.state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let n = s.state().navigation().unwrap();
+    assert_eq!(n.rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["c > 2"]);
+    let Some(crate::navigation::Chosen::Command(c)) = s.navigation_choice(n.revision, 0) else { panic!("no row") };
+    s.dispatch(c);
+    assert_eq!(marks(&s), [(2, '◆')]);
+    assert_eq!(s.state().breakpoints().at(&file, 2).unwrap().condition.as_deref(), Some("c > 2"));
+    let tab = s.state().active().unwrap().id();
+    assert!(s.state().debug_mark_tooltip(tab, 2).unwrap().starts_with("Breakpoint when c > 2"));
+
+    // Opened again, it offers the current condition and a row that removes it.
+    s.dispatch(Command::SearchEverywhere { scope: crate::navigation::Scope::Condition, query: String::new() });
+    settle(&mut s, |s| s.state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let labels: Vec<String> = s.state().navigation().unwrap().rows.iter().map(|r| r.label.clone()).collect();
+    assert_eq!(labels, ["c > 2", "No condition: always stop"]);
+    s.dispatch(Command::SetBreakpointCondition(None));
+    assert_eq!(marks(&s), [(2, '●')]);
+
+    s.dispatch(Command::SetLogpoint(Some("c={c}".into())));
+    assert_eq!(s.state().breakpoints().at(&file, 2).unwrap().spec().log_message.as_deref(), Some("c={c}"));
+    s.dispatch(Command::ToggleBreakpointEnabled);
+    assert_eq!(marks(&s), [(2, '○')]);
+    assert!(s.state().breakpoints().specs(&file).is_empty(), "a disabled breakpoint is not sent");
+
+    // Show Debugger lists the breakpoints without a debug session; Enter on one opens its line.
+    s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
+    assert_eq!(s.disabled(CommandId::ShowDebugger), None);
+    s.dispatch(Command::Debug(DebugCommand::Show));
+    let texts = result_texts(&s);
+    assert_eq!(texts, ["Breakpoints", "●", "○ logs “c={c}” (disabled)"]);
+    assert_eq!(s.state().results().unwrap().location(2).as_deref(), Some("app/x.rb:3"));
+    caret_to(&mut s, 1);
+    s.dispatch(Command::OpenResult(2));
+    settle(&mut s, |s| s.caret_line(s.state().active().unwrap()) == Some(2));
+}
+
+#[test]
+fn breakpoints_are_saved_for_the_project_and_restored_when_it_opens_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut s = project_with(&root, &[("app/x.rb", SCRIPT)], "app/x.rb");
+    wait(&mut s, "the breakpoints file", |s| s.launches.file.is_some());
+    caret_to(&mut s, 2);
+    s.dispatch(Command::SetBreakpointCondition(Some("c > 2".into())));
+    let file = s.launches.file.clone().unwrap();
+    wait(&mut s, "the save", |_| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("c > 2")));
+    drop(s);
+    // The file changed while Lenz was closed: two lines above the breakpoint's.
+    std::fs::write(root.join("app/x.rb"), format!("# one\n# two\n{SCRIPT}")).unwrap();
+    // The same private state as before (project_with keeps it in the project folder).
+    let mut s = session(&root);
+    s.dispatch(Command::OpenRoot(root.clone()));
+    wait(&mut s, "the restore", |s| !s.state().breakpoints().is_empty());
+    let b = &s.state().breakpoints().all()[0];
+    assert_eq!((b.mark.source.as_ref(), b.condition.as_deref()), (root.join("app/x.rb").as_path(), Some("c > 2")));
+    open_file(&mut s, &root.join("app/x.rb"));
+    assert_eq!(marks(&s), [(4, '◆')], "found again by its line's text");
 }

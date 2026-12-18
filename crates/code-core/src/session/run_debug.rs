@@ -94,6 +94,8 @@ pub(crate) enum DebugRow {
     MoreFrames,
     Variable(Vec<String>),
     Watch(usize),
+    /// The breakpoint at this index of [`crate::breakpoints::Breakpoints::all`].
+    Breakpoint(usize),
     Console,
 }
 
@@ -127,6 +129,10 @@ pub(super) struct Launches {
     stops: u64,
     /// Expressions evaluated or watched, newest first: Evaluate's and Add Watch's earlier rows.
     history: Vec<String>,
+    /// The project's breakpoints file, once read; saves go there.
+    pub(super) file: Option<PathBuf>,
+    saves: Arc<std::sync::Mutex<u64>>,
+    save_seq: u64,
 }
 
 impl Drop for Launches {
@@ -240,8 +246,13 @@ impl Session {
             CommandId::Resume | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut => (!stopped).then_some("The program is not stopped in the debugger"),
             CommandId::Pause => (!(connected && debug == Some(&debug_core::Status::Running))).then_some("Nothing is running in the debugger"),
             CommandId::EvaluateExpression | CommandId::AddWatch => (!connected || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
-            CommandId::ShowDebugger => self.state.debug.is_none().then_some("Nothing was debugged yet"),
+            CommandId::ShowDebugger => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
             CommandId::StopOnExceptions => None,
+            CommandId::EditBreakpointCondition | CommandId::SetLogpoint => self.launch_disabled(CommandId::ToggleBreakpoint),
+            CommandId::ToggleBreakpointEnabled => match self.caret_breakpoint() {
+                None => Some("There is no breakpoint on the caret's line"),
+                Some(_) => None,
+            },
             _ => None,
         }
     }
@@ -504,6 +515,37 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
+    /// The active file and caret line, when the active tab is a file.
+    fn caret_place(&self) -> Option<(PathBuf, usize)> {
+        let tab = self.state.active().filter(|t| !t.untitled())?;
+        Some((tab.source.clone(), self.caret_line(tab)?))
+    }
+
+    fn caret_breakpoint(&self) -> Option<&crate::breakpoints::Breakpoint> {
+        let (source, line) = self.caret_place()?;
+        self.state.breakpoints.at(&source, line)
+    }
+
+    /// The caret line's breakpoint condition (or logpoint message), for its chooser's current row.
+    pub(super) fn caret_breakpoint_texts(&self, log: bool) -> Vec<(String, String)> {
+        let b = self.caret_breakpoint();
+        let text = b.and_then(|b| if log { b.log_message.clone() } else { b.condition.clone() });
+        text.into_iter().map(|t| (t, String::new())).collect()
+    }
+
+    /// Change the caret line's breakpoint (added there first when there is none).
+    pub(super) fn edit_caret_breakpoint(&mut self, change: impl FnOnce(&mut crate::breakpoints::Breakpoint)) -> Effect {
+        let Some((source, line)) = self.caret_place() else { return self.launch_refused("No file is open") };
+        if self.state.breakpoints.at(&source, line).is_none() {
+            let Some(doc) = self.state.active().and_then(|t| self.state.source(t.id)).cloned() else { return Effect::default() };
+            self.state.breakpoints.toggle(&source, &doc, line);
+        }
+        self.state.breakpoints.update(&source, line, change);
+        self.breakpoints_changed(&[source]);
+        self.save_breakpoints();
+        Effect { repaint: true, ..Effect::default() }
+    }
+
     /// Expressions evaluated or watched, newest first.
     pub(super) fn evaluated(&self) -> &[String] {
         &self.launches.history
@@ -547,6 +589,53 @@ impl Session {
     }
 
     /// Toggle the breakpoint on `line` of the active file (the caret's line when `None`).
+    /// The project's saved breakpoints were read: they replace another project's, keeping any set meanwhile.
+    pub(super) fn breakpoints_read(&mut self, file: PathBuf, result: Result<crate::breakpoints::Breakpoints, String>) -> Effect {
+        let root = self.state.project.as_ref().map(|p| p.root().to_path_buf());
+        let mut loaded = match result {
+            Ok(b) => b,
+            Err(why) => {
+                // A file Lenz cannot read is left alone: nothing is saved over it this session.
+                self.state.messages.push(format!("Breakpoints were not restored: {why}"));
+                self.launches.file = None;
+                return Effect { repaint: true, ..Effect::default() };
+            }
+        };
+        self.launches.file = Some(file);
+        // Breakpoints set in this project before the file was read stay; another project's go.
+        let mut mine = self.state.breakpoints.clone();
+        match root.as_deref() { Some(r) => mine.retain_under(r), None => { let _ = mine.clear(); } }
+        loaded.merge(mine);
+        // Open files' breakpoints go to their lines' text now.
+        for (source, doc) in self.state.tabs.iter().filter_map(|t| self.state.source(t.id).map(|s| (t.source.clone(), s.clone()))).collect::<Vec<_>>() {
+            loaded.relocate(&source, &doc);
+        }
+        let sources: Vec<PathBuf> = self.state.breakpoints.sources().into_iter().chain(loaded.sources()).collect();
+        self.state.breakpoints = loaded;
+        if let Some(d) = self.state.debug.as_mut().filter(|d| *d.debugger.status() != debug_core::Status::Ended) {
+            for s in &sources { d.debugger.set_breakpoints(s, self.state.breakpoints.specs(s)) }
+        }
+        self.flush_debugger();
+        self.refresh_debug_view();
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Write the project's breakpoints in the background (the newest save wins).
+    fn save_breakpoints(&mut self) {
+        let (Some(file), Some(root)) = (self.launches.file.clone(), self.state.project.as_ref().map(|p| p.root().to_path_buf())) else { return };
+        let bytes = self.state.breakpoints.to_json(&root);
+        self.launches.save_seq += 1;
+        let (seq, saves) = (self.launches.save_seq, self.launches.saves.clone());
+        self.jobs.submit(Priority::Background, move || {
+            let mut written = saves.lock().unwrap_or_else(|e| e.into_inner());
+            if *written < seq {
+                if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
+                crate::places::write_atomic(&file, &bytes);
+                *written = seq;
+            }
+        });
+    }
+
     pub(super) fn toggle_breakpoint(&mut self, line: Option<usize>) -> Effect {
         if let Some(why) = self.launch_disabled(CommandId::ToggleBreakpoint) { return self.launch_refused(why) }
         let Some(tab) = self.state.active() else { return Effect::default() };
@@ -555,12 +644,13 @@ impl Session {
         let line = line.unwrap_or_else(|| self.state.active().and_then(|t| t.selection()).map_or(0, |s| doc.line_of(s.head)));
         self.state.breakpoints.toggle(&source, &doc, line);
         self.breakpoints_changed(&[source]);
+        self.save_breakpoints();
         Effect { repaint: true, ..Effect::default() }
     }
 
     pub(super) fn clear_breakpoints(&mut self) -> Effect {
         let sources = self.state.breakpoints.sources();
-        if self.state.breakpoints.clear() { self.breakpoints_changed(&sources) }
+        if self.state.breakpoints.clear() { self.breakpoints_changed(&sources); self.save_breakpoints(); }
         Effect { repaint: true, ..Effect::default() }
     }
 
@@ -597,7 +687,7 @@ impl Session {
 
     /// Show the debug view in the results panel (the list it replaces goes to the panel's history).
     pub(super) fn show_debug_view(&mut self) -> Effect {
-        if self.state.debug.is_none() { return self.launch_refused("Nothing was debugged yet") }
+        if self.state.debug.is_none() && self.state.breakpoints.is_empty() { return self.launch_refused("Nothing was debugged yet and there are no breakpoints") }
         if self.state.results.as_ref().is_some_and(|r| r.kind == ResultsKind::Debug) {
             if let Some(r) = self.state.results.as_mut() { r.hidden = false }
             self.refresh_debug_view();
@@ -613,7 +703,8 @@ impl Session {
 
     /// Rebuild the debug view's rows from the debugger, when the panel shows it.
     pub(super) fn refresh_debug_view(&mut self) {
-        let Some(d) = self.state.debug.as_ref() else { return };
+        let debug = self.state.debug.as_deref();
+        let breakpoints = &self.state.breakpoints;
         let Some(r) = self.state.results.as_mut().filter(|r| r.kind == ResultsKind::Debug) else { return };
         let root = r.root.as_ref().map(|(root, _)| root.clone());
         let shown = |p: &Path| -> Arc<str> { root.as_deref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned().into() };
@@ -622,6 +713,18 @@ impl Session {
         let mut push = |text: String, path: Arc<str>, line: usize, row: DebugRow| {
             hits.push(search::Hit { path, line, range: 0..0, text: text.into(), decl: None, origin: None });
             rows.push(row);
+        };
+        let Some(d) = debug else {
+            r.provider = Some("no debug session: breakpoints".into());
+            breakpoint_rows(breakpoints, &shown, &mut push);
+            let selected = r.selected.and_then(|i| r.debug_rows.get(i).cloned());
+            r.hits = hits;
+            r.debug_rows = rows;
+            r.selected = selected.and_then(|s| r.debug_rows.iter().position(|x| *x == s));
+            r.preview = None;
+            r.done = true;
+            r.rebuild_rows();
+            return;
         };
         let g = &d.debugger;
         let status = match g.status() {
@@ -663,6 +766,7 @@ impl Session {
                 push(format!("  {} = {value}", w.expression), Arc::from(""), 0, DebugRow::Watch(i));
             }
         }
+        breakpoint_rows(breakpoints, &shown, &mut push);
         push("Console".into(), Arc::from(""), 0, DebugRow::Heading);
         let skip = g.console().len().saturating_sub(CONSOLE_ROWS);
         for l in g.console().skip(skip) {
@@ -696,8 +800,28 @@ impl Session {
             (DebugRow::Frame(n), _) => self.debug_command(DebugCommand::SelectFrame(n)),
             (DebugRow::Variable(key), true) => self.debug_command(DebugCommand::Toggle(key)),
             (DebugRow::MoreFrames, true) => self.debug_command(DebugCommand::MoreFrames),
+            (DebugRow::Breakpoint(n), true) => match self.state.breakpoints.all().get(n).map(|b| (b.mark.source.to_path_buf(), b.line())) {
+                Some((path, line)) => self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line: line as u32 + 1, column: None } }),
+                None => Effect::default(),
+            },
             _ => Effect { repaint: true, ..Effect::default() },
         }
+    }
+}
+
+/// The debug view's Breakpoints section: each breakpoint at its place, with its condition or message.
+fn breakpoint_rows(breakpoints: &crate::breakpoints::Breakpoints, shown: &dyn Fn(&Path) -> Arc<str>, push: &mut dyn FnMut(String, Arc<str>, usize, DebugRow)) {
+    if breakpoints.is_empty() { return }
+    push("Breakpoints".into(), Arc::from(""), 0, DebugRow::Heading);
+    for (i, b) in breakpoints.all().iter().enumerate() {
+        let what = match (&b.log_message, &b.condition) {
+            (Some(m), _) => format!("logs “{m}”"),
+            (None, Some(c)) => format!("when {c}"),
+            (None, None) => String::new(),
+        };
+        let off = if b.enabled { "" } else { " (disabled)" };
+        let glyph = DebugMark::Breakpoint { verified: None, conditional: b.condition.is_some() || b.log_message.is_some(), enabled: b.enabled }.glyph();
+        push(format!("{glyph} {what}{off}").trim_end().to_owned(), shown(&b.mark.source), b.line(), DebugRow::Breakpoint(i));
     }
 }
 

@@ -13,6 +13,8 @@ pub enum Scope {
     Run, Debug,
     /// Evaluate Expression… and Add Watch…: the typed expression, then earlier ones.
     Evaluate, Watch,
+    /// The caret line's breakpoint: its condition, or its logpoint message (the typed text, then the current one).
+    Condition, Logpoint,
 }
 impl Scope {
     pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Actions];
@@ -20,6 +22,7 @@ impl Scope {
         match self {
             Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files",
             Self::Run => "Run", Self::Debug => "Debug", Self::Evaluate => "Evaluate Expression", Self::Watch => "Add Watch",
+            Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint",
         }
     }
     /// A scope of its own, outside Search Everywhere's tabs: its heading is its label, and Tab does not change it.
@@ -45,7 +48,7 @@ impl Row {
     pub fn action(&self) -> Option<CommandId> { match &self.target { Target::Action(id) => Some(*id), _ => None } }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Evaluate {expression: String, watch: bool} }
+pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, log: bool} }
 #[derive(Debug)]
 pub enum Chosen { Command(Command), Action(CommandId) }
 #[derive(Clone, Debug)]
@@ -227,6 +230,24 @@ fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row
             }
             for (earlier, _) in snapshot.choices.iter().filter(|(e, _)| e != typed && (typed.is_empty() || lenz_content::fuzzy::score(typed, e).is_some())).take(LIMIT) {
                 rows.push(row(earlier.clone(), "Earlier".into(), Target::Evaluate { expression: earlier.clone(), watch }));
+            }
+            Some(rows)
+        }
+        Scope::Condition | Scope::Logpoint => {
+            let log = scope == Scope::Logpoint;
+            let typed = query.trim();
+            let mut rows = Vec::new();
+            if !typed.is_empty() {
+                let detail = if log { "Print this instead of stopping" } else { "Stop only when this is true" };
+                rows.push(row(typed.to_owned(), detail.into(), Target::Breakpoint { text: Some(typed.to_owned()), log }));
+            }
+            // The current text, to keep or take up again; then a row that removes it.
+            if let Some((current, _)) = snapshot.choices.first().filter(|(c, _)| c != typed) {
+                rows.push(row(current.clone(), "Current".into(), Target::Breakpoint { text: Some(current.clone()), log }));
+            }
+            if !snapshot.choices.is_empty() || typed.is_empty() {
+                let label = if log { "No logpoint: stop here" } else { "No condition: always stop" };
+                rows.push(row(label.into(), String::new(), Target::Breakpoint { text: None, log }));
             }
             Some(rows)
         }

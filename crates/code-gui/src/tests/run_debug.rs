@@ -111,3 +111,20 @@ fn gui_run_and_debug_choose_from_their_own_lists(cx: &mut TestAppContext) {
     settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| n.scope == code_core::navigation::Scope::Run && !n.pending));
     assert!(f.view.read_with(&v, |r, _| r.navigation_rows())[2].0.contains("Enter runs"));
 }
+
+#[gpui::test]
+fn gui_the_breakpoint_condition_chooser_sets_the_caret_lines_condition(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    v.simulate_keystrokes("ctrl-shift-f8");
+    v.simulate_input("b > 1");
+    settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let rows = f.view.read_with(&v, |r, _| r.navigation_rows());
+    assert_eq!(rows[0].0, "Breakpoint Condition");
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().breakpoints().at(&root.join("app/x.rb"), 0).and_then(|b| b.condition.clone())).as_deref(), Some("b > 1"));
+    assert_eq!(painted(&mut v, &f), [(0, 0, '◆')]);
+}
