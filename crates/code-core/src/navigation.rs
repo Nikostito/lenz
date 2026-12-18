@@ -15,6 +15,8 @@ pub enum Scope {
     Evaluate, Watch,
     /// The caret line's breakpoint: its condition, or its logpoint message (the typed text, then the current one).
     Condition, Logpoint,
+    /// Attach to Debugger…: programs serving the debug gem on this machine.
+    Attach,
 }
 impl Scope {
     pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Actions];
@@ -22,7 +24,7 @@ impl Scope {
         match self {
             Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files",
             Self::Run => "Run", Self::Debug => "Debug", Self::Evaluate => "Evaluate Expression", Self::Watch => "Add Watch",
-            Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint",
+            Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint", Self::Attach => "Attach to Debugger",
         }
     }
     /// A scope of its own, outside Search Everywhere's tabs: its heading is its label, and Tab does not change it.
@@ -48,7 +50,7 @@ impl Row {
     pub fn action(&self) -> Option<CommandId> { match &self.target { Target::Action(id) => Some(*id), _ => None } }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, log: bool} }
+pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, log: bool}, Attach {socket: PathBuf} }
 #[derive(Debug)]
 pub enum Chosen { Command(Command), Action(CommandId) }
 #[derive(Clone, Debug)]
@@ -232,6 +234,15 @@ fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row
                 rows.push(row(earlier.clone(), "Earlier".into(), Target::Evaluate { expression: earlier.clone(), watch }));
             }
             Some(rows)
+        }
+        Scope::Attach => {
+            let mut scored: Vec<(i64, usize)> = snapshot.choices.iter().enumerate()
+                .filter_map(|(i, (what, _))| if query.is_empty() { Some((-(i as i64), i)) } else { lenz_content::fuzzy::score(query, what).map(|s| (s, i)) }).collect();
+            scored.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
+            Some(scored.into_iter().map(|(_, i)| {
+                let (what, socket) = &snapshot.choices[i];
+                row(what.clone(), socket.clone(), Target::Attach { socket: PathBuf::from(socket) })
+            }).collect())
         }
         Scope::Condition | Scope::Logpoint => {
             let log = scope == Scope::Logpoint;

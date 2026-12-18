@@ -38,6 +38,8 @@ pub enum DebugCommand {
     /// Open or close a variable (its key from [`debug_core::VariableRow::key`]).
     Toggle(Vec<String>),
     MoreFrames,
+    /// Continue to the active file's caret line (a breakpoint there until the next stop).
+    RunToCursor,
     /// Show the debug view in the results panel.
     Show,
 }
@@ -104,7 +106,8 @@ pub(crate) enum DebugRow {
 /// The program Run or Debug started.
 struct Active {
     id: u64,
-    terminal: crate::terminal::Id,
+    /// The program's terminal tab; none for a program Lenz attached to.
+    terminal: Option<crate::terminal::Id>,
     generation: u64,
     label: String,
     /// A test run's: its own wake handling reports the end.
@@ -135,6 +138,8 @@ pub(super) struct Launches {
     pub(super) file: Option<PathBuf>,
     /// The debug view shows frames outside the project too.
     show_library: bool,
+    /// Run to Cursor's place (file, 0-based line): sent with the file's breakpoints until the next stop.
+    run_to: Option<(PathBuf, usize)>,
     /// Evaluations whose answers the status bar says, oldest first.
     evaluating: std::collections::VecDeque<String>,
     saves: Arc<std::sync::Mutex<u64>>,
@@ -249,7 +254,7 @@ impl Session {
                 Some(_) => None,
             },
             CommandId::ClearBreakpoints => self.state.breakpoints.is_empty().then_some("There are no breakpoints"),
-            CommandId::Resume | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut => (!stopped).then_some("The program is not stopped in the debugger"),
+            CommandId::Resume | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::RunToCursor => (!stopped).then_some("The program is not stopped in the debugger"),
             CommandId::Pause => (!(connected && debug == Some(&debug_core::Status::Running))).then_some("Nothing is running in the debugger"),
             CommandId::EvaluateExpression | CommandId::AddWatch => (!connected || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
             CommandId::ShowDebugger => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
@@ -349,7 +354,7 @@ impl Session {
         };
         if editing { self.terminal_command(crate::terminal::Command::Focus(false)); }
         let generation = self.state.terminal.tabs.iter().find(|t| t.id == terminal).map_or(0, |t| t.generation());
-        self.launches.active = Some(Active { id, terminal, generation, label: label.clone(), tests: false });
+        self.launches.active = Some(Active { id, terminal: Some(terminal), generation, label: label.clone(), tests: false });
         let verb = if debug { "Debugging" } else { "Running" };
         self.state.messages.push(match &plan.ruby {
             Some(ruby) => format!("{verb} {} (Ruby from providers.ruby-lsp: {})", c.name, ruby.display()),
@@ -364,7 +369,10 @@ impl Session {
     /// Start a debug session for the program just started with `socket`: the debugger state, its breakpoints, the
     /// debug view, and the connection off the UI thread.
     fn start_debugger(&mut self, id: u64, label: String, socket: PathBuf) {
-        let mut debugger = Debugger::new();
+        self.start_debugger_with(Debugger::new(), id, label, socket)
+    }
+
+    fn start_debugger_with(&mut self, mut debugger: Debugger, id: u64, label: String, socket: PathBuf) {
         for source in self.state.breakpoints.sources() {
             debugger.set_breakpoints(&source, self.state.breakpoints.specs(&source));
         }
@@ -384,6 +392,22 @@ impl Session {
             self.debug_ended_with(&format!("The debugger could not start: {e}"));
         }
         self.show_debug_view();
+    }
+
+    /// Attach to Debugger: a debug session for the program serving the debug gem on `socket`, which keeps running.
+    pub(super) fn attach_debugger(&mut self, socket: PathBuf) -> Effect {
+        if let Some(why) = self.launch_disabled(CommandId::AttachToDebugger) { return self.launch_refused(why) }
+        if let Some(a) = &self.launches.active {
+            return self.launch_refused(&format!("{} is still running; stop it first", a.label));
+        }
+        let pid = socket.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("rdbg-")).unwrap_or("?").to_owned();
+        let label = format!("Ruby {pid}");
+        self.launches.next += 1;
+        let id = self.launches.next;
+        self.launches.active = Some(Active { id, terminal: None, generation: 0, label: label.clone(), tests: false });
+        self.state.messages.push(format!("Attaching to {label}"));
+        self.start_debugger_with(Debugger::attach(), id, label, socket);
+        Effect { repaint: true, ..Effect::default() }
     }
 
     /// Debug Test at Caret: the test runner's own command under the debug gem.
@@ -407,7 +431,7 @@ impl Session {
     }
 
     pub(super) fn debug_test_started(&mut self, id: u64, terminal: crate::terminal::Id, generation: u64, label: String, socket: PathBuf) {
-        self.launches.active = Some(Active { id, terminal, generation, label: label.clone(), tests: true });
+        self.launches.active = Some(Active { id, terminal: Some(terminal), generation, label: label.clone(), tests: true });
         self.start_debugger(id, label, socket);
     }
 
@@ -419,11 +443,20 @@ impl Session {
         let connected = self.launches.link.as_ref().and_then(|l| l.connection.clone());
         let running = self.state.debug.as_ref().is_some_and(|d| *d.debugger.status() != debug_core::Status::Ended);
         if let (Some(_), true) = (connected, running) {
-            if let Some(d) = self.state.debug.as_mut() { d.debugger.disconnect(true); d.debugger.note("Stopping the program…") }
+            // A program Lenz attached to goes on: Stop detaches from it.
+            if let Some(d) = self.state.debug.as_mut() {
+                let attached = d.debugger.attached();
+                d.debugger.disconnect(!attached);
+                d.debugger.note(if attached { "Detaching…" } else { "Stopping the program…" });
+            }
             self.flush_debugger();
             return Effect { repaint: true, ..Effect::default() };
         }
         if let Some(link) = &self.launches.link { link.cancel.store(true, Ordering::Relaxed) }
+        let Some(terminal) = terminal else {
+            self.launches.active = None;
+            return Effect { repaint: true, ..Effect::default() };
+        };
         self.terminal_command(crate::terminal::Command::Activate(terminal));
         self.terminal_command(crate::terminal::Command::Stop)
     }
@@ -473,6 +506,11 @@ impl Session {
             Incoming::Closed { .. } => d.debugger.closed(),
         }
         let changed = d.debugger.revision() != before;
+        // Run to Cursor's breakpoint lasts until the program stops again (there or elsewhere) or ends.
+        if matches!(d.debugger.status(), debug_core::Status::Stopped | debug_core::Status::Ended) && let Some((source, _)) = self.launches.run_to.take()
+            && *d.debugger.status() == debug_core::Status::Stopped {
+            d.debugger.set_breakpoints(&source, self.state.breakpoints.specs(&source));
+        }
         // An evaluation's answer is said in the status bar too: the console may be out of view.
         let new = (d.debugger.console_count() - said).min(d.debugger.console().len() as u64) as usize;
         let answers: Vec<debug_core::ConsoleLine> = d.debugger.console().rev().take(new).rev()
@@ -487,6 +525,11 @@ impl Session {
             });
         }
         self.flush_debugger();
+        // A program Lenz attached to has no terminal tab to say it ended: the session's end ends the attachment.
+        if self.state.debug.as_ref().is_some_and(|d| d.id == id && *d.debugger.status() == debug_core::Status::Ended)
+            && let Some(a) = self.launches.active.take_if(|a| a.id == id && a.terminal.is_none()) {
+            self.state.messages.push(format!("Detached from {}", a.label));
+        }
         if !changed { return Effect::default() }
         self.follow_stop();
         self.refresh_debug_view();
@@ -516,7 +559,7 @@ impl Session {
 
     /// The program of the active run changed in its terminal tab: when it ended, the run is over.
     pub(super) fn launch_wake(&mut self, terminal: crate::terminal::Id) -> Effect {
-        let Some(a) = self.launches.active.as_ref().filter(|a| a.terminal == terminal) else { return Effect::default() };
+        let Some(a) = self.launches.active.as_ref().filter(|a| a.terminal == Some(terminal)) else { return Effect::default() };
         let tab = self.state.terminal.tabs.iter().find(|t| t.id == terminal);
         let over = match tab {
             None => true,
@@ -609,6 +652,16 @@ impl Session {
             }
             DebugCommand::Toggle(key) => { d.debugger.toggle(&key); true }
             DebugCommand::MoreFrames => { d.debugger.load_more_frames(); true }
+            DebugCommand::RunToCursor => {
+                let Some((source, line)) = self.caret_place() else { return self.launch_refused("No file is open") };
+                let mut specs = self.state.breakpoints.specs(&source);
+                if !specs.iter().any(|s| s.line as usize == line + 1) { specs.push(debug_core::Spec { line: line as u32 + 1, ..Default::default() }) }
+                let Some(d) = self.state.debug.as_mut() else { return Effect::default() };
+                d.debugger.set_breakpoints(&source, specs);
+                let resumed = d.debugger.resume();
+                if resumed { self.launches.run_to = Some((source, line)) }
+                resumed
+            }
             DebugCommand::Show => true,
         };
         if !done { return self.launch_refused("The program is not stopped in the debugger") }

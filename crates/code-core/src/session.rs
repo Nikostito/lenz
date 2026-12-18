@@ -660,6 +660,8 @@ pub enum Command {
     ToggleBreakpointEnabled,
     /// Open the project's `.lenz/run.toml`, creating it with the detected configurations.
     EditRunConfigurations,
+    /// Attach the debugger to a program serving the debug gem on `socket`.
+    Attach { socket: PathBuf },
     /// A message from the adapter (a launch it could not start), shown with the core's own.
     Notice(String),
     /// Mark the occurrences of the name at the caret (asked in the background; never cancels another request).
@@ -1068,6 +1070,8 @@ pub enum CommandId {
     EditBreakpointCondition,
     SetLogpoint,
     ToggleBreakpointEnabled,
+    RunToCursor,
+    AttachToDebugger,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1221,7 +1225,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 326] = [
+    pub const ALL: [CommandId; 328] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1366,6 +1370,8 @@ impl CommandId {
         Self::EditBreakpointCondition,
         Self::SetLogpoint,
         Self::ToggleBreakpointEnabled,
+        Self::RunToCursor,
+        Self::AttachToDebugger,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1793,6 +1799,8 @@ impl CommandId {
             Self::EditBreakpointCondition => "Set Breakpoint Condition…",
             Self::SetLogpoint => "Set Logpoint…",
             Self::ToggleBreakpointEnabled => "Enable / Disable Breakpoint",
+            Self::RunToCursor => "Run to Cursor",
+            Self::AttachToDebugger => "Attach to Debugger…",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -4441,7 +4449,7 @@ impl Session {
             | CommandId::Relaunch | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
             | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::EditBreakpointCondition | CommandId::SetLogpoint
-            | CommandId::ToggleBreakpointEnabled => self.launch_disabled(id),
+            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
@@ -5475,7 +5483,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} => None,
+                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -6803,6 +6811,7 @@ impl Session {
             Command::SetLogpoint(m) => self.edit_caret_breakpoint(|b| b.log_message = m.filter(|m| !m.trim().is_empty())),
             Command::ToggleBreakpointEnabled => self.edit_caret_breakpoint(|b| b.enabled = !b.enabled),
             Command::EditRunConfigurations => self.edit_run_configurations(),
+            Command::Attach { socket } => self.attach_debugger(socket),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
             Command::ShowTestResults => self.show_test_results(),
@@ -10537,6 +10546,7 @@ impl Session {
             })),
             Target::Action(id) => self.disabled(*id).is_none().then_some(Chosen::Action(*id)),
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
+            Target::Attach {socket} => Some(Chosen::Command(Command::Attach {socket: socket.clone()})),
             Target::Breakpoint {text, log} => Some(Chosen::Command(if *log { Command::SetLogpoint(text.clone()) } else { Command::SetBreakpointCondition(text.clone()) })),
             Target::Evaluate {expression, watch} => Some(Chosen::Command(Command::Debug(if *watch { DebugCommand::AddWatch(expression.clone()) } else { DebugCommand::Evaluate(expression.clone()) }))),
             Target::Open {path, at} => Some(Chosen::Command(match at {
@@ -10578,6 +10588,8 @@ impl Session {
             S::Debug => parts.push("Enter debugs".into()),
             S::Evaluate => parts.push("Type a Ruby expression · Enter evaluates in the selected frame (`,info` runs a debugger command)".into()),
             S::Watch => parts.push("Type a Ruby expression · Enter watches it".into()),
+            S::Attach if n.rows.is_empty() && n.query.is_empty() => parts.push("No Ruby program waits for a debugger: start it with rdbg --open (or RUBY_DEBUG_OPEN=true)".into()),
+            S::Attach => parts.push("Enter attaches".into()),
             S::Condition => parts.push("Type a Ruby condition · Enter stops only when it is true".into()),
             S::Logpoint => parts.push("Type a message, {expressions} in braces · Enter prints it instead of stopping".into()),
             _ => {}
@@ -10608,6 +10620,7 @@ impl Session {
             choices: match scope {
                 navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations().into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
                 navigation::Scope::Condition | navigation::Scope::Logpoint => self.caret_breakpoint_texts(scope == navigation::Scope::Logpoint),
+                navigation::Scope::Attach => crate::run_config::debuggable().into_iter().map(|d| (format!("Ruby {}: {}", d.pid, d.what), d.socket.to_string_lossy().into_owned())).collect(),
                 navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
                 _ => Vec::new(),
             },

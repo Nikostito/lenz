@@ -307,6 +307,16 @@ fn termination_and_a_closed_connection_end_the_session() {
 }
 
 #[test]
+fn attaching_sends_attach_that_goes_on_running() {
+    let mut d = Debugger::attach();
+    let mut f = Fake::new();
+    f.run(&mut d);
+    assert_eq!(f.seen[..2], ["initialize".to_owned(), "attach".to_owned()]);
+    assert!(d.attached());
+    assert_eq!(*d.status(), Status::Running);
+}
+
+#[test]
 fn a_refused_handshake_is_said_in_the_console() {
     let mut d = Debugger::new();
     let mut f = Fake::new();

@@ -212,6 +212,8 @@ pub struct Debugger {
     revision: u64,
     /// Console lines ever added (the console keeps the last [`CONSOLE_LIMIT`]).
     said: u64,
+    /// The program was already running: `attach` to it (it pauses on connecting, then goes on) instead of `launch`.
+    attached: bool,
 }
 
 impl Default for Debugger {
@@ -240,13 +242,24 @@ impl Debugger {
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(),
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened_default: false,
-            console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0,
+            console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false,
         };
         d.request("initialize", json!({
             "clientID": "lenz", "clientName": "Lenz", "adapterID": "rdbg", "pathFormat": "path",
             "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true,
         }), Pending::Initialize);
         d
+    }
+
+    /// A session for a program already running under the debug gem (`rdbg --open`, `RUBY_DEBUG_OPEN`): it attaches,
+    /// and the program goes on as soon as the configuration is done.
+    pub fn attach() -> Self {
+        Self { attached: true, ..Self::new() }
+    }
+
+    /// Whether this session attached to a running program (ending it detaches; the program goes on).
+    pub fn attached(&self) -> bool {
+        self.attached
     }
 
     fn request(&mut self, command: &str, arguments: Value, pending: Pending) {
@@ -623,7 +636,8 @@ impl Debugger {
                     Some((string(f, "filter")?, string(f, "label").unwrap_or_default()))
                 }).collect()).unwrap_or_default();
                 // Lenz starts the program itself: `launch` runs it without stopping at its first line.
-                self.request("launch", json!({}), Pending::Launch);
+                if self.attached { self.request("attach", json!({"nonstop": true}), Pending::Launch) }
+                else { self.request("launch", json!({}), Pending::Launch) }
             }
             Pending::Launch => if !ok { self.refused("launch", &message) },
             Pending::Breakpoints { path, version } => {

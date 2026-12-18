@@ -86,6 +86,7 @@ Lenz connects and the program runs until a breakpoint. Then:
 | Step Over | F6 | F6 |
 | Step Into | F7 | F7 |
 | Step Out | Shift+F7 | Shift+F7 |
+| Run to Cursor | Alt+F9 | menu |
 | Toggle Breakpoint | Ctrl+F8 | F9 |
 | Evaluate Expression… | Alt+F8 | Alt+F8 |
 | Pause Program, Add Watch…, Show Debugger | menu | menu |
@@ -100,6 +101,14 @@ line starting with `,` is one of the debug gem's own commands (`,info`, `,help`)
 the debugger evaluates at every stop. Step Out stops on the method's return, showing its value (the debug gem's
 `finish`); Step Over from there returns to the caller.
 
+**Run to Cursor** (Alt+F9) continues to the caret's line, through a breakpoint there that lasts until the next stop.
+
+**Attach to Debugger…** (Debug menu) lists the Ruby programs on this machine that serve the debug gem, by process and
+command line, and attaches to the one you choose; the program keeps running until a breakpoint. Start a program for
+it with `rdbg --open` (`bundle exec rdbg --open -n -c -- bin/rails server`), or with `RUBY_DEBUG_OPEN=true` in its
+environment, which is how a server started by `bin/dev` (Foreman) is debugged: put `RUBY_DEBUG_OPEN=true` before
+`bin/rails server` in `Procfile.dev`. **Stop** detaches; the program goes on.
+
 **Stop** ends a debugged program through the debugger (no question asked). The debug view stays after the program
 ends, with its console, until the next Debug; **Show Debugger** brings it back after another list replaced it.
 
@@ -109,7 +118,7 @@ ends, with its console, until the next Debug; **Show Debugger** brings it back a
   Gemfile, the `rdbg` on the Ruby's PATH is used. Ruby 3.1 or later is tested; the gem supports 2.7.
 - Puma in cluster mode (`workers` above 0) is not supported: breakpoint changes do not reach every worker. Rails'
   development `puma.rb` runs single mode.
-- Not yet: attaching to a running process or a container, Run to Cursor, inline values in the text, hover
+- Not yet: attaching to a container or another machine (TCP with path mapping), inline values in the text, hover
   evaluation, choosing another thread, hit-count conditions, and run configuration forms (edit the file). Breakpoints moved by typing are saved with the next breakpoint change (their line's text
   finds them again either way); two windows on one project save over each other's breakpoints.
 - The protocol findings behind this, with measurements, are in

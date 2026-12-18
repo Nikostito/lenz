@@ -349,3 +349,93 @@ fn breakpoints_are_saved_for_the_project_and_restored_when_it_opens_again() {
     open_file(&mut s, &root.join("app/x.rb"));
     assert_eq!(marks(&s), [(4, '◆')], "found again by its line's text");
 }
+
+/// A stand-in debug gem that answers every request by its command, records them, and stops where it is told.
+#[cfg(target_os = "linux")]
+struct AutoAdapter {
+    requests: Arc<std::sync::Mutex<Vec<Value>>>,
+    stops: std::sync::mpsc::Sender<u32>,
+}
+
+#[cfg(target_os = "linux")]
+impl AutoAdapter {
+    fn serve(socket: PathBuf, file: PathBuf) -> Self {
+        let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (stops, told) = std::sync::mpsc::channel::<u32>();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let seen = requests.clone();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+            let mut a = Adapter { input: BufReader::new(stream.try_clone().unwrap()), output: stream, seq: 0 };
+            let mut line = 1u32;
+            loop {
+                if let Ok(at) = told.try_recv() {
+                    line = at;
+                    a.send(json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1}}));
+                }
+                let mut stray = 0;
+                let r = match debug_core::wire::read_message(&mut a.input, &mut stray) {
+                    debug_core::wire::Read::Message(m) => m,
+                    debug_core::wire::Read::Malformed => continue,
+                    // A read timeout ends `read_message` too: look for a stop to send, then read again.
+                    debug_core::wire::Read::End => if a.output.peer_addr().is_ok() { continue } else { return },
+                };
+                seen.lock().unwrap().push(r.clone());
+                let body = match r["command"].as_str().unwrap() {
+                    "initialize" => { a.reply(&r, json!({})); a.send(json!({"type": "event", "event": "initialized"})); continue }
+                    "threads" => json!({"threads": [{"id": 1, "name": "main"}]}),
+                    "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": file}}], "totalFrames": 1}),
+                    "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),
+                    "variables" => json!({"variables": [{"name": "a", "value": "1", "type": "Integer", "variablesReference": 0}]}),
+                    "setBreakpoints" => json!({"breakpoints": r["arguments"]["breakpoints"].as_array().unwrap().iter().map(|b| json!({"verified": true, "line": b["line"]})).collect::<Vec<_>>()}),
+                    "disconnect" => { a.reply(&r, Value::Null); a.send(json!({"type": "event", "event": "terminated"})); return }
+                    _ => Value::Null,
+                };
+                a.reply(&r, body);
+            }
+        });
+        Self { requests, stops }
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.requests.lock().unwrap().iter().map(|r| r["command"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn breakpoint_lines(&self) -> Vec<Vec<u64>> {
+        self.requests.lock().unwrap().iter().filter(|r| r["command"] == "setBreakpoints")
+            .map(|r| r["arguments"]["breakpoints"].as_array().unwrap().iter().map(|b| b["line"].as_u64().unwrap()).collect()).collect()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn run_to_cursor_continues_to_the_caret_line_and_lifts_its_breakpoint_at_the_next_stop() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_fake_rdbg(&root);
+    let file = root.join("app/x.rb");
+    s.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    s.dispatch(Command::Launch { name: "App".into(), debug: true });
+    let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let socket = PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap());
+    let adapter = AutoAdapter::serve(socket, file.clone());
+    wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
+    assert_eq!(s.disabled(CommandId::RunToCursor), Some("The program is not stopped in the debugger"));
+    adapter.stops.send(2).unwrap();
+    let at_line = |s: &Session, line: usize| s.state().active().is_some_and(|t| t.source == file) && s.caret_line(s.state().active().unwrap()) == Some(line);
+    wait(&mut s, "the stop at line 2", |s| at_line(s, 1) && s.state().debug().is_some_and(|d| !d.debugger.variable_rows().is_empty()));
+    caret_to(&mut s, 3);
+    s.dispatch(Command::Debug(DebugCommand::RunToCursor));
+    wait(&mut s, "the continue", |_| adapter.commands().iter().any(|c| c == "continue"));
+    assert_eq!(adapter.breakpoint_lines().last(), Some(&vec![2, 4]), "the caret's line joins the file's breakpoints");
+    adapter.stops.send(4).unwrap();
+    wait(&mut s, "the stop at line 4", |s| at_line(s, 3));
+    wait(&mut s, "the breakpoint lifted", |_| adapter.breakpoint_lines().last() == Some(&vec![2]));
+    assert_eq!(s.state().breakpoints().all().len(), 1, "the user's breakpoints are unchanged");
+    s.dispatch(Command::StopLaunch);
+    wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
+    s.dispatch(Command::StopLaunch);
+    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
+}

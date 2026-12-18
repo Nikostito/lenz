@@ -450,6 +450,8 @@ impl Session {
             CommandId::EditBreakpointCondition => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Condition)),
             CommandId::SetLogpoint => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Logpoint)),
             CommandId::ToggleBreakpointEnabled => Command::ToggleBreakpointEnabled,
+            CommandId::RunToCursor => Command::Debug(crate::session::DebugCommand::RunToCursor),
+            CommandId::AttachToDebugger => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Attach)),
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
@@ -775,7 +777,7 @@ impl CommandId {
             | Self::DebugTestAtCaret | Self::Relaunch | Self::StopLaunch | Self::EditRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::EditBreakpointCondition | Self::SetLogpoint
-            | Self::ToggleBreakpointEnabled => G::Debug,
+            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger => G::Debug,
             Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -791,7 +793,7 @@ impl CommandId {
             | Self::RenameTerminal | Self::RestartTerminal | Self::CopyTerminalSelection | Self::FindTerminal
             | Self::PasteTerminalPath | Self::SendSelectionToTerminal
             // A debugged server's log is in the terminal: its controls work from there.
-            | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut | Self::StopLaunch)
+            | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut | Self::StopLaunch | Self::RunToCursor)
     }
 
     /// The fixed editing keys adapters map as text input themselves. Semantic commands take their keys from the

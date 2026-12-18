@@ -222,6 +222,7 @@ const INTELLIJ: &[Preset] = &[
     (CommandId::StepOut, &["Shift+F7"]),
     (CommandId::EvaluateExpression, &["Alt+F8"]),
     (CommandId::EditBreakpointCondition, &["Ctrl+Shift+F8"]),
+    (CommandId::RunToCursor, &["Alt+F9"]),
     (CommandId::Reload, &["Ctrl+R", "F5"]),
     (CommandId::SoftWrap, &["Alt+Z"]),
     (CommandId::LanguageServer, &["F2"]),

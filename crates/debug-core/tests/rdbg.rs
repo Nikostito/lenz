@@ -177,3 +177,41 @@ fn a_rails_server_stops_at_a_breakpoint_answers_and_ends_every_time() {
     }
     eprintln!("{runs} runs passed; {} began with stray lines", strays.iter().filter(|&&n| n > 0).count());
 }
+
+/// Attach to Debugger: a program already running under `rdbg --open --nonstop` keeps running after the attach,
+/// stops at a breakpoint set through it, and goes on after the client detaches.
+#[test]
+fn attaching_to_a_running_program_stops_it_at_a_breakpoint_and_detaching_lets_it_run() {
+    if std::env::var_os("LENZ_RDBG_TESTS").is_none() {
+        eprintln!("skipped: set LENZ_RDBG_TESTS=1 with rdbg on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("loop.rb");
+    // Line 2 runs every 20 ms; the file `ticks` counts the loop.
+    std::fs::write(&script, "def tick(n)\n  File.write(\"ticks\", n.to_s)\nend\nn = 0\nloop { n += 1; tick(n); sleep 0.02 }\n").unwrap();
+    let sock = dir.path().join("rdbg-attach.sock");
+    let mut program = Program(Command::new("rdbg").args(["--open", "--nonstop"]).arg(format!("--sock-path={}", sock.display())).arg("-c").arg("--")
+        .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
+    let ticks = || std::fs::read_to_string(dir.path().join("ticks")).ok().and_then(|t| t.parse::<u64>().ok()).unwrap_or(0);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while ticks() < 3 { assert!(Instant::now() < deadline, "the program runs before anything attaches"); std::thread::sleep(Duration::from_millis(20)) }
+    let (tx, rx) = mpsc::channel();
+    let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
+    let mut d = Debugger::attach();
+    d.set_breakpoints(&script, vec![Spec { line: 2, ..Spec::default() }]);
+    let mut run = Driver { d, c, rx, closed: false, stray: 0 };
+    run.until("the stop in tick", |d| d.variable_rows().iter().any(|r| r.name == "n"));
+    assert_eq!(run.d.selected_frame().map(|f| f.line), Some(2));
+    let stopped_at = ticks();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(ticks(), stopped_at, "stopped: the loop waits");
+    // Detach: the breakpoint goes with the client and the loop goes on.
+    run.d.set_breakpoints(&script, Vec::new());
+    assert!(run.d.resume());
+    run.d.disconnect(false);
+    run.flush();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ticks() < stopped_at + 5 { assert!(Instant::now() < deadline, "the program goes on after the detach"); std::thread::sleep(Duration::from_millis(20)) }
+    assert!(program.0.try_wait().unwrap().is_none(), "detaching does not end the program");
+}

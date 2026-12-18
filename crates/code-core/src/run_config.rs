@@ -237,6 +237,57 @@ pub fn plan(c: &Configuration, root: &Path, ruby: &[(String, String)]) -> Result
     Ok(Plan { cwd, program, args, env, label: c.name.clone(), ruby })
 }
 
+/// A Ruby program serving the debug gem on a socket (started with `rdbg --open` or `RUBY_DEBUG_OPEN=true`), for
+/// Attach to Debugger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Debuggable {
+    pub socket: PathBuf,
+    pub pid: u32,
+    /// Its command line where the system says it (Linux), else its process id.
+    pub what: String,
+}
+
+/// The folders the debug gem puts its sockets in, the first that exists being the gem's own choice:
+/// `RUBY_DEBUG_SOCK_DIR`, `XDG_RUNTIME_DIR`, `<tmp>/rdbg-<uid>`, `~/.rdbg-sock`.
+fn socket_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = ["RUBY_DEBUG_SOCK_DIR", "XDG_RUNTIME_DIR"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    dirs.push(std::env::temp_dir().join(format!("rdbg-{}", rustix::process::getuid().as_raw())));
+    if let Some(home) = std::env::var_os("HOME") { dirs.push(PathBuf::from(home).join(".rdbg-sock")) }
+    dirs
+}
+
+/// The programs waiting for (or serving) a debugger on this machine, newest first.
+pub fn debuggable() -> Vec<Debuggable> {
+    debuggable_in(&socket_dirs())
+}
+
+pub(crate) fn debuggable_in(dirs: &[PathBuf]) -> Vec<Debuggable> {
+    let mut found: Vec<Debuggable> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(pid) = name.strip_prefix("rdbg-").and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileTypeExt;
+                if !e.file_type().is_ok_and(|t| t.is_socket()) { continue }
+            }
+            let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+            // A socket left by a program that ended.
+            if cfg!(target_os = "linux") && !proc_dir.exists() { continue }
+            let what = std::fs::read(proc_dir.join("cmdline")).ok()
+                .map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().chars().take(120).collect::<String>())
+                .filter(|w| !w.is_empty()).unwrap_or_else(|| format!("process {pid}"));
+            let socket = e.path();
+            if !found.iter().any(|f| f.socket == socket) { found.push(Debuggable { socket, pid, what }) }
+        }
+    }
+    found.sort_by_key(|d| std::cmp::Reverse(d.pid));
+    found
+}
+
 /// Whether the project's bundle can be debugged: its lockfile lists the `debug` gem. `Ok` without a bundle (the
 /// `rdbg` on PATH is used).
 pub fn debug_gem(root: &Path) -> Result<(), String> {
@@ -373,6 +424,21 @@ mod tests {
         std::fs::write(plain.path().join("a.rb"), "").unwrap();
         let p = plan(&current_file(plain.path(), &plain.path().join("a.rb")), plain.path(), &[]).unwrap();
         assert_eq!(debug(p, plain.path(), Path::new("/s")).unwrap().program, OsString::from("rdbg"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn debuggable_programs_are_the_live_processes_sockets_in_the_gems_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        let _live = std::os::unix::net::UnixListener::bind(dir.path().join(format!("rdbg-{me}-web"))).unwrap();
+        let _ended = std::os::unix::net::UnixListener::bind(dir.path().join("rdbg-999999999")).unwrap();
+        std::fs::write(dir.path().join(format!("rdbg-{me}x")), "").unwrap();
+        std::fs::write(dir.path().join("other"), "").unwrap();
+        let found = debuggable_in(&[dir.path().to_path_buf(), dir.path().join("missing")]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].pid, found[0].socket.file_name().unwrap().to_str()), (me, Some(format!("rdbg-{me}-web").as_str())));
+        assert!(!found[0].what.is_empty() && !found[0].what.contains('\0'));
     }
 
     #[test]
