@@ -123,6 +123,7 @@ result = []
 request = threading.Thread(target=http, args=("/posts", result), daemon=True)
 request.start()
 wait("stopped at the breakpoint with its variables", lambda s: "paused" in s and "count = 1 (Integer)" in s, 60)
+wait("inline value after line 6", lambda s: "count = Post.count  count = 1" in s, 10)
 wait("execution point drawn on line 7", lambda s: any("➤" in line and "greeting" in line for line in s.splitlines()), 10)
 # Step Over: line 8.
 send(KEYS["f6"], 0.5)

@@ -211,9 +211,11 @@ impl State {
     /// RubyMine's inline debugger shows them (`count = 1  greeting = "hello 1"`), on the lines from the execution
     /// point up to [`INLINE_LINES`] above it.
     pub fn inline_debug_values(&self, tab: TabId, line: usize) -> Option<String> {
-        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        // Nothing is stopped (the usual case): one check, no lookup.
         let (path, at) = self.execution_point()?;
-        if path != t.source || line > at || at - line > INLINE_LINES { return None }
+        if line > at || at - line > INLINE_LINES { return None }
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        if path != t.source { return None }
         let snapshot = self.view(tab)?.snapshot();
         let text = snapshot.range(snapshot.line_range(line)?)?;
         let ident = |c: char| c.is_alphanumeric() || c == '_';
