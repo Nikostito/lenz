@@ -67,6 +67,8 @@ and have a row that removes it. **Enable / Disable Breakpoint** keeps a breakpoi
 
 ## Debugging
 
+![Lenz Code stopped in a Rails controller after Step Over: the breakpoint on line 7, the execution point on line 8, the debug view with the variables and frames, the Rails log in the Run tab, and an evaluation's answer in the status bar](../images/code-debugger.png)
+
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
 runner's own command under the debugger and still records the test's result). The program starts in the Run tab;
 Lenz connects and the program runs until a breakpoint. Then:

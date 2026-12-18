@@ -72,7 +72,10 @@ stop is in the app (the rest are Rails), so a frame list wants library frames de
 keys only: Find File, Go to Line, Ctrl+F8 (the breakpoint drawn), Alt+Shift+F9 → Rails server, a request stopping at
 line 7 with `count = 1` in the debug view and ➤ on the line, F6 (line 8, `greeting` now set), Alt+F8 `count + 41`
 (`count + 41 = 42` in the status bar), F9 (the request answers 200), Ctrl+Shift+F2 (the server ends), Ctrl+Q. 12 of
-12 steps passed in each of 3 runs, 13.4 s a run. Its first runs found four faults, fixed before these: the terminal
+12 steps passed in each of 3 runs, 13.4 s a run. `ruby-debugger/drive_gui.sh` does the same with the desktop
+`lenz-code` on a private Xvfb display (Mesa lavapipe) through real X key events, with a screenshot after each step:
+the breakpoint, the stop with the variables and the folded frames, Step Over, `count + 41 = 42`, the request
+answering 200 after F9, and the debug view after Stop all showed as expected. Its first runs found four faults, fixed before these: the terminal
 runtime took every F8 for project tabs (Ctrl+F8 never arrived), Debug left the keys in the server's terminal tab, the
 frames (64, nearly all Rails') pushed the variables out of a short panel, and an evaluation's answer appeared only in
 the console below them.
