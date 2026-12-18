@@ -4,6 +4,9 @@
 //! The reader drops `loadedSource` events: the Ruby debug gem sends one for every file a program loads (2,505
 //! while a small Rails app boots, about 560 KB), and nothing Lenz shows needs them. Only their count is kept.
 
+// Without Unix domain sockets only the refusing `connect` remains.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
+
 use std::{
     io::BufReader,
     path::Path,

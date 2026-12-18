@@ -122,4 +122,5 @@ ends, with its console, until the next Debug; **Show Debugger** brings it back a
   evaluation, choosing another thread, hit-count conditions, and run configuration forms (edit the file). Breakpoints moved by typing are saved with the next breakpoint change (their line's text
   finds them again either way); two windows on one project save over each other's breakpoints.
 - The protocol findings behind this, with measurements, are in
-  [the research note](../research/ruby-debugger-dap.md).
+  [the research note](../research/ruby-debugger-dap.md); startup, input, idle and memory against the release before
+  this work are in [the performance comparison](../research/ruby-debugger-performance.md) (no measurable change).
