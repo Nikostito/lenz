@@ -1,0 +1,106 @@
+# Running and debugging Ruby
+
+Lenz Code runs a Rails app (or a Rake task, a Ruby script, any command) from **Run Configurations**, and debugs it
+with breakpoints, stepping, the call stack, variables, watches and an evaluation console, in both the desktop and the
+terminal editor. Debugging uses Ruby's own [`debug` gem](https://github.com/ruby/debug) (`rdbg`), which Rails 7 and
+later put in every new app's Gemfile: Lenz starts your program under it and talks to it over the Debug Adapter
+Protocol. Nothing of this runs, or takes memory, until you first choose Run or Debug.
+
+Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
+
+## Run Configurations
+
+**Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
+Enter to start one. A Rails app (an executable `bin/rails`) offers **Rails server** and **Rails console** with no
+setup, and the list ends with the open Ruby file as a script (also **Run Current File** / **Debug Current File**).
+
+**Run → Edit Run Configurations** opens the project's `.lenz/run.toml`, creating it with the detected ones as an
+example. Each configuration is a `[[configuration]]` table:
+
+```toml
+[[configuration]]
+name = "Rails server on 4000"
+kind = "rails-server"            # rails-server, rails-console, rake, ruby, command
+args = ["-p", "4000"]
+env = { RAILS_ENV = "development" }
+
+[[configuration]]
+name = "Seed"
+kind = "rake"
+task = "db:seed"                 # rake: task; ruby: script = "bin/x.rb"; command: program = "bin/dev"
+cwd = "engines/billing"          # optional, inside the project
+```
+
+A configuration in the file with a detected one's name replaces it. A mistake in the file is said when you open
+Run… or Debug…, and the detected configurations stay available. Lenz never writes the file except to create it.
+
+The program runs in the **Run** terminal tab, with the Ruby the project's Ruby LSP uses (`providers.ruby-lsp`, as for
+[test runs](testing.md)), Bundler's executables through the bundle, and Spring disabled. One configuration runs at a
+time: **Stop Run or Debug** (Ctrl+Shift+F2) stops it, the tab's own Stop does too, and **Rerun Last Configuration**
+(Ctrl+F5) starts it again, run or debugged as before.
+
+## Breakpoints
+
+A Ruby file has a narrow **breakpoint column** at the left of its gutter (any other file gets one once it has a
+breakpoint). Click it, or press **Toggle Breakpoint** (Ctrl+F8) on the caret's line, to add or remove a breakpoint.
+
+| Mark | Meaning |
+| --- | --- |
+| ● (red) | A breakpoint |
+| ● (faded) | Not set yet: its file is not loaded (Rails loads files on first use), or the line has no code |
+| ◆ | A breakpoint with a condition, or a logpoint |
+| ○ | A disabled breakpoint |
+| ➤ (accent) | Where the program is stopped (over the breakpoint's dot when it is on one) |
+
+Breakpoints follow their lines as you edit, and find their lines again when the file changes on disk. They last
+for the window's session; set them before Debug or while it runs, and they are sent at once. **Remove All
+Breakpoints** clears them. **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised.
+`binding.break` and `debugger` in your code stop too.
+
+## Debugging
+
+Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
+runner's own command under the debugger and still records the test's result). The program starts in the Run tab;
+Lenz connects and the program runs until a breakpoint. Then:
+
+- the editor opens the stopped line, and the **debug view** opens in the results panel;
+- the debug view lists the **frames** of the stopped thread (Enter or a click on one shows its variables and opens its
+  line), the **variables** of the selected frame (Enter or a click opens and closes one; the first scope starts open,
+  and what you open stays open at the next stop), **watches**, and the **console**;
+- the panel's heading buttons are the controls that apply now: **Resume**, **Pause**, **Over**, **Into**, **Out**,
+  **Evaluate…**, **Watch…** and **Stop**.
+
+| Command | IntelliJ preset | VS Code preset |
+| --- | --- | --- |
+| Resume Program | F9 | Ctrl+F9 |
+| Step Over | F6 | F6 |
+| Step Into | F7 | F7 |
+| Step Out | Shift+F7 | Shift+F7 |
+| Toggle Breakpoint | Ctrl+F8 | F9 |
+| Evaluate Expression… | Alt+F8 | Alt+F8 |
+| Pause Program, Add Watch…, Show Debugger | menu | menu |
+
+RubyMine's F8 and Shift+F8 (Step Over, Step Out) are Next and Previous Problem in Lenz, so stepping uses F6, F7 and
+Shift+F7; rebind them in **Keymap…** if you like. The step and resume keys also work while the terminal has the keys
+(a debugged server's log is there).
+
+**Evaluate Expression…** asks for a Ruby expression and evaluates it in the selected frame; the answer goes to the
+console, with your earlier expressions offered below what you type. It can change state (`user.name = "x"`), and a
+line starting with `,` is one of the debug gem's own commands (`,info`, `,help`). **Add Watch…** adds an expression
+the debugger evaluates at every stop. Step Out stops on the method's return, showing its value (the debug gem's
+`finish`); Step Over from there returns to the caller.
+
+**Stop** ends a debugged program through the debugger (no question asked). The debug view stays after the program
+ends, with its console, until the next Debug; **Show Debugger** brings it back after another list replaced it.
+
+## Requirements and limits
+
+- The bundle must include the `debug` gem (Rails 7+ apps do): Debug says so when `Gemfile.lock` lacks it. Without a
+  Gemfile, the `rdbg` on the Ruby's PATH is used. Ruby 3.1 or later is tested; the gem supports 2.7.
+- Puma in cluster mode (`workers` above 0) is not supported: breakpoint changes do not reach every worker. Rails'
+  development `puma.rb` runs single mode.
+- Not yet: attaching to a running process or a container, conditions and logpoints set from the editor (the core
+  supports them; there is no editor for them yet), inline values in the text, hover evaluation, choosing another
+  thread, run configuration forms (edit the file), and persisting breakpoints across restarts.
+- The protocol findings behind this, with measurements, are in
+  [the research note](../research/ruby-debugger-dap.md).

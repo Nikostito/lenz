@@ -48,6 +48,15 @@ impl Session {
     pub fn results_controls(&self) -> Vec<(CommandId, &'static str)> {
         let Some(r) = self.state.results() else { return Vec::new() };
         let mut controls = Vec::new();
+        if r.kind == ResultsKind::Debug {
+            // The debugger's controls that apply now, as a debug toolbar.
+            for (id, label) in [(CommandId::Resume, "Resume"), (CommandId::Pause, "Pause"), (CommandId::StepOver, "Over"), (CommandId::StepInto, "Into"), (CommandId::StepOut, "Out"),
+                (CommandId::EvaluateExpression, "Evaluate…"), (CommandId::AddWatch, "Watch…"), (CommandId::StopLaunch, "Stop")] {
+                if self.disabled(id).is_none() { controls.push((id, label)); }
+            }
+            controls.extend([(CommandId::ToggleResults, "Hide"), (CommandId::CloseResults, "×")]);
+            return controls;
+        }
         if !self.results_back.is_empty() || !self.results_forward.is_empty() {
             controls.extend([(CommandId::PreviousResults, "‹"), (CommandId::NextResults, "›")]);
         }
@@ -150,6 +159,12 @@ impl Session {
                 h.title = format!("Equally good matches for {}", r.query());
                 h.detail = format!("{} files", r.hits().len());
                 h.hint = open.to_string();
+            }
+            ResultsKind::Debug => {
+                h.title = r.provider.clone().unwrap_or_else(|| "Debugger".into());
+                h.detail = String::new();
+                let key = |id: CommandId| self.key_hint(id).map(|k| format!(" ({k})")).unwrap_or_default();
+                h.hint = format!("Enter: open a frame, open or close a variable · Resume{} · Step Over{}", key(CommandId::Resume), key(CommandId::StepOver));
             }
             ResultsKind::Tests => {
                 h.title = "Test results".into();

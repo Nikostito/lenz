@@ -404,6 +404,23 @@ Tests in File, Rerun, Rerun Failed, Stop, Show Difference, Test Results, Next / 
 Test Value Mismatch; there is no separate gutter key. Show Difference runs Lenz Diff's terminal app in this terminal
 until it quits. See [Running Ruby tests](testing.md) for runners, results and limits.
 
+## Breakpoints and debugging
+
+A Ruby file (and any file with a breakpoint) has one more gutter cell, right of the two change-marker cells and left
+of the line number: `●` a breakpoint (faded until its file is loaded), `◆` one with a condition, `○` a disabled one,
+and `➤` where a debugged program is stopped. A click on the cell adds or removes the breakpoint on that line; with the
+caret on a marked line and nothing more specific to report, the status bar says what the mark is (the desktop draws
+the same marks as shapes). The cell drops before the text would be narrower than 8 columns; Ctrl-F8 and the F10 Debug
+menu still work then.
+
+**Run…** and **Debug…** (F10 Run menu, Alt-Shift-F10 and Alt-Shift-F9) open their configuration list in the Search
+Everywhere box with its own heading; Tab does not switch it to Search Everywhere's tabs. Evaluate Expression…
+(Alt-F8) and Add Watch… open the same box to type an expression. The debug view is the results panel: Enter on a
+frame opens its line, Enter on a variable opens or closes it, and the heading lists the debugger's controls. F6, F7,
+Shift-F7 and F9 step and resume from the editor and from a focused terminal tab. Ctrl-F8, Shift-F7 and the Alt-Shift
+F-keys arrive only from terminals that report modifiers on function keys; the F10 menu always works. See
+[Running and debugging Ruby](debugging.md).
+
 ## Hierarchy markers
 
 In a Rust, Python, TypeScript/JavaScript, Java, Kotlin or Ruby file of the open folder, the gutter gains two cells,

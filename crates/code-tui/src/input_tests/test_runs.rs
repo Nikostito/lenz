@@ -85,7 +85,7 @@ fn run_controls_draw_on_their_lines_and_a_click_runs_that_test() {
     assert_eq!(drawn(&a, &buf, 0), [(2, "▶".into()), (3, "▶".into()), (7, "▶".into())]);
     let g = &a.layout.panes[0];
     let digits = 2;
-    assert_eq!(g.text.x - g.gutter_x, digits + 3 + 2 + 1, "one cell more than a file without tests");
+    assert_eq!(g.text.x - g.gutter_x, digits + 3 + 2 + 1 + 1, "one cell more than a Ruby file without tests (which has the breakpoints' cell)");
     // The fold mark keeps its cell (and its click) beside the text.
     let y = g.runs[0].0;
     assert_eq!(buf[(g.text.x - 1, y)].symbol(), "▾");
@@ -174,7 +174,9 @@ fn files_without_tests_keep_their_gutter_and_narrow_panes_drop_the_glyph() {
     let buf = buffer(&mut a, 100, 30);
     let g = &a.layout.panes[0];
     assert!(g.run_x.is_none() && g.runs.is_empty());
-    assert_eq!(g.text.x - g.gutter_x, 2 + 3 + 2);
+    // No run cell; the breakpoints' cell every Ruby file has.
+    assert_eq!(g.text.x - g.gutter_x, 2 + 3 + 2 + 1);
+    assert!(g.debug_x.is_some());
     assert!(!text(&buf).contains('▶'));
 
     // Back on the spec: every size, down to a single cell, draws without panicking, and a glyph is drawn only where

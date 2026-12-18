@@ -70,6 +70,10 @@ pub use hierarchy_marks::TabMarks;
 #[path = "session/test_runs.rs"]
 mod test_runs;
 pub use test_runs::RunScope;
+#[path = "session/run_debug.rs"]
+mod run_debug;
+pub use run_debug::{DebugCommand, DebugMark, DebugSession};
+pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
 #[path = "session/explorer.rs"]
@@ -632,6 +636,24 @@ pub enum Command {
     RunChangedTests { branch: bool },
     /// Open Lenz Diff by itself for a test run's first value mismatch (remembered).
     SetOpenDiffOnMismatch(bool),
+    /// Start the Run Configuration named `name` in the Run terminal tab, under the debugger when `debug`.
+    Launch { name: String, debug: bool },
+    /// Run (or debug) the active Ruby file as a script.
+    LaunchFile { debug: bool },
+    /// Run tests under the debugger (Debug Test at Caret, or a line's).
+    DebugTests(RunScope),
+    /// Start the last Run or Debug again.
+    Relaunch,
+    /// Stop what Run or Debug started.
+    StopLaunch,
+    /// Add or remove the breakpoint on a line of the active file (the caret's when `None`).
+    ToggleBreakpoint { line: Option<usize> },
+    ClearBreakpoints,
+    Debug(DebugCommand),
+    /// Stop the debugger on every exception raised (remembered).
+    SetStopOnExceptions(bool),
+    /// Open the project's `.lenz/run.toml`, creating it with the detected configurations.
+    EditRunConfigurations,
     /// A message from the adapter (a launch it could not start), shown with the core's own.
     Notice(String),
     /// Mark the occurrences of the name at the caret (asked in the background; never cancels another request).
@@ -1016,6 +1038,27 @@ pub enum CommandId {
     RunLocalChangesTests,
     RunBranchChangesTests,
     OpenDiffOnMismatch,
+    /// Choose a Run Configuration to run.
+    RunConfiguration,
+    /// Choose a Run Configuration to debug.
+    DebugConfiguration,
+    RunCurrentFile,
+    DebugCurrentFile,
+    DebugTestAtCaret,
+    Relaunch,
+    StopLaunch,
+    EditRunConfigurations,
+    ToggleBreakpoint,
+    ClearBreakpoints,
+    Resume,
+    Pause,
+    StepOver,
+    StepInto,
+    StepOut,
+    EvaluateExpression,
+    AddWatch,
+    ShowDebugger,
+    StopOnExceptions,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1169,7 +1212,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 304] = [
+    pub const ALL: [CommandId; 323] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1292,6 +1335,25 @@ impl CommandId {
         Self::RunLocalChangesTests,
         Self::RunBranchChangesTests,
         Self::OpenDiffOnMismatch,
+        Self::RunConfiguration,
+        Self::DebugConfiguration,
+        Self::RunCurrentFile,
+        Self::DebugCurrentFile,
+        Self::DebugTestAtCaret,
+        Self::Relaunch,
+        Self::StopLaunch,
+        Self::EditRunConfigurations,
+        Self::ToggleBreakpoint,
+        Self::ClearBreakpoints,
+        Self::Resume,
+        Self::Pause,
+        Self::StepOver,
+        Self::StepInto,
+        Self::StepOut,
+        Self::EvaluateExpression,
+        Self::AddWatch,
+        Self::ShowDebugger,
+        Self::StopOnExceptions,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1697,6 +1759,25 @@ impl CommandId {
             Self::RunLocalChangesTests => "Run Tests for Local Changes",
             Self::RunBranchChangesTests => "Run Tests for Branch Changes",
             Self::OpenDiffOnMismatch => "Open Lenz Diff on Test Value Mismatch",
+            Self::RunConfiguration => "Run…",
+            Self::DebugConfiguration => "Debug…",
+            Self::RunCurrentFile => "Run Current File",
+            Self::DebugCurrentFile => "Debug Current File",
+            Self::DebugTestAtCaret => "Debug Test at Caret",
+            Self::Relaunch => "Rerun Last Configuration",
+            Self::StopLaunch => "Stop Run or Debug",
+            Self::EditRunConfigurations => "Edit Run Configurations",
+            Self::ToggleBreakpoint => "Toggle Breakpoint",
+            Self::ClearBreakpoints => "Remove All Breakpoints",
+            Self::Resume => "Resume Program",
+            Self::Pause => "Pause Program",
+            Self::StepOver => "Step Over",
+            Self::StepInto => "Step Into",
+            Self::StepOut => "Step Out",
+            Self::EvaluateExpression => "Evaluate Expression…",
+            Self::AddWatch => "Add Watch…",
+            Self::ShowDebugger => "Show Debugger",
+            Self::StopOnExceptions => "Stop on Exceptions",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -1841,6 +1922,10 @@ pub enum Completion {
     RecentBranches(Vec<(PathBuf, Option<String>)>),
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
+    /// A message from debug session `id`'s adapter (or its connection's end).
+    Debug { id: u64, message: debug_core::Incoming },
+    /// Debug session `id`'s connection, made off the UI thread.
+    DebugConnected { id: u64, result: Result<Arc<debug_core::Connection>, String> },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
     /// With the name of a remembered base that is gone (forgotten), for a notice.
     ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
@@ -2012,6 +2097,7 @@ impl Input {
                 Completion::ArchiveRechecked(..) => "archive-rechecked",
                 Completion::ArchiveRecovered { .. } => "archive-recovered",
                 Completion::TerminalStarted { .. } | Completion::TerminalWake { .. } => "terminal",
+                Completion::Debug { .. } | Completion::DebugConnected { .. } => "debugger",
                 Completion::RecentBranches(_) => "recent branches",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
@@ -2146,6 +2232,9 @@ pub struct State {
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
     test_results: crate::test_results::TestResults,
+    /// The current (or last) debug session; none before the first Debug.
+    debug: Option<Box<DebugSession>>,
+    breakpoints: crate::breakpoints::Breakpoints,
     presentation: Option<Box<presentation::Presentation>>,
     comparison: Option<SavedComparison>,
     sources: Sources,
@@ -3222,6 +3311,7 @@ impl State {
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
             CommandId::NameLetterSearch => Some(self.settings.name_letter_search),
             CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
+            CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -3445,6 +3535,7 @@ pub struct Session {
     pub(crate) hierarchy_tip: std::cell::RefCell<Option<hierarchy_marks::KeptTip>>,
     terminals: terminal_work::Terminals,
     test_runs: test_runs::TestRuns,
+    launches: run_debug::Launches,
     text_input_enabled: bool,
     vim_group_edit: bool,
     comparison_seq: u64,
@@ -3777,6 +3868,7 @@ impl Session {
             maven_sources: Default::default(),
             terminals: terminal_work::Terminals::default(),
             test_runs: Default::default(),
+            launches: Default::default(),
             text_input_enabled,
             vim_group_edit: false,
             comparison_seq: 0,
@@ -3793,6 +3885,8 @@ impl Session {
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
                 test_results: Default::default(),
+                debug: None,
+                breakpoints: Default::default(),
                 presentation: None,
                 comparison: None,
                 sources: Sources::default(),
@@ -4325,6 +4419,10 @@ impl Session {
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
+            CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
+            | CommandId::Relaunch | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
+            | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
+            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
@@ -5358,7 +5456,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} => None,
+                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Evaluate {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -5450,6 +5548,8 @@ impl Session {
             .chain([previous.source().to_path_buf(), next.source().to_path_buf()]).collect();
         self.state.history.edited(&paths, &previous, &next, edits);
         if Arc::make_mut(&mut self.state.places).edited(&paths, &previous, &next, edits) { self.places_changed(); }
+        let moved = self.state.breakpoints.edited(&paths, &previous, &next, edits);
+        if !moved.is_empty() { self.breakpoints_changed(&moved); }
         let Some(entry) = self.state.sources.buffers.get_mut(&buffer) else { return Effect::default() };
         entry.snapshot = Some(next.clone());
         entry.document = Default::default();
@@ -5857,7 +5957,7 @@ impl Session {
                 None => Effect::default(),
             },
             Command::ColourResults(wanted) => {
-                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests)) { return Effect::default(); }
+                if self.state.results.as_ref().is_some_and(|r| matches!(r.kind, ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Debug)) { return Effect::default(); }
                 let Some(r) = self.state.results.as_mut() else { return Effect::default() };
                 if r.spans_asked.len() > search::SPANS_KEPT {
                     r.spans.clear();
@@ -6057,6 +6157,7 @@ impl Session {
             Command::RerunSearch => match self.state.results.as_ref().map(|r| (r.kind, r.query.clone(), r.scope.clone())) {
                 Some((ResultsKind::Problems, _, _)) => self.show_problems(),
                 Some((ResultsKind::Tests, _, _)) => self.show_test_results(),
+                Some((ResultsKind::Debug, _, _)) => self.show_debug_view(),
                 Some((ResultsKind::Counterparts, _, _)) => Effect::default(),
                 Some((ResultsKind::ProjectSyntax, _, _)) => self.check_project_syntax(),
                 Some((ResultsKind::Text, query, scope)) => {
@@ -6162,6 +6263,8 @@ impl Session {
             },
             Command::Outline => self.outline(),
             Command::FindDeclarations(query) => self.find_declarations(query),
+            Command::SelectResult(i) if self.state.results.as_ref().is_some_and(|r| r.kind == ResultsKind::Debug) => self.debug_row(i, false),
+            Command::OpenResult(i) if self.state.results.as_ref().is_some_and(|r| r.kind == ResultsKind::Debug) => self.debug_row(i, true),
             Command::SelectResult(i) => self.select_result(i),
             Command::OpenResult(i) => self.validate_result(i),
             Command::ClampColumn { viewport, max } => {
@@ -6668,6 +6771,16 @@ impl Session {
             Command::CreateTest => self.create_test(),
             Command::CreateTestAt { path } => self.create_test_at(&path),
             Command::RunTests(scope) => self.run_tests(scope),
+            Command::Launch { name, debug } => self.launch_named(&name, debug),
+            Command::LaunchFile { debug } => self.launch_file(debug),
+            Command::DebugTests(scope) => self.debug_tests(scope),
+            Command::Relaunch => self.relaunch(),
+            Command::StopLaunch => self.stop_launch(),
+            Command::ToggleBreakpoint { line } => self.toggle_breakpoint(line),
+            Command::ClearBreakpoints => self.clear_breakpoints(),
+            Command::Debug(c) => self.debug_command(c),
+            Command::SetStopOnExceptions(on) => self.set_stop_on_exceptions(on),
+            Command::EditRunConfigurations => self.edit_run_configurations(),
             Command::RerunTests { failed } => self.rerun_tests(failed),
             Command::StopTestRun => self.stop_tests(),
             Command::ShowTestResults => self.show_test_results(),
@@ -8031,12 +8144,16 @@ impl Session {
                 let mut effect = self.terminal_started(id, generation, result);
                 // A run whose program could not start ends here.
                 effect.repaint |= self.test_run_wake(id).repaint;
+                effect.repaint |= self.launch_wake(id).repaint;
                 effect
             }
+            Completion::Debug { id, message } => self.debug_message(id, message),
+            Completion::DebugConnected { id, result } => self.debug_connected(id, result),
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
                 effect.repaint |= self.test_run_wake(id).repaint;
+                effect.repaint |= self.launch_wake(id).repaint;
                 effect
             }
             Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),
@@ -9876,6 +9993,7 @@ impl Session {
             row_dirs: Default::default(),
             hierarchy: None,
             call_nodes: Vec::new(),
+            debug_rows: Vec::new(),
             spans: Default::default(),
             spans_asked: Default::default(),
             matched_files: 0,
@@ -10152,6 +10270,7 @@ impl Session {
                 let source = t.source.clone();
                 if shown { self.mark_shown(id, current.key().version); self.decorate(id); }
                 if self.state.places.has_marks(&source) && Arc::make_mut(&mut self.state.places).relocate(&source, &current) { self.places_changed(); }
+                if self.state.breakpoints.has(&source) && self.state.breakpoints.relocate(&source, &current) { self.breakpoints_changed(std::slice::from_ref(&source)); }
                 if let Some(text) = self.tab_mut(id).and_then(|t| t.find.as_ref()).map(|f| f.query.clone()) { self.find_in(id, text, false); }
                 self.annotate(id);
                 Effect { repaint: true, copy: None, ..Effect::default() }
@@ -10388,6 +10507,8 @@ impl Session {
                 None => Command::GoToPlace(Place::File(path.clone())),
             })),
             Target::Action(id) => self.disabled(*id).is_none().then_some(Chosen::Action(*id)),
+            Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
+            Target::Evaluate {expression, watch} => Some(Chosen::Command(Command::Debug(if *watch { DebugCommand::AddWatch(expression.clone()) } else { DebugCommand::Evaluate(expression.clone()) }))),
             Target::Open {path, at} => Some(Chosen::Command(match at {
                 Some(at) => Command::OpenAt {path: path.clone(), at: *at},
                 None => Command::Open(path.clone()),
@@ -10421,6 +10542,14 @@ impl Session {
         if n.scope == S::Symbols && n.query.is_empty() { parts.push("Type a symbol name".into()); }
         if let Some(message) = &n.message { parts.push(message.clone()); }
         if n.scope == S::Recent { parts.push("Recent files · F6 forgets".into()); }
+        match n.scope {
+            S::Run | S::Debug if n.rows.is_empty() && n.query.is_empty() => parts.push("No Run Configurations: Run › Edit Run Configurations adds some".into()),
+            S::Run => parts.push("Enter runs".into()),
+            S::Debug => parts.push("Enter debugs".into()),
+            S::Evaluate => parts.push("Type a Ruby expression · Enter evaluates in the selected frame (`,info` runs a debugger command)".into()),
+            S::Watch => parts.push("Type a Ruby expression · Enter watches it".into()),
+            _ => {}
+        }
         parts.join(" · ")
     }
 
@@ -10444,9 +10573,15 @@ impl Session {
             actions: if matches!(scope, navigation::Scope::All | navigation::Scope::Actions) { self.actions() } else { Vec::new() },
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
+            choices: match scope {
+                navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations().into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
+                navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
+                _ => Vec::new(),
+            },
         };
-        // Recent files are bounded to fifty entries; populate immediately for Ctrl-E followed by Enter.
-        if scope == navigation::Scope::Recent {
+        // Recent files are bounded to fifty entries; populate immediately for Ctrl-E followed by Enter. Lists of
+        // choices are short: the same.
+        if scope.standalone() {
             let found = navigation::rank(snapshot, scope, &query, || true);
             self.complete(Completion::Navigation {request,files,indexed,found});
             return;
@@ -11969,6 +12104,7 @@ impl Session {
         let source = t.source.clone();
         if self.is_shown(id) { self.mark_shown(id, snapshot.key().version); self.decorate(id); }
         if self.state.places.has_marks(&source) && Arc::make_mut(&mut self.state.places).relocate(&source, &snapshot) { self.places_changed(); }
+        if self.state.breakpoints.has(&source) && self.state.breakpoints.relocate(&source, &snapshot) { self.breakpoints_changed(std::slice::from_ref(&source)); }
         self.apply_pending_goto();
         if let Some(text) = self.tab_mut(id).and_then(|t| t.find.as_ref()).map(|f| f.query.clone()) { self.find_in(id, text, true); }
         self.annotate(id);
@@ -12299,6 +12435,8 @@ struct Settings {
     rank_nearby_files: bool,
     /// A test run opens Lenz Diff by itself for its first value mismatch.
     open_diff_on_mismatch: bool,
+    /// The debugger stops on every exception raised.
+    debug_exceptions: bool,
     vim_enabled: bool,
     /// The enclosing declarations stay pinned at the top of each pane.
     sticky_scroll: bool,
@@ -12335,7 +12473,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
     }
 }
 

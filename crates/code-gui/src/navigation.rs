@@ -123,7 +123,7 @@ impl ReaderView {
                     self.dispatch(Command::ForgetNavigation { revision, index }, cx);
                 }
             }
-            "tab" if scope != Scope::Recent => {
+            "tab" if !scope.standalone() => {
                 let i = Scope::ALL.iter().position(|s| *s == scope).unwrap_or(0);
                 scope = Scope::ALL[(i + if m.shift { 3 } else { 1 }) % 4];
                 self.update_navigation(scope, query, Some(caret), cx);
@@ -156,7 +156,7 @@ impl ReaderView {
         if !bounds.contains(&point) { return self.close_modal(cx); }
         let x = f32::from(point.x - bounds.origin.x);
         let y = f32::from(point.y - bounds.origin.y) - 4.0;
-        if y >= 0.0 && y < line_h() && self.session.state().navigation().is_some_and(|n| n.scope != Scope::Recent) {
+        if y >= 0.0 && y < line_h() && self.session.state().navigation().is_some_and(|n| !n.scope.standalone()) {
             let i = (x / (f32::from(bounds.size.width) / 4.0).max(1.0)).floor() as usize;
             if let Some(scope) = Scope::ALL.get(i) && let Some(search) = self.session.state().navigation() {
                 let caret = match self.modal { Some(Modal::Navigation { caret, .. }) => caret, _ => None };
@@ -192,7 +192,7 @@ impl ReaderView {
 
     pub(super) fn navigation_rows(&self) -> Vec<(String, Option<&'static str>)> {
         let Some(search) = self.session.state().navigation() else { return Vec::new() };
-        let heading = if search.scope == Scope::Recent { search.scope.label().to_string() } else { Scope::ALL.iter().map(|s| if *s == search.scope { format!("[{}]", s.label()) } else { s.label().to_string() }).collect::<Vec<_>>().join("  ") };
+        let heading = if search.scope.standalone() { search.scope.label().to_string() } else { Scope::ALL.iter().map(|s| if *s == search.scope { format!("[{}]", s.label()) } else { s.label().to_string() }).collect::<Vec<_>>().join("  ") };
         let mut rows = vec![(heading, None), (format!("Search › {}", search.query), None), (self.session.navigation_status(), None)];
         rows.extend(search.rows.iter().map(|r| (format!("{} — {}{}", code_core::chrome::toggle_text(&r.label, r.on), r.detail, navigation_shortcut(r).map_or(String::new(), |k| format!(" · {k}"))), r.disabled)));
         rows
@@ -208,7 +208,7 @@ impl Frame {
         let selected = p.menu_selected(bg);
         lenz_gpui::popup::surface(window, x, y, w, h, p);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-            let scopes = if self.scope == Scope::Recent { &[Scope::Recent][..] } else { &Scope::ALL[..] };
+            let scopes = if self.scope.standalone() { std::slice::from_ref(&self.scope) } else { &Scope::ALL[..] };
             for (i, scope) in scopes.iter().enumerate() {
                 let tx = x + i as f32 * w / scopes.len() as f32;
                 if *scope == self.scope { lenz_gpui::fill(window, tx, y + line_h() + 2.0, w / scopes.len() as f32, 2.0, p.accent); }
@@ -220,7 +220,8 @@ impl Frame {
             lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.query, cursor: self.cursor,
                 bounds: Bounds { origin: gpui::point(px(x + 12.0 + 2.0 * self.char_w), px(input_y)), size: gpui::size(px((w - 36.0 - 2.0 * self.char_w).max(0.0)), px(line_h())) },
                 char_w: self.char_w, active: true }, window, cx, m, p);
-            let hint = if self.scope == Scope::Recent { format!("{} · Enter open · Esc close", self.status) } else if self.query.is_empty() { format!("{} · Tab category · Enter open · Esc close", self.status) } else { self.status.clone() };
+            // A scope of its own says what Enter does in its status (Run…, Evaluate…); Recent Files opens.
+            let hint = if self.scope == Scope::Recent { format!("{} · Enter open · Esc close", self.status) } else if self.scope.standalone() { format!("{} · Esc close", self.status) } else if self.query.is_empty() { format!("{} · Tab category · Enter open · Esc close", self.status) } else { self.status.clone() };
             lenz_gpui::text(window, cx, m, x + 12.0, input_y + line_h(), &hint, p.dim);
             for (i, row) in self.rows.iter().enumerate() {
                 let top = y + 4.0 + (HEADER + i as f32 * 2.0) * line_h();

@@ -115,6 +115,10 @@ pub(crate) struct PaneGeometry {
     /// arrows.
     pub mark_x: Option<u16>,
     pub marks: Vec<(u16, code_core::index::Mark)>,
+    /// The breakpoints' column (right of the change markers) and each line's first row: row and 0-based line, so a
+    /// click on an empty cell adds one.
+    pub debug_x: Option<u16>,
+    pub debug_rows: Vec<(u16, usize)>,
     pub hits: Vec<TextHit>,
     source: Option<SourceIdentity>,
 }
@@ -907,7 +911,7 @@ impl App {
         );
         let message = self.session.status_message();
         // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
-        let message = if message.is_empty() { self.session.caret_test_tooltip().or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
+        let message = if message.is_empty() { self.session.caret_debug_tooltip().or_else(|| self.session.caret_test_tooltip()).or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
         line(
             frame.buffer_mut(),
             message_rect,
@@ -1089,7 +1093,8 @@ impl App {
                     });
                     // Under its file a line shows its number and its text without the indentation, every result on
                     // it emphasized; elsewhere its place comes first.
-                    let prefix = if grouped { format!(" {indent}{:>4}  ", hit.line + 1) } else { format!(" {call}{}  ", results.location(*h).unwrap_or_default()) };
+                    // A row that is not a place (the debug view's variables and console) has no place to show.
+                    let prefix = if grouped { format!(" {indent}{:>4}  ", hit.line + 1) } else { results.location(*h).map_or_else(|| format!(" {call}"), |l| format!(" {call}{l}  ")) };
                     let stale = if results.is_stale(*h) { " [changed]" } else { "" };
                     // A long line starts a little before its match, after `…`, so the match is in view.
                     let full = hit.text.replace(['\t', '\r'], " ");
@@ -1432,10 +1437,10 @@ impl App {
                 .borders(Borders::ALL)
                 .border_type(BorderType::Rounded)
                 .border_style(Style::default().fg(color(p.border)))
-                .title(if search.scope == Scope::Recent {
-                    " Recent Files "
+                .title(if search.scope.standalone() {
+                    format!(" {} ", search.scope.label())
                 } else {
-                    " Search Everywhere "
+                    " Search Everywhere ".to_owned()
                 })
                 .title_style(
                     Style::default()
@@ -1450,8 +1455,8 @@ impl App {
             return;
         }
         let mut x = content.x;
-        let scopes: &[Scope] = if search.scope == Scope::Recent {
-            &[Scope::Recent]
+        let scopes: &[Scope] = if search.scope.standalone() {
+            std::slice::from_ref(&search.scope)
         } else {
             &Scope::ALL
         };
@@ -2144,13 +2149,23 @@ fn marker_cells(state: &State, pane: u8) -> u16 {
     if text { MARKER_CELLS } else { 0 }
 }
 
+/// The breakpoints' cell right of the change markers, in a pane showing a Ruby file or a file with a breakpoint (no
+/// cell for any other file, so its gutter is unchanged), and none when it would leave the text fewer than 8 columns.
+fn debug_cells(state: &State, pane: u8, width: u16) -> u16 {
+    if marker_cells(state, pane) == 0 { return 0; }
+    let Some(tab) = state.shown(pane) else { return 0 };
+    let Some(view) = state.view(tab.id()) else { return 0 };
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS;
+    u16::from(width >= gutter + 1 + 8 && state.has_debug_column(tab.id()))
+}
+
 /// The test run control's cell right of the line numbers, in a pane showing a file with tests (no cell for any other
 /// file, so its gutter is unchanged), and none when it would leave the text fewer than 8 columns: the glyphs go first.
 fn run_cells(state: &State, pane: u8, width: u16) -> u16 {
     if marker_cells(state, pane) == 0 { return 0; }
     let Some(tab) = state.shown(pane) else { return 0 };
     let Some(view) = state.view(tab.id()) else { return 0 };
-    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS;
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + debug_cells(state, pane, width);
     u16::from(width >= gutter + 1 + 8 && state.has_test_controls(tab.id()))
 }
 
@@ -2160,7 +2175,7 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
     if marker_cells(state, pane) == 0 { return 0; }
     let Some(tab) = state.shown(pane) else { return 0 };
     let Some(view) = state.view(tab.id()) else { return 0 };
-    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + run_cells(state, pane, width);
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + debug_cells(state, pane, width) + run_cells(state, pane, width);
     if width >= gutter + 2 + 8 && state.has_hierarchy_marks(tab.id()) { 2 } else { 0 }
 }
 
@@ -2175,7 +2190,7 @@ fn text_below(state: &State, pane: u8, area: Rect, bars: u16) -> Rect {
     let view = state.shown(pane).and_then(|t| Some((t, state.view(t.id())?)));
     let gutter = view
         .as_ref()
-        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + run_cells(state, pane, area.width) + mark_cells(state, pane, area.width))
+        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + debug_cells(state, pane, area.width) + run_cells(state, pane, area.width) + mark_cells(state, pane, area.width))
         .saturating_add(annotation_cells(state, pane, area.width))
         .min(area.width);
     let scrolls = view.is_some_and(|(tab, view)| view.snapshot().image().is_none() || tab.image_source());
@@ -2720,6 +2735,13 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         (1.., Some(first), Some(last)) => state.hierarchy_marks(tab.id(), first.line..last.line + 1).to_vec(),
         _ => Vec::new(),
     };
+    // Breakpoints and the execution point, for the shown lines only.
+    let dbg = debug_cells(state, pane, area.width);
+    let debug = match (dbg, rows.first(), rows.last()) {
+        (1.., Some(first), Some(last)) => state.debug_marks(tab.id(), first.line..last.line + 1),
+        _ => Vec::new(),
+    };
+    if dbg > 0 { geometry.debug_x = geometry.text.x.checked_sub(number_cells(view.line_count()) + 3 + run + hier + dbg); }
     if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier); }
     if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3); }
     if rows.is_empty() && layout.pending.is_some() {
@@ -2734,6 +2756,8 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = marks.binary_search_by_key(&r.line, |m| m.line as usize).ok().filter(|_| r.index == 0).map(|i| marks[i]);
         if let Some(m) = mark { geometry.marks.push((y, m)); }
+        let debug_mark = debug.binary_search_by_key(&r.line, |(l, _)| *l).ok().filter(|_| r.index == 0).map(|i| debug[i].1);
+        if dbg > 0 && r.index == 0 { geometry.debug_rows.push((y, r.line)); }
         draw_source_row(
             buf,
             state,
@@ -2744,6 +2768,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             y,
             area.x,
             false,
+            (dbg, debug_mark),
             (run, control),
             (hier, mark),
             &mut geometry.hits,
@@ -2770,6 +2795,9 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         geometry.rows.retain(|(cy, ..)| *cy != y);
         geometry.runs.retain(|(cy, _)| *cy != y);
         geometry.marks.retain(|(cy, _)| *cy != y);
+        geometry.debug_rows.retain(|(cy, _)| *cy != y);
+        let debug_mark = (dbg > 0 && r.index == 0).then(|| state.debug_marks(tab.id(), r.line..r.line + 1).first().map(|(_, m)| *m)).flatten();
+        if dbg > 0 && r.index == 0 { geometry.debug_rows.push((y, r.line)); }
         let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = (hier > 0 && r.index == 0).then(|| state.hierarchy_marks(tab.id(), r.line..r.line + 1).first().copied()).flatten();
@@ -2788,6 +2816,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             y,
             area.x,
             true,
+            (dbg, debug_mark),
             (run, control.as_ref()),
             (hier, mark),
             &mut geometry.hits,
@@ -2884,6 +2913,7 @@ fn draw_source_row(
     y: u16,
     gutter_x: u16,
     sticky: bool,
+    (dbg, debug_mark): (u16, Option<code_core::session::DebugMark>),
     (run, control): (u16, Option<&code_core::test_results::Control>),
     (hier, mark): (u16, Option<code_core::index::Mark>),
     hits: &mut Vec<TextHit>,
@@ -2911,7 +2941,7 @@ fn draw_source_row(
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
-    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier)) as u16;
+    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + dbg + run + hier)) as u16;
     if ann > 0 {
         let a = matches!(tab.blame_status(), Some(code_core::blame::Status::Ready))
             .then(|| tab.annotation_with_width(r.line, state.layout().annotation_cols())).flatten().filter(|_| r.index == 0 && !sticky);
@@ -2944,6 +2974,13 @@ fn draw_source_row(
         (_, Some(c)) => c.mark.glyph().encode_utf8(&mut glyph),
         (_, None) => " ",
     };
+    // The breakpoint (or the execution point) right of the change markers (a blank cell on other lines).
+    let mut debug_glyph = [0u8; 4];
+    let debug_glyph: &str = match (dbg, debug_mark) {
+        (0, _) => "",
+        (_, Some(m)) => m.glyph().encode_utf8(&mut debug_glyph),
+        (_, None) => " ",
+    };
     // The hierarchy markers right of it: ↑ then ↓ (blank cells on other lines of a file with markers).
     let arrows = match (hier, mark) {
         (0, _) => "",
@@ -2952,11 +2989,11 @@ fn draw_source_row(
     };
     let number = if r.index == 0 {
         format!(
-            "{marker}{}{:>width$}{glyph}{arrows}{}",
+            "{marker}{debug_glyph}{}{:>width$}{glyph}{arrows}{}",
             mark_glyph,
             state.line_number(tab.id(), r.line),
             fold_mark,
-            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier))
+            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + dbg + run + hier))
         )
     } else {
         " ".repeat(gutter)
@@ -2981,6 +3018,9 @@ fn draw_source_row(
         if deleted > 0 {
             buf[(gutter_x + 1, y)].set_fg(color(code_core::markers::deleted_color(p)));
         }
+    }
+    if let Some(m) = debug_mark && dbg > 0 && r.index == 0 && let Some(cell) = buf.cell_mut((gutter_x + MARKER_CELLS, y)).filter(|_| gutter_x + MARKER_CELLS < area.x) {
+        cell.set_fg(color(m.color(p)));
     }
     if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier && let Some(cell) = buf.cell_mut((area.x - 2 - hier, y)) {
         cell.set_fg(color(c.color(p, p.gutter_bg)));

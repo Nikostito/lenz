@@ -1047,6 +1047,7 @@ impl App {
             InterfaceAction::SetBookmarkMnemonic => Prompt::Mnemonic,
             InterfaceAction::ShowBookmarks => Prompt::Places(PlaceList::Bookmarks),
             InterfaceAction::RecentFiles => return self.open_navigation(Scope::Recent),
+            InterfaceAction::Choose(scope) => return self.open_navigation(scope),
             InterfaceAction::RecentLocations => Prompt::Places(PlaceList::RecentLocations),
             InterfaceAction::ChooseTheme => {
                 self.dispatch(Command::Theme(ThemeCommand::OpenChooser));
@@ -2127,7 +2128,7 @@ impl App {
             KeyCode::Enter => self.accept(),
             KeyCode::Tab | KeyCode::BackTab if kind == Prompt::Navigation => {
                 if let Some(search) = self.session.state().navigation() {
-                    if search.scope == Scope::Recent {
+                    if search.scope.standalone() {
                         return;
                     }
                     let at = Scope::ALL
@@ -4003,6 +4004,17 @@ impl App {
                 }
                 if pane.source_view(self).is_none() {
                     continue;
+                }
+                // A click in the breakpoints' column adds or removes the breakpoint on that line.
+                if !drag
+                    && pane.debug_x == Some(x)
+                    && let Some(&(_, line)) = pane.debug_rows.iter().find(|(row, _)| *row == y)
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+                    self.focus = Focus::Text;
+                    return;
                 }
                 // A click on a test's run control runs that test (the core refuses while a run is in progress or the
                 // draft has unsaved edits), checked against the shown tab's controls now, not only the last frame.

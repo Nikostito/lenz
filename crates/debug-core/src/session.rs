@@ -223,7 +223,7 @@ fn bounded(text: &str) -> String {
     if text.len() <= TEXT_LIMIT { return text.to_owned() }
     let mut end = TEXT_LIMIT;
     while !text.is_char_boundary(end) { end -= 1 }
-    format!("{}…", &text[..end])
+    format!("{}…", text.get(..end).unwrap_or_default())
 }
 
 fn string(v: &Value, key: &str) -> Option<String> {

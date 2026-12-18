@@ -112,6 +112,9 @@ pub enum InterfaceAction {
     ConfigureSqlMetadata,
     /// Every command's chord, its preset and any displaced binding: rebinding captures the next key.
     Keymap,
+    /// Open the navigation popup on a scope of its own: a list to choose from (Run…, Debug…), or an input whose
+    /// first row acts on what is typed (Evaluate Expression…, Add Watch…). See [`crate::navigation::Scope::standalone`].
+    Choose(crate::navigation::Scope),
 }
 
 impl Session {
@@ -425,6 +428,25 @@ impl Session {
             CommandId::RunLocalChangesTests => Command::RunChangedTests { branch: false },
             CommandId::RunBranchChangesTests => Command::RunChangedTests { branch: true },
             CommandId::OpenDiffOnMismatch => Command::SetOpenDiffOnMismatch(!state.open_diff_on_mismatch()),
+            CommandId::RunConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Run)),
+            CommandId::DebugConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Debug)),
+            CommandId::RunCurrentFile => Command::LaunchFile { debug: false },
+            CommandId::DebugCurrentFile => Command::LaunchFile { debug: true },
+            CommandId::DebugTestAtCaret => Command::DebugTests(crate::session::RunScope::Caret),
+            CommandId::Relaunch => Command::Relaunch,
+            CommandId::StopLaunch => Command::StopLaunch,
+            CommandId::EditRunConfigurations => Command::EditRunConfigurations,
+            CommandId::ToggleBreakpoint => Command::ToggleBreakpoint { line: None },
+            CommandId::ClearBreakpoints => Command::ClearBreakpoints,
+            CommandId::Resume => Command::Debug(crate::session::DebugCommand::Resume),
+            CommandId::Pause => Command::Debug(crate::session::DebugCommand::Pause),
+            CommandId::StepOver => Command::Debug(crate::session::DebugCommand::Step(debug_core::Step::Over)),
+            CommandId::StepInto => Command::Debug(crate::session::DebugCommand::Step(debug_core::Step::Into)),
+            CommandId::StepOut => Command::Debug(crate::session::DebugCommand::Step(debug_core::Step::Out)),
+            CommandId::EvaluateExpression => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Evaluate)),
+            CommandId::AddWatch => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Watch)),
+            CommandId::ShowDebugger => Command::Debug(crate::session::DebugCommand::Show),
+            CommandId::StopOnExceptions => Command::SetStopOnExceptions(state.setting(CommandId::StopOnExceptions) != Some(true)),
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
@@ -502,8 +524,10 @@ pub enum CommandGroup {
     Find,
     Selection,
     Git,
-    /// Running tests.
+    /// Running tests and Run Configurations.
     Run,
+    /// Breakpoints and the debugger.
+    Debug,
     LanguageServers,
     Sql,
     Application,
@@ -538,7 +562,7 @@ pub enum CommandGroup {
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 38] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 39] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::Debug, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -593,7 +617,7 @@ impl CommandGroup {
             Self::Metadata => Some(Self::Sql),
             Self::Dialect => Some(Self::Sql),
             Self::Keybindings => Some(Self::Application),
-            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::Run | Self::LanguageServers | Self::Sql | Self::Application => None,
+            Self::File | Self::View | Self::Navigate | Self::Find | Self::Selection | Self::Git | Self::Run | Self::Debug | Self::LanguageServers | Self::Sql | Self::Application => None,
         }
     }
 
@@ -607,6 +631,7 @@ impl CommandGroup {
             Self::Selection => "Edit",
             Self::Git => "Git",
             Self::Run => "Run",
+            Self::Debug => "Debug",
             Self::LanguageServers => "Language Servers",
             Self::Sql => "SQL",
             Self::Application => "Application",
@@ -743,7 +768,10 @@ impl CommandId {
             | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => G::Sql,
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
-            | Self::OpenDiffOnMismatch => G::Run,
+            | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
+            | Self::DebugTestAtCaret | Self::Relaunch | Self::StopLaunch | Self::EditRunConfigurations => G::Run,
+            Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
+            | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions => G::Debug,
             Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -757,7 +785,9 @@ impl CommandId {
         matches!(self, Self::FocusEditor | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal
             | Self::NextTerminal | Self::PreviousTerminal | Self::FindAction | Self::CloseTerminal | Self::StopTerminal
             | Self::RenameTerminal | Self::RestartTerminal | Self::CopyTerminalSelection | Self::FindTerminal
-            | Self::PasteTerminalPath | Self::SendSelectionToTerminal)
+            | Self::PasteTerminalPath | Self::SendSelectionToTerminal
+            // A debugged server's log is in the terminal: its controls work from there.
+            | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut | Self::StopLaunch)
     }
 
     /// The fixed editing keys adapters map as text input themselves. Semantic commands take their keys from the

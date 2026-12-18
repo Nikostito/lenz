@@ -1105,6 +1105,7 @@ version = "0.0.31"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
+ "debug-core",
  "filedescriptor",
  "globset",
  "grep-matcher",

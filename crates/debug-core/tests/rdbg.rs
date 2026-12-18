@@ -27,6 +27,8 @@ struct Driver {
     c: Connection,
     rx: mpsc::Receiver<Incoming>,
     closed: bool,
+    /// Lines the reader skipped before frames (the gem's console output when connecting early).
+    stray: usize,
 }
 
 impl Driver {
@@ -44,7 +46,7 @@ impl Driver {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
                 Ok(Incoming::Message(m)) => self.d.handle(&m),
-                Ok(Incoming::Closed { .. }) => { self.closed = true; self.d.closed() }
+                Ok(Incoming::Closed { stray }) => { self.closed = true; self.stray = stray; self.d.closed() }
                 Err(_) => panic!("timed out waiting for {what}; console: {:?}", self.d.console().collect::<Vec<_>>()),
             }
             self.flush();
@@ -70,7 +72,7 @@ fn a_breakpoint_stops_a_ruby_script_and_its_state_can_be_read_and_stepped() {
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
     let mut d = Debugger::new();
     d.set_breakpoints(&script, vec![Spec { line: 2, ..Spec::default() }]);
-    let mut run = Driver { d, c, rx, closed: false };
+    let mut run = Driver { d, c, rx, closed: false, stray: 0 };
 
     run.until("the stop at line 2", |d| d.selected_frame().is_some() && d.variable_rows().iter().any(|r| r.name == "a"));
     eprintln!("stopped {:?} after launch", started.elapsed());
@@ -104,4 +106,74 @@ fn a_breakpoint_stops_a_ruby_script_and_its_state_can_be_read_and_stepped() {
     assert!(run.d.resume());
     run.until("the program's end", |d| *d.status() == Status::Ended);
     assert!(run.closed || *run.d.status() == Status::Ended);
+}
+
+/// `GET path` on localhost `port`: the response's status code, or `None` when nothing answers.
+fn http_get(port: u16, path: &str) -> Option<u16> {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(60))).ok()?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").ok()?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).ok()?;
+    answer.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// A Rails server under the debugger, through this crate's client exactly as Lenz uses it, connecting the moment the
+/// socket accepts, `LENZ_RDBG_RAILS_RUNS` times (default 10). Opt-in: `LENZ_RDBG_RAILS_APP` names a Rails app whose
+/// `PostsController#index` assigns `count` on line 7 (docs/research/ruby-debugger-dap.md), with its bundle installed.
+#[test]
+fn a_rails_server_stops_at_a_breakpoint_answers_and_ends_every_time() {
+    let Some(app) = std::env::var_os("LENZ_RDBG_RAILS_APP").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set LENZ_RDBG_RAILS_APP to a Rails app (see the doc comment)");
+        return;
+    };
+    let runs: usize = std::env::var("LENZ_RDBG_RAILS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(10);
+    let controller = app.join("app/controllers/posts_controller.rb");
+    let mut strays = Vec::new();
+    for run_no in 0..runs {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("dap.sock");
+        let port = 3990 + run_no as u16;
+        let started = Instant::now();
+        let mut program = Program(Command::new("bundle").args(["exec", "rdbg", "--open"]).arg(format!("--sock-path={}", sock.display()))
+            .args(["-c", "--", "bin/rails", "server", "-p", &port.to_string()]).env("DISABLE_SPRING", "1")
+            .current_dir(&app).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("bundle on PATH"));
+        let (tx, rx) = mpsc::channel();
+        let c = Connection::connect(&sock, Duration::from_secs(60), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
+        let mut d = Debugger::new();
+        d.set_breakpoints(&controller, vec![Spec { line: 7, ..Spec::default() }]);
+        let mut run = Driver { d, c, rx, closed: false, stray: 0 };
+        run.until("the configuration", |d| *d.status() == Status::Running);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while http_get(port, "/up").is_none() {
+            assert!(Instant::now() < deadline, "run {run_no}: Rails did not answer");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let request = std::thread::spawn(move || http_get(port, "/posts"));
+        run.until("the stop in PostsController#index", |d| d.variable_rows().iter().any(|r| r.name == "count"));
+        let stopped = started.elapsed();
+        assert_eq!(run.d.selected_frame().map(|f| (f.line, f.path.clone())), Some((7, Some(controller.clone()))));
+        run.d.evaluate("count + 1");
+        run.until("the evaluation", |d| d.console().any(|l| l.kind == ConsoleKind::Result));
+        assert!(run.d.resume());
+        run.flush();
+        assert_eq!(request.join().unwrap(), Some(200), "run {run_no}: the request completes after Resume");
+        run.d.disconnect(true);
+        run.until("the end", |d| *d.status() == Status::Ended);
+        let ended = Instant::now();
+        while program.0.try_wait().unwrap().is_none() && ended.elapsed() < Duration::from_secs(10) { std::thread::sleep(Duration::from_millis(20)); }
+        assert!(program.0.try_wait().unwrap().is_some(), "run {run_no}: the server exits after disconnect");
+        // The reader's count of stray lines arrives with the connection's end.
+        while !run.closed {
+            match run.rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(Incoming::Closed { stray }) => { run.closed = true; run.stray = stray }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        eprintln!("run {run_no}: stopped {stopped:?} after the launch; {} stray lines before the first frame", run.stray);
+        strays.push(run.stray);
+    }
+    eprintln!("{runs} runs passed; {} began with stray lines", strays.iter().filter(|&&n| n > 0).count());
 }

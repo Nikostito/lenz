@@ -13,6 +13,7 @@ test-support = []
 lenz-content.workspace = true
 lenz-archive.workspace = true
 lenz-engine = { path = "../engine" }
+debug-core = { path = "../debug-core" }
 # Completion channels the adapter awaits; the version lenz-content already uses.
 async-channel = "2.5.0"
 # Project enumeration with .gitignore/.ignore rules (ripgrep's walker).

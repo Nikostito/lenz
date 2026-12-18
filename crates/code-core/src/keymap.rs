@@ -209,6 +209,18 @@ const INTELLIJ: &[Preset] = &[
     (CommandId::RunTestAtCaret, &["Ctrl+Shift+F10"]),
     (CommandId::RerunTests, &["Shift+F10"]),
     (CommandId::StopTestRun, &["Ctrl+F2"]),
+    // RubyMine's run and debug keys where Lenz has them free: F8 and Shift+F8 stay Next and Previous Problem, so Step
+    // Over and Step Out take F6 (Eclipse's) and Shift+F7; Stop Test Run keeps Ctrl+F2.
+    (CommandId::RunConfiguration, &["Alt+Shift+F10"]),
+    (CommandId::DebugConfiguration, &["Alt+Shift+F9"]),
+    (CommandId::Relaunch, &["Ctrl+F5"]),
+    (CommandId::StopLaunch, &["Ctrl+Shift+F2"]),
+    (CommandId::ToggleBreakpoint, &["Ctrl+F8"]),
+    (CommandId::Resume, &["F9"]),
+    (CommandId::StepOver, &["F6"]),
+    (CommandId::StepInto, &["F7"]),
+    (CommandId::StepOut, &["Shift+F7"]),
+    (CommandId::EvaluateExpression, &["Alt+F8"]),
     (CommandId::Reload, &["Ctrl+R", "F5"]),
     (CommandId::SoftWrap, &["Alt+Z"]),
     (CommandId::LanguageServer, &["F2"]),
@@ -281,6 +293,17 @@ const INTELLIJ: &[Preset] = &[
 /// which opens the find box with its replace row (it replaces nothing by itself), and F2 its Rename, so Type
 /// Hierarchy and the server status move off them.
 const VS_CODE: &[Preset] = &[
+    // VS Code's F9 toggles a breakpoint; its F5 and F10 to F11 are Reload, the command menu and bookmarks here.
+    (CommandId::RunConfiguration, &["Alt+Shift+F10"]),
+    (CommandId::DebugConfiguration, &["Alt+Shift+F9"]),
+    (CommandId::Relaunch, &["Ctrl+F5"]),
+    (CommandId::StopLaunch, &["Ctrl+Shift+F2"]),
+    (CommandId::ToggleBreakpoint, &["F9"]),
+    (CommandId::Resume, &["Ctrl+F9"]),
+    (CommandId::StepOver, &["F6"]),
+    (CommandId::StepInto, &["F7"]),
+    (CommandId::StepOut, &["Shift+F7"]),
+    (CommandId::EvaluateExpression, &["Alt+F8"]),
     (CommandId::NextResult, &["F4"]),
     (CommandId::PreviousResult, &["Shift+F4"]),
     (CommandId::ToggleResults, &["Ctrl+J"]),
