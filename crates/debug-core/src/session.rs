@@ -566,6 +566,15 @@ impl Debugger {
         }
     }
 
+    /// The first scope's variables (a frame's locals) as fetched: name and value. Empty until they arrive.
+    pub fn locals(&self) -> Vec<(&str, &str)> {
+        let Some(s) = self.scopes.first() else { return Vec::new() };
+        match self.nodes.get(&s.reference) {
+            Some(Children::Loaded(children)) => children.iter().map(|c| (c.name.as_str(), c.value.as_str())).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The variables tree as rows: each scope, and below each open node its children.
     pub fn variable_rows(&self) -> Vec<VariableRow> {
         let mut rows = Vec::new();

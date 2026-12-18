@@ -84,6 +84,7 @@ fn the_debug_view_and_execution_point_show_after_a_stop() {
     settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
     let screen = draw_screen(&mut a, 100, 30);
     assert!(screen.contains("Debug Test: paused (breakpoint)"), "{screen}");
+    assert!(screen.contains("a = 1  a = 1"), "the line naming `a` shows its value after its text: {screen}");
     assert!(screen.contains("app/x.rb:2  ➤ <main>"), "a frame shows its place: {screen}");
     assert!(screen.contains("       a = 1 (Integer)"), "a variable has no place before it: {screen}");
     assert!(!screen.contains(":  ") || !screen.contains("Console:"), "{screen}");

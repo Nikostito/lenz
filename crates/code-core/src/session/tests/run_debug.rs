@@ -439,3 +439,36 @@ fn run_to_cursor_continues_to_the_caret_line_and_lifts_its_breakpoint_at_the_nex
     if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
 }
+
+#[test]
+fn a_stop_shows_the_values_each_line_above_it_names() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", "a = 1\nb = 2\nab = a + b\nputs a\n")], "app/x.rb");
+    let file = d.path().join("app/x.rb");
+    let tab = s.state().active().unwrap().id();
+    assert!(!s.state().has_inline_debug(tab));
+    s.debug_stop_for_tests(&file, 3);
+    let tab = s.state().active().unwrap().id();
+    assert!(s.state().has_inline_debug(tab));
+    let values: Vec<Option<String>> = (0..4).map(|l| s.state().inline_debug_values(tab, l)).collect();
+    // `a` alone, not inside `ab`; nothing past the stop (line 3, 0-based 2).
+    assert_eq!(values, [Some("a = 1".into()), None, Some("a = 1".into()), None]);
+}
+
+#[test]
+fn remove_watch_removes_the_watch_selected_in_the_debug_view() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    let file = d.path().join("app/x.rb");
+    s.debug_stop_for_tests(&file, 2);
+    s.dispatch(Command::Debug(DebugCommand::AddWatch("a * 2".into())));
+    s.dispatch(Command::Debug(DebugCommand::AddWatch("b".into())));
+    assert_eq!(s.disabled(CommandId::RemoveWatch), Some("Select a watch in the debug view"));
+    let row = result_texts(&s).iter().position(|t| t.starts_with("  b = ")).expect("the watch's row");
+    s.dispatch(Command::SelectResult(row));
+    assert_eq!(s.disabled(CommandId::RemoveWatch), None);
+    let crate::actions::CatalogAction::Command(c) = s.action(CommandId::RemoveWatch) else { panic!("no command") };
+    s.dispatch(c);
+    let watches: Vec<String> = s.state().debug().unwrap().debugger.watches().iter().map(|w| w.expression.clone()).collect();
+    assert_eq!(watches, ["a * 2"]);
+}

@@ -22,6 +22,10 @@ const REUSE: &str = "lenz-run";
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Console rows shown in the debug view, newest last.
 const CONSOLE_ROWS: usize = 400;
+/// Lines above the execution point that show the values they name.
+pub const INLINE_LINES: usize = 40;
+/// The characters of one value shown inline.
+const INLINE_VALUE_CHARS: usize = 40;
 
 /// A debugger command from a menu, a key or the debug view.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +202,38 @@ impl State {
         marks
     }
 
+    /// Whether `tab` shows the stopped frame's file, so its lines may carry [`Self::inline_debug_values`].
+    pub fn has_inline_debug(&self, tab: TabId) -> bool {
+        self.tabs.iter().find(|t| t.id == tab).is_some_and(|t| self.execution_point().is_some_and(|(p, _)| p == t.source))
+    }
+
+    /// While stopped, after line `line` of `tab`: the values of the selected frame's locals that line names, as
+    /// RubyMine's inline debugger shows them (`count = 1  greeting = "hello 1"`), on the lines from the execution
+    /// point up to [`INLINE_LINES`] above it.
+    pub fn inline_debug_values(&self, tab: TabId, line: usize) -> Option<String> {
+        let t = self.tabs.iter().find(|t| t.id == tab)?;
+        let (path, at) = self.execution_point()?;
+        if path != t.source || line > at || at - line > INLINE_LINES { return None }
+        let snapshot = self.view(tab)?.snapshot();
+        let text = snapshot.range(snapshot.line_range(line)?)?;
+        let ident = |c: char| c.is_alphanumeric() || c == '_';
+        let names = |name: &str| text.match_indices(name).any(|(i, _)| {
+            let before = text.get(..i).and_then(|s| s.chars().next_back());
+            let after = text.get(i + name.len()..).and_then(|s| s.chars().next());
+            !before.is_some_and(|c| ident(c) || c == '@' || c == '$' || c == '.') && !after.is_some_and(ident)
+        });
+        let d = self.debug.as_ref()?;
+        let shown: Vec<String> = d.debugger.locals().into_iter()
+            .filter(|(name, _)| !name.starts_with('%') && !name.is_empty() && names(name))
+            .take(4)
+            .map(|(name, value)| {
+                let value: String = value.replace('\n', " ").chars().take(INLINE_VALUE_CHARS).collect();
+                format!("{name} = {value}")
+            })
+            .collect();
+        (!shown.is_empty()).then(|| shown.join("  "))
+    }
+
     /// What the mark on `line` of `tab` is, for a tooltip or the status line.
     pub fn debug_mark_tooltip(&self, tab: TabId, line: usize) -> Option<String> {
         let (_, mark) = self.debug_marks(tab, line..line + 1).into_iter().next()?;
@@ -259,6 +295,7 @@ impl Session {
             CommandId::EvaluateExpression | CommandId::AddWatch => (!connected || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
             CommandId::ShowDebugger => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
             CommandId::StopOnExceptions => None,
+            CommandId::RemoveWatch => self.selected_watch().is_none().then_some("Select a watch in the debug view"),
             CommandId::EditBreakpointCondition | CommandId::SetLogpoint => self.launch_disabled(CommandId::ToggleBreakpoint),
             CommandId::ToggleBreakpointEnabled => match self.caret_breakpoint() {
                 None => Some("There is no breakpoint on the caret's line"),
@@ -612,6 +649,12 @@ impl Session {
         self.breakpoints_changed(&[source]);
         self.save_breakpoints();
         Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// The watch selected in the debug view.
+    pub(crate) fn selected_watch(&self) -> Option<usize> {
+        let r = self.state.results.as_ref().filter(|r| r.kind == ResultsKind::Debug)?;
+        match r.debug_rows.get(r.selected?)? { DebugRow::Watch(i) => Some(*i), _ => None }
     }
 
     /// Expressions evaluated or watched, newest first.

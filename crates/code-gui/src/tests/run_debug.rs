@@ -78,6 +78,8 @@ fn gui_a_stop_shows_the_execution_point_and_the_debug_view(cx: &mut TestAppConte
     f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
     draw(&mut v);
     assert_eq!(painted(&mut v, &f), [(0, 1, '➤')], "the execution point over the breakpoint on its line");
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 0 && text == "a = 1"), "the line naming `a` shows its value: {inline:?}");
     let labels = f.view.update(&mut v, |r, _| r.panel_contents(30, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>());
     assert!(labels.iter().any(|l| l == "app/x.rb:2: ➤ <main>"), "a frame shows its place: {labels:?}");
     assert!(labels.iter().any(|l| l == "      a = 1 (Integer)"), "a variable has none: {labels:?}");

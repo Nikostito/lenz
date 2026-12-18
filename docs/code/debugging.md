@@ -79,6 +79,8 @@ Lenz connects and the program runs until a breakpoint. Then:
   thread (Enter or a click on one shows its variables and opens its line; runs of frames outside the project, Rails'
   and gems', fold into one row that Enter shows), the breakpoints, and the **console**;
 - the keys go to the stopped line, also from a focused terminal tab;
+- the lines above the stop show the values of the locals they name after their text (`count = 1`), as RubyMine's
+  inline debugger does (up to 40 lines above, four values a line);
 - the panel's heading buttons are the controls that apply now: **Resume**, **Pause**, **Over**, **Into**, **Out**,
   **Evaluate…**, **Watch…** and **Stop**.
 
@@ -100,7 +102,7 @@ Shift+F7; rebind them in **Keymap…** if you like. The step and resume keys als
 **Evaluate Expression…** asks for a Ruby expression and evaluates it in the selected frame; the answer shows in the
 status bar and in the console, and your earlier expressions are offered below what you type. It can change state (`user.name = "x"`), and a
 line starting with `,` is one of the debug gem's own commands (`,info`, `,help`). **Add Watch…** adds an expression
-the debugger evaluates at every stop. Step Out stops on the method's return, showing its value (the debug gem's
+the debugger evaluates at every stop; **Remove Watch** removes the one selected in the debug view. Step Out stops on the method's return, showing its value (the debug gem's
 `finish`); Step Over from there returns to the caller.
 
 **Run to Cursor** (Alt+F9) continues to the caret's line, through a breakpoint there that lasts until the next stop.
@@ -120,8 +122,7 @@ ends, with its console, until the next Debug; **Show Debugger** brings it back a
   Gemfile, the `rdbg` on the Ruby's PATH is used. Ruby 3.1 or later is tested; the gem supports 2.7.
 - Puma in cluster mode (`workers` above 0) is not supported: breakpoint changes do not reach every worker. Rails'
   development `puma.rb` runs single mode.
-- Not yet: attaching to a container or another machine (TCP with path mapping), inline values in the text, hover
-  evaluation, choosing another thread, hit-count conditions, and run configuration forms (edit the file). Breakpoints moved by typing are saved with the next breakpoint change (their line's text
+- Not yet: attaching to a container or another machine (TCP with path mapping), hover evaluation, choosing another thread, hit-count conditions, and run configuration forms (edit the file). Breakpoints moved by typing are saved with the next breakpoint change (their line's text
   finds them again either way); two windows on one project save over each other's breakpoints.
 - The protocol findings behind this, with measurements, are in
   [the research note](../research/ruby-debugger-dap.md); startup, input, idle and memory against the release before

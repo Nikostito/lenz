@@ -3146,6 +3146,10 @@ fn draw_source_row(
             let message = format!("{}: {}{extra}", problem.severity.label(), problem.message);
             line(buf, Rect::new(x, y, area.right() - x, 1), &message, style(fg, base));
         }
+    } else if r.last && !sticky && native.end.is_some() && !native.pending && let Some(values) = state.inline_debug_values(tab.id(), r.line) {
+        // While stopped, the values the line names (the debugger's inline values).
+        let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
+        if x < area.right() { line(buf, Rect::new(x, y, area.right() - x, 1), &values, style(p.accent, base)); }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.

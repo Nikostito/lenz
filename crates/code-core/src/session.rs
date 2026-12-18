@@ -1072,6 +1072,7 @@ pub enum CommandId {
     ToggleBreakpointEnabled,
     RunToCursor,
     AttachToDebugger,
+    RemoveWatch,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1225,7 +1226,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 328] = [
+    pub const ALL: [CommandId; 329] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1372,6 +1373,7 @@ impl CommandId {
         Self::ToggleBreakpointEnabled,
         Self::RunToCursor,
         Self::AttachToDebugger,
+        Self::RemoveWatch,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -1801,6 +1803,7 @@ impl CommandId {
             Self::ToggleBreakpointEnabled => "Enable / Disable Breakpoint",
             Self::RunToCursor => "Run to Cursor",
             Self::AttachToDebugger => "Attach to Debugger…",
+            Self::RemoveWatch => "Remove Watch",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -4449,7 +4452,7 @@ impl Session {
             | CommandId::Relaunch | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
             | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::EditBreakpointCondition | CommandId::SetLogpoint
-            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger => self.launch_disabled(id),
+            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),

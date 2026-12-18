@@ -23,10 +23,10 @@ impl ReaderView {
         if state.view(tab.id()).is_none_or(|base| base.snapshot().key() != view.snapshot().key()) { return Vec::new(); }
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.
         let blame = state.caret_blame(tab.id());
-        if blame.is_none() && state.diagnostics(tab.id()).is_none_or(|found| found.items.is_empty()) { return Vec::new(); }
+        if blame.is_none() && !state.has_inline_debug(tab.id()) && state.diagnostics(tab.id()).is_none_or(|found| found.items.is_empty()) { return Vec::new(); }
         let logical = view.layout_rows(frame.geom.rows, state.wrap_cols(tab)).rows;
         let band = frame.sticky.iter().map(|(row, _)| row.y + 1.0).reduce(f32::max).unwrap_or(0.0);
-        let annotation = |row: &TextRow, logical: &code_core::layout::Row, parts: &[(std::ops::Range<usize>, f32)], sticky| {
+        let annotation = |row: &TextRow, logical: &code_core::layout::Row, parts: &[(std::ops::Range<usize>, f32)], sticky: bool| {
             if parts.is_empty() || !logical.last { return None; }
             use code_core::semantics::diagnostics::Severity;
             let palette = state.palette();
@@ -36,7 +36,11 @@ impl ReaderView {
                     let color = match problem.severity { Severity::Error => palette.error, Severity::Warning => palette.accent, Severity::Information | Severity::Hint => palette.dim };
                     (format!("{}: {}{count}", problem.severity.label(), problem.message), color)
                 }
-                None => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim),
+                // While stopped, the values a line names (the debugger's inline values), then the caret's blame.
+                None => match state.inline_debug_values(tab.id(), logical.line).filter(|_| !sticky) {
+                    Some(values) => (values, palette.accent),
+                    None => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim),
+                },
             };
             if !self.source_row(tab, logical)?.complete() { return None; }
             let x = (lenz_gpui::text_x(self.metrics(), 0.0, frame.hscroll)
