@@ -128,3 +128,14 @@ fn the_breakpoint_condition_chooser_sets_the_caret_lines_condition() {
     let buf = buffer(&mut a, 80, 20);
     assert_eq!(column(&a, &buf), [(0, "◆".to_owned())]);
 }
+
+#[test]
+fn the_debug_keys_reach_their_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    buffer(&mut a, 80, 20);
+    key(&mut a, KeyCode::F(8), KeyModifiers::CONTROL);
+    assert!(a.session.state().breakpoints().at(&path, 0).is_some(), "Ctrl+F8 toggles the caret line's breakpoint");
+    key(&mut a, KeyCode::F(9), KeyModifiers::ALT | KeyModifiers::SHIFT);
+    assert_eq!(a.session.state().navigation().map(|n| n.scope), Some(code_core::navigation::Scope::Debug), "Alt+Shift+F9 opens Debug…");
+}

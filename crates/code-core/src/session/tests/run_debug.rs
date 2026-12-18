@@ -265,6 +265,7 @@ fn debug_connects_stops_at_a_breakpoint_opens_its_line_and_steps_evaluates_and_s
     s.dispatch(Command::Debug(DebugCommand::Evaluate("a + 1".into())));
     settle(&mut s, |s| result_texts(s).contains(&"  2".to_owned()));
     assert!(result_texts(&s).contains(&"› a + 1".to_owned()));
+    assert!(s.state().messages.iter().any(|m| m == "a + 1 = 2"), "the answer is said where it shows: {:?}", s.state().messages);
 
     s.dispatch(Command::StopLaunch);
     settle(&mut s, |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));

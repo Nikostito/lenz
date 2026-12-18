@@ -72,9 +72,11 @@ runner's own command under the debugger and still records the test's result). Th
 Lenz connects and the program runs until a breakpoint. Then:
 
 - the editor opens the stopped line, and the **debug view** opens in the results panel;
-- the debug view lists the **frames** of the stopped thread (Enter or a click on one shows its variables and opens its
-  line), the **variables** of the selected frame (Enter or a click opens and closes one; the first scope starts open,
-  and what you open stays open at the next stop), **watches**, and the **console**;
+- the debug view lists the **variables** of the selected frame (Enter or a click opens and closes one; the first
+  scope starts open, and what you open stays open at the next stop), **watches**, the **frames** of the stopped
+  thread (Enter or a click on one shows its variables and opens its line; runs of frames outside the project, Rails'
+  and gems', fold into one row that Enter shows), the breakpoints, and the **console**;
+- the keys go to the stopped line, also from a focused terminal tab;
 - the panel's heading buttons are the controls that apply now: **Resume**, **Pause**, **Over**, **Into**, **Out**,
   **Evaluate…**, **Watch…** and **Stop**.
 
@@ -92,8 +94,8 @@ RubyMine's F8 and Shift+F8 (Step Over, Step Out) are Next and Previous Problem i
 Shift+F7; rebind them in **Keymap…** if you like. The step and resume keys also work while the terminal has the keys
 (a debugged server's log is there).
 
-**Evaluate Expression…** asks for a Ruby expression and evaluates it in the selected frame; the answer goes to the
-console, with your earlier expressions offered below what you type. It can change state (`user.name = "x"`), and a
+**Evaluate Expression…** asks for a Ruby expression and evaluates it in the selected frame; the answer shows in the
+status bar and in the console, and your earlier expressions are offered below what you type. It can change state (`user.name = "x"`), and a
 line starting with `,` is one of the debug gem's own commands (`,info`, `,help`). **Add Watch…** adds an expression
 the debugger evaluates at every stop. Step Out stops on the method's return, showing its value (the debug gem's
 `finish`); Step Over from there returns to the caller.
@@ -108,8 +110,7 @@ ends, with its console, until the next Debug; **Show Debugger** brings it back a
 - Puma in cluster mode (`workers` above 0) is not supported: breakpoint changes do not reach every worker. Rails'
   development `puma.rb` runs single mode.
 - Not yet: attaching to a running process or a container, Run to Cursor, inline values in the text, hover
-  evaluation, choosing another thread, hit-count conditions, run configuration forms (edit the file), and
-  hiding library frames. Breakpoints moved by typing are saved with the next breakpoint change (their line's text
+  evaluation, choosing another thread, hit-count conditions, and run configuration forms (edit the file). Breakpoints moved by typing are saved with the next breakpoint change (their line's text
   finds them again either way); two windows on one project save over each other's breakpoints.
 - The protocol findings behind this, with measurements, are in
   [the research note](../research/ruby-debugger-dap.md).

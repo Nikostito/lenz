@@ -12,7 +12,7 @@
 //! ([`State::debug_marks`]). A stop opens its frame's file at its line.
 
 use super::*;
-use crate::run_config::{self, Configuration, Origin};
+use crate::run_config::{self, Configuration};
 use debug_core::{Connection, Debugger, Incoming, Step};
 use std::sync::atomic::AtomicBool;
 
@@ -94,6 +94,8 @@ pub(crate) enum DebugRow {
     MoreFrames,
     Variable(Vec<String>),
     Watch(usize),
+    /// A run of library frames folded into one row (or the row that folds them again).
+    LibraryFrames,
     /// The breakpoint at this index of [`crate::breakpoints::Breakpoints::all`].
     Breakpoint(usize),
     Console,
@@ -131,6 +133,10 @@ pub(super) struct Launches {
     history: Vec<String>,
     /// The project's breakpoints file, once read; saves go there.
     pub(super) file: Option<PathBuf>,
+    /// The debug view shows frames outside the project too.
+    show_library: bool,
+    /// Evaluations whose answers the status bar says, oldest first.
+    evaluating: std::collections::VecDeque<String>,
     saves: Arc<std::sync::Mutex<u64>>,
     save_seq: u64,
 }
@@ -335,18 +341,21 @@ impl Session {
         } else { None };
         let label = plan.label.clone();
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd, label: label.clone() };
+        // The program shows in the terminal panel; the keys stay where they were, as for test runs.
+        let editing = !self.state.terminal.focused();
         let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
             Ok(started) => started,
             Err(why) => return self.launch_refused(&why),
         };
+        if editing { self.terminal_command(crate::terminal::Command::Focus(false)); }
         let generation = self.state.terminal.tabs.iter().find(|t| t.id == terminal).map_or(0, |t| t.generation());
         self.launches.active = Some(Active { id, terminal, generation, label: label.clone(), tests: false });
-        if c.origin != Origin::CurrentFile || !debug || true { self.launches.last = Some((c, debug)); }
         let verb = if debug { "Debugging" } else { "Running" };
         self.state.messages.push(match &plan.ruby {
-            Some(ruby) => format!("{verb} {} (Ruby from providers.ruby-lsp: {})", c_name(&label), ruby.display()),
-            None => format!("{verb} {}", c_name(&label)),
+            Some(ruby) => format!("{verb} {} (Ruby from providers.ruby-lsp: {})", c.name, ruby.display()),
+            None => format!("{verb} {}", c.name),
         });
+        self.launches.last = Some((c, debug));
         if let Some(socket) = socket { self.start_debugger(id, label, socket) }
         effect.repaint = true;
         effect
@@ -458,11 +467,25 @@ impl Session {
     pub(super) fn debug_message(&mut self, id: u64, message: Incoming) -> Effect {
         let Some(d) = self.state.debug.as_mut().filter(|d| d.id == id) else { return Effect::default() };
         let before = d.debugger.revision();
+        let said = d.debugger.console_count();
         match message {
             Incoming::Message(m) => d.debugger.handle(&m),
             Incoming::Closed { .. } => d.debugger.closed(),
         }
         let changed = d.debugger.revision() != before;
+        // An evaluation's answer is said in the status bar too: the console may be out of view.
+        let new = (d.debugger.console_count() - said).min(d.debugger.console().len() as u64) as usize;
+        let answers: Vec<debug_core::ConsoleLine> = d.debugger.console().rev().take(new).rev()
+            .filter(|l| matches!(l.kind, debug_core::ConsoleKind::Result | debug_core::ConsoleKind::Error)).cloned().collect();
+        for a in answers {
+            let Some(expression) = self.launches.evaluating.pop_front() else { break };
+            let first = a.text.lines().next().unwrap_or_default();
+            let shown: String = first.chars().take(200).collect();
+            self.state.messages.push(match a.kind {
+                debug_core::ConsoleKind::Error => format!("{expression}: {shown}"),
+                _ => format!("{expression} = {shown}"),
+            });
+        }
         self.flush_debugger();
         if !changed { return Effect::default() }
         self.follow_stop();
@@ -483,6 +506,8 @@ impl Session {
         if first {
             self.launches.stops += 1;
             self.show_debug_view();
+            // As in other debuggers, a stop brings the keys to the stopped line, out of a focused terminal.
+            if self.state.terminal.focused() { self.terminal_command(crate::terminal::Command::Focus(false)); }
         }
         if path.is_file() {
             let _ = self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line: f.line.max(1), column: None } });
@@ -509,7 +534,7 @@ impl Session {
             d.debugger.note(&match exit { Some(e) => format!("{} ended: {e}", a.label), None => format!("{} ended", a.label) });
         }
         if !a.tests {
-            self.state.messages.push(match exit { Some(e) => format!("{} ended: {e}", c_name(&a.label)), None => format!("{} ended", c_name(&a.label)) });
+            self.state.messages.push(match exit { Some(e) => format!("{} ended: {e}", a.label), None => format!("{} ended", a.label) });
         }
         self.refresh_debug_view();
         Effect { repaint: true, ..Effect::default() }
@@ -565,7 +590,11 @@ impl Session {
             DebugCommand::Resume => d.debugger.resume(),
             DebugCommand::Pause => d.debugger.pause(),
             DebugCommand::Step(s) => d.debugger.step(s),
-            DebugCommand::Evaluate(e) => { d.debugger.evaluate(&e); true }
+            DebugCommand::Evaluate(e) => {
+                d.debugger.evaluate(&e);
+                if !e.trim().is_empty() { self.launches.evaluating.push_back(e.trim().to_owned()) }
+                true
+            }
             DebugCommand::AddWatch(e) => { d.debugger.add_watch(&e); true }
             DebugCommand::RemoveWatch(i) => { d.debugger.remove_watch(i); true }
             DebugCommand::SelectFrame(i) => {
@@ -705,6 +734,7 @@ impl Session {
     pub(super) fn refresh_debug_view(&mut self) {
         let debug = self.state.debug.as_deref();
         let breakpoints = &self.state.breakpoints;
+        let show_library = self.launches.show_library;
         let Some(r) = self.state.results.as_mut().filter(|r| r.kind == ResultsKind::Debug) else { return };
         let root = r.root.as_ref().map(|(root, _)| root.clone());
         let shown = |p: &Path| -> Arc<str> { root.as_deref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned().into() };
@@ -738,15 +768,6 @@ impl Session {
         };
         r.provider = Some(format!("{}: {status}", d.label));
         if !g.frames().is_empty() {
-            push("Frames".into(), Arc::from(""), 0, DebugRow::Heading);
-            let thread = g.stop().and_then(|s| g.threads().iter().find(|t| t.id == s.thread)).map(|t| t.name.clone());
-            if let Some(thread) = thread { push(format!("  thread {thread}"), Arc::from(""), 0, DebugRow::Heading) }
-            for (i, f) in g.frames().iter().enumerate() {
-                let marker = if i == g.selected_index() { "➤" } else { " " };
-                let path = f.path.as_deref().map(&shown).unwrap_or_else(|| Arc::from(""));
-                push(format!("{marker} {}", f.name), path, (f.line as usize).saturating_sub(1), DebugRow::Frame(i));
-            }
-            if g.more_frames() > 0 { push(format!("  … {} more frames (Enter loads them)", g.more_frames()), Arc::from(""), 0, DebugRow::MoreFrames) }
             push("Variables".into(), Arc::from(""), 0, DebugRow::Heading);
             for v in g.variable_rows() {
                 let indent = "  ".repeat(v.depth as usize + 1);
@@ -765,6 +786,33 @@ impl Session {
                 let value = match &w.value { None => "…".to_owned(), Some(Ok(v)) => v.replace('\n', " "), Some(Err(e)) => format!("error: {e}") };
                 push(format!("  {} = {value}", w.expression), Arc::from(""), 0, DebugRow::Watch(i));
             }
+        }
+        if !g.frames().is_empty() {
+            push("Frames".into(), Arc::from(""), 0, DebugRow::Heading);
+            let thread = g.stop().and_then(|s| g.threads().iter().find(|t| t.id == s.thread)).map(|t| t.name.clone());
+            if let Some(thread) = thread { push(format!("  thread {thread}"), Arc::from(""), 0, DebugRow::Heading) }
+            // A run of frames outside the project (Rails, gems) folds into one row unless shown, the selected frame
+            // and the top frame always showing.
+            let mine = |f: &debug_core::Frame| root.as_deref().is_some_and(|r| f.path.as_deref().is_some_and(|p| p.starts_with(r)));
+            let frames = g.frames();
+            let mut i = 0;
+            while i < frames.len() {
+                let library = |j: usize| !mine(&frames[j]) && j != 0 && j != g.selected_index();
+                if !show_library && library(i) {
+                    let start = i;
+                    while i < frames.len() && library(i) { i += 1 }
+                    let n = i - start;
+                    push(format!("  … {n} library frame{} (Enter shows them)", if n == 1 { "" } else { "s" }), Arc::from(""), 0, DebugRow::LibraryFrames);
+                    continue;
+                }
+                let f = &frames[i];
+                let marker = if i == g.selected_index() { "➤" } else { " " };
+                let path = f.path.as_deref().map(|p| short_path(&shown(p))).unwrap_or_else(|| Arc::from(""));
+                push(format!("{marker} {}", f.name), path, (f.line as usize).saturating_sub(1), DebugRow::Frame(i));
+                i += 1;
+            }
+            if show_library && frames.iter().any(|f| !mine(f)) { push("  Hide library frames".into(), Arc::from(""), 0, DebugRow::LibraryFrames) }
+            if g.more_frames() > 0 { push(format!("  … {} more frames (Enter loads them)", g.more_frames()), Arc::from(""), 0, DebugRow::MoreFrames) }
         }
         breakpoint_rows(breakpoints, &shown, &mut push);
         push("Console".into(), Arc::from(""), 0, DebugRow::Heading);
@@ -800,6 +848,11 @@ impl Session {
             (DebugRow::Frame(n), _) => self.debug_command(DebugCommand::SelectFrame(n)),
             (DebugRow::Variable(key), true) => self.debug_command(DebugCommand::Toggle(key)),
             (DebugRow::MoreFrames, true) => self.debug_command(DebugCommand::MoreFrames),
+            (DebugRow::LibraryFrames, true) => {
+                self.launches.show_library = !self.launches.show_library;
+                self.refresh_debug_view();
+                Effect { repaint: true, ..Effect::default() }
+            }
             (DebugRow::Breakpoint(n), true) => match self.state.breakpoints.all().get(n).map(|b| (b.mark.source.to_path_buf(), b.line())) {
                 Some((path, line)) => self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line: line as u32 + 1, column: None } }),
                 None => Effect::default(),
@@ -807,6 +860,14 @@ impl Session {
             _ => Effect { repaint: true, ..Effect::default() },
         }
     }
+}
+
+/// A frame's place, shortened inside a gem (`actionpack-8.1.4.1/lib/…`) and to its last folders past 80 characters.
+fn short_path(path: &str) -> Arc<str> {
+    let path = path.rsplit_once("/gems/").map_or(path, |(_, rest)| rest);
+    if path.chars().count() <= 80 { return path.into() }
+    let tail: Vec<&str> = path.rsplit('/').take(3).collect();
+    format!("…/{}", tail.into_iter().rev().collect::<Vec<_>>().join("/")).into()
 }
 
 /// The debug view's Breakpoints section: each breakpoint at its place, with its condition or message.
@@ -823,11 +884,6 @@ fn breakpoint_rows(breakpoints: &crate::breakpoints::Breakpoints, shown: &dyn Fn
         let glyph = DebugMark::Breakpoint { verified: None, conditional: b.condition.is_some() || b.log_message.is_some(), enabled: b.enabled }.glyph();
         push(format!("{glyph} {what}{off}").trim_end().to_owned(), shown(&b.mark.source), b.line(), DebugRow::Breakpoint(i));
     }
-}
-
-/// A run's name as notices say it.
-fn c_name(label: &str) -> &str {
-    label
 }
 
 #[cfg(any(test, feature = "test-support"))]

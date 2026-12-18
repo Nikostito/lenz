@@ -66,6 +66,17 @@ Smaller findings: every value is expandable (an Integer has `#class`); Step Out 
 return with its value, not on the caller's next line as RubyMine's does; only 1 of the first 20 frames of a controller
 stop is in the app (the rest are Rails), so a frame list wants library frames de-emphasized later.
 
+## Lenz end to end
+
+`ruby-debugger/drive_tui.py` drives the real `lenz-code-tui` binary in a pseudo-terminal against the same app with
+keys only: Find File, Go to Line, Ctrl+F8 (the breakpoint drawn), Alt+Shift+F9 → Rails server, a request stopping at
+line 7 with `count = 1` in the debug view and ➤ on the line, F6 (line 8, `greeting` now set), Alt+F8 `count + 41`
+(`count + 41 = 42` in the status bar), F9 (the request answers 200), Ctrl+Shift+F2 (the server ends), Ctrl+Q. 12 of
+12 steps passed in each of 3 runs, 13.4 s a run. Its first runs found four faults, fixed before these: the terminal
+runtime took every F8 for project tabs (Ctrl+F8 never arrived), Debug left the keys in the server's terminal tab, the
+frames (64, nearly all Rails') pushed the variables out of a short panel, and an evaluation's answer appeared only in
+the console below them.
+
 ## Puma cluster mode
 
 With `puma -w 2` the gem follows the fork and a breakpoint stopped a request in a worker. But breakpoint changes

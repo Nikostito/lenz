@@ -210,6 +210,8 @@ pub struct Debugger {
     watches: Vec<Watch>,
     exit_code: Option<i64>,
     revision: u64,
+    /// Console lines ever added (the console keeps the last [`CONSOLE_LIMIT`]).
+    said: u64,
 }
 
 impl Default for Debugger {
@@ -238,7 +240,7 @@ impl Debugger {
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(),
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened_default: false,
-            console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0,
+            console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0,
         };
         d.request("initialize", json!({
             "clientID": "lenz", "clientName": "Lenz", "adapterID": "rdbg", "pathFormat": "path",
@@ -260,6 +262,7 @@ impl Debugger {
     fn say(&mut self, kind: ConsoleKind, text: &str) {
         if self.console.len() >= CONSOLE_LIMIT { self.console.pop_front(); }
         self.console.push_back(ConsoleLine { kind, text: bounded(text) });
+        self.said += 1;
         self.changed();
     }
 
@@ -308,6 +311,11 @@ impl Debugger {
 
     pub fn console(&self) -> impl ExactSizeIterator<Item = &ConsoleLine> + DoubleEndedIterator {
         self.console.iter()
+    }
+
+    /// How many console lines were ever added: the newest `n` of them are the last `n` of [`Self::console`].
+    pub fn console_count(&self) -> u64 {
+        self.said
     }
 
     pub fn watches(&self) -> &[Watch] {
