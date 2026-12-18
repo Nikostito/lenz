@@ -164,7 +164,12 @@ impl Session {
                 h.title = r.provider.clone().unwrap_or_else(|| "Debugger".into());
                 h.detail = String::new();
                 let key = |id: CommandId| self.key_hint(id).map(|k| format!(" ({k})")).unwrap_or_default();
-                h.hint = format!("Enter: open a frame, open or close a variable · Resume{} · Step Over{}", key(CommandId::Resume), key(CommandId::StepOver));
+                // The keys that apply now.
+                h.hint = match self.state.debug().map(|d| d.debugger.status()) {
+                    Some(debug_core::Status::Stopped) => format!("Enter: open a frame, open or close a variable · Resume{} · Step Over{}", key(CommandId::Resume), key(CommandId::StepOver)),
+                    Some(debug_core::Status::Running | debug_core::Status::Starting) => format!("Pause{} stops it where it is", key(CommandId::Pause)),
+                    Some(debug_core::Status::Ended) | None => "Enter: open a breakpoint's line".into(),
+                };
             }
             ResultsKind::Tests => {
                 h.title = "Test results".into();
