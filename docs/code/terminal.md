@@ -86,6 +86,15 @@ in the terminal editor use the host emulator's paste, usually Ctrl+Shift+V. A pa
 terminal input are refused. Rejected sends write no partial prefix. The panel shows
 the reason, and **Status details…** in F10 shows the full message.
 
+## Claude Code and pi
+
+With **AI Features** on, Claude Code or pi in Lenz's terminal and Lenz work together: choose **Start Claude Code** or **Start
+pi**, which run it in the agent panel, or type `claude` in a shell. That panel stands at the right of the window at first; **Move** in its
+heading places it left, right or at the bottom beside this one. The agent hears of the lines you select, in every project and without another question, and can show code in your files, step
+by step. Lenz also brings skills of its own: ask "sketch checkout for an empty cart" for one function with the values of one case,
+"before you change anything, show me how you'd split Cart.total" for a plan, and "walk me through what you changed" after one; or name
+them, `/lenz:lenz-sketch`, `/lenz:lenz-plan` and `/lenz:lenz-change` in Claude Code and `/skill:…` in pi. There is nothing to install. See [AI features](../ai.md) to turn them on, and the [reference](../tui.md#ai-features). Other programs, Codex and a `pi` you type yourself among them, run as in any terminal.
+
 ## Paste a file path
 
 In the desktop, drag a file from the explorer, an open file tab or your file manager

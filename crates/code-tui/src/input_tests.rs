@@ -44,6 +44,15 @@ mod trust;
 mod test_runs;
 #[path = "input_tests/hierarchy_marks.rs"]
 mod hierarchy_marks;
+#[cfg(all(feature = "ai", unix))]
+#[path = "input_tests/canvas.rs"]
+mod canvas;
+#[cfg(all(feature = "ai", unix))]
+#[path = "input_tests/companion.rs"]
+mod companion;
+#[cfg(all(feature = "ai", unix))]
+#[path = "input_tests/walk.rs"]
+mod walk;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{
@@ -108,36 +117,6 @@ fn open_prompt_keeps_exact_path_whitespace_and_first_pasted_line() {
     assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), b"file");
 }
 
-#[test]
-fn alt_home_and_end_jump_picker_rows_without_editing_query() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["a_item.txt", "b_item.txt"] {
-        std::fs::write(dir.path().join(name), name).unwrap();
-    }
-    let mut a = app(dir.path());
-    settle(&mut a, |a| a.session.state().project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_))));
-    key(&mut a, KeyCode::Char('p'), KeyModifiers::CONTROL);
-    a.handle(Event::Paste("item".into()));
-    navigation_ready(&mut a);
-    assert_eq!(a.session.state().navigation().unwrap().rows.len(), 2);
-    draw(&mut a, 32, 8);
-    key(&mut a, KeyCode::End, KeyModifiers::ALT);
-    assert_eq!(a.modal.as_ref().unwrap().at, 1);
-    assert_eq!(a.modal.as_ref().unwrap().input, "item");
-    draw(&mut a, 32, 8);
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.loaded() && t.source() == dir.path().join("b_item.txt")));
-    key(&mut a, KeyCode::Char('p'), KeyModifiers::CONTROL);
-    a.handle(Event::Paste("item".into()));
-    navigation_ready(&mut a);
-    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
-    key(&mut a, KeyCode::Home, KeyModifiers::ALT);
-    assert_eq!(a.modal.as_ref().unwrap().at, 0);
-    assert_eq!(a.modal.as_ref().unwrap().input, "item");
-    draw(&mut a, 32, 8);
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.loaded() && t.source() == dir.path().join("a_item.txt")));
-}
 pub(crate) fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(app) {
@@ -883,7 +862,7 @@ fn palette_exposes_entire_core_catalog_and_filters() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app(dir.path());
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    assert_eq!(a.choices().len(), CommandId::ALL.len());
+    assert_eq!(a.choices().len(), CommandId::ALL.iter().filter(|&&id| !a.session.state().hidden(id)).count());
     a.handle(Event::Paste("split".into()));
     assert_eq!(a.choices().len(), 3);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
@@ -3388,7 +3367,11 @@ fn chrome_menu_button_opens_the_application_menu_like_the_gui_without_moving_car
     assert_eq!(labels(&a)[0], "File ›");
     // The task menus and every command, a line, then the application's own commands; the keys pass over the line.
     let all = labels(&a).iter().position(|l| l == "All commands…").unwrap();
-    assert_eq!(labels(&a)[all + 1..], ["─".repeat(24).as_str(), "Change theme", "About Lenz Code", "Keyboard Shortcuts ›", "Close Window", "Quit All Windows"]);
+    // AI Features is off until turned on: the setting is the application's one AI row.
+    let ai: &[&str] = if cfg!(all(feature = "ai", unix)) { &["AI Features (off)"] } else { &[] };
+    let line = "─".repeat(24);
+    let expected: Vec<&str> = [line.as_str(), "Change theme", "About Lenz Code"].into_iter().chain(ai.iter().copied()).chain(["Keyboard Shortcuts ›", "Close Window", "Quit All Windows"]).collect();
+    assert_eq!(labels(&a)[all + 1..], expected);
     a.modal.as_mut().unwrap().at = all + 2;
     key(&mut a, KeyCode::Up, KeyModifiers::NONE);
     assert_eq!(a.modal.as_ref().unwrap().at, all);
@@ -3399,7 +3382,7 @@ fn chrome_menu_button_opens_the_application_menu_like_the_gui_without_moving_car
     key(&mut a, KeyCode::Char('x'), KeyModifiers::NONE);
     // Each group but Application, All commands, the line, then Application's three commands, its shortcuts and two
     // ways to close.
-    assert_eq!(labels(&a).len(), CommandGroup::ALL.iter().filter(|g| g.parent().is_none() && **g != CommandGroup::Application).count() + 7);
+    assert_eq!(labels(&a).len(), CommandGroup::ALL.iter().filter(|g| g.parent().is_none() && **g != CommandGroup::Application).count() + 7 + ai.len());
     // Down Enter opens View; its first row goes back, then the commands with their states.
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);

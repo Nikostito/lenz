@@ -9,6 +9,7 @@ pub(super) struct ActivityLayout {
     pub visible: usize,
 }
 impl ReaderView {
+    /// The Activity Log's height, above the status bar.
     pub(super) fn activity_height(&self) -> f32 {
         if !self.session.state().activity_log_shown() { return 0.0; }
         let available = (self.height - self.status_h() - toolbar_h() - line_h()).max(0.0);
@@ -48,10 +49,19 @@ impl ReaderView {
         let width = ((lenz_content::wrap::width(label) + 1) as f32 * self.char_w).min((right / 4.0).max(0.0));
         Some((Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label.to_owned()))
     }
+    /// The agent in Lenz's terminal ("Claude: ready") left of Restricted; a click does what it needs next. Cut short it
+    /// would say nothing, so in a narrow window it is the first to make room; what waits for the user stays longer.
+    pub(super) fn claude_button(&self) -> Option<(Bounds<Pixels>, code_core::session::ClaudeStatus)> {
+        let status = self.session.claude_status()?;
+        let right = self.restricted_button().map(|(b, _)| b).or_else(|| self.results_button().map(|(b, _)| b))
+            .or_else(|| self.details_button().map(|(b, _)| b)).or_else(|| self.activity_button().map(|(b, _)| b)).map(|b| f32::from(b.left()) - STATUS_PAD)?;
+        let width = (lenz_content::wrap::width(&status.label()) + 1) as f32 * self.char_w;
+        (width <= right / if status.waits() { 2.0 } else { 3.0 }).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, status))
+    }
     pub(super) fn activity_layout(&mut self) -> Option<ActivityLayout> {
         let height = self.activity_height();
         if height == 0.0 { return None; }
-        let top = self.height - self.status_h() - self.activity_height();
+        let top = self.height - self.status_h() - height;
         let bounds = Bounds { origin: point(px(0.0), px(top)), size: size(px(self.width), px(height)) };
         let mut right = self.width;
         let buttons = [(CommandId::ToggleActivityLog, "Hide"), (CommandId::ClearActivityLog, "Clear"), (CommandId::CopyActivityLog, self.copy_label("Copy"))].into_iter().map(|(id, label)| {

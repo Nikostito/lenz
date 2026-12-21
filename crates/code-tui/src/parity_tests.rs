@@ -6,6 +6,8 @@ mod vim;
 mod setup_and_feedback;
 mod test_runs;
 mod hierarchy_marks;
+#[cfg(all(feature = "ai", unix))]
+mod companion;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};
@@ -25,10 +27,13 @@ fn menu_path(session: &Session, id: CommandId) -> Vec<usize> {
     let mut parent = None;
     let mut steps = Vec::new();
     for group in group.parent().into_iter().chain([group]) {
+        // The Application group's own commands sit in the root menu, without a row of their own.
+        if group == code_core::actions::CommandGroup::Application && parent.is_none() && session.menu(None).iter().all(|r| r.target != MenuTarget::Group(group)) { continue; }
         steps.push(session.menu(parent).iter().position(|r| r.target == MenuTarget::Group(group)).unwrap());
         parent = Some(group);
     }
-    steps.push(session.menu(parent).iter().position(|r| r.target == MenuTarget::Run(id)).unwrap());
+    // Down skips the root menu's separator.
+    steps.push(session.menu(parent).iter().filter(|r| r.target != MenuTarget::Separator).position(|r| r.target == MenuTarget::Run(id)).unwrap());
     steps
 }
 
@@ -1206,7 +1211,7 @@ fn gui_and_terminal_index_settings_and_rebuild_are_accessible_through_f2(cx: &mu
             loop {
                 gui.update(&mut visual, |v, cx| v.poll(cx));
                 while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
-                let done = |s: &Session| s.state().index_coverage().indexed == 1 && s.state().index_coverage().complete()
+                let done = |s: &Session| s.state().current_source().is_some() && s.state().index_coverage().indexed == 1 && s.state().index_coverage().complete()
                     && s.actions().iter().find(|a| a.id == CommandId::PersistentIndex).and_then(|a| a.on) == Some(enabled)
                     && s.disabled(CommandId::RebuildIndex).is_none()
                     && (id != Some(CommandId::RebuildIndex) || s.state().notices().iter().any(|n| n.contains("Saved declarations cleared")));
@@ -1692,6 +1697,8 @@ fn workspace_reopens_from_tui_to_gui_and_back_with_real_input(cx: &mut TestAppCo
                     .state()
                     .shown(0)
                     .is_some_and(|t| t.loaded())
+                // The explorer's keys are remembered once the folder is listed.
+                && r.session().state().project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_)))
         }) {
             break;
         }
@@ -6901,9 +6908,9 @@ fn panels_resize_from_stretch_keys_and_menus_in_both_adapters(cx: &mut TestAppCo
         assert_eq!(tui.session.disabled(id), Some("The terminal is hidden"));
         assert_eq!(gui.read_with(&visual, |v, _| v.session().disabled(id)), Some("The terminal is hidden"));
     }
-    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Show), cx));
-    tui.dispatch(Command::Terminal(code_core::terminal::Command::Show));
-    settle(&mut visual, &mut tui, &|s| s.terminal().shown());
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Show(code_core::terminal::Panel::Shells)), cx));
+    tui.dispatch(Command::Terminal(code_core::terminal::Command::Show(code_core::terminal::Panel::Shells)));
+    settle(&mut visual, &mut tui, &|s| s.terminal().any_shown());
     visual.update(|w, cx| gui.update(cx, |v, cx| v.run(CommandId::TallerTerminal, w, cx))); tui.run(CommandId::TallerTerminal);
     settle(&mut visual, &mut tui, &|_| true);
     let (g, t) = layouts(&visual, &tui);
@@ -6911,8 +6918,8 @@ fn panels_resize_from_stretch_keys_and_menus_in_both_adapters(cx: &mut TestAppCo
     for _ in 0..2 { visual.update(|w, cx| gui.update(cx, |v, cx| v.run(CommandId::ShorterTerminal, w, cx))); tui.run(CommandId::ShorterTerminal); }
     let (g, t) = layouts(&visual, &tui);
     assert_eq!((g.terminal_permille, t.terminal_permille), (Some(g_up - 100), Some(t_up - 100)), "each terminal step is 50 thousandths");
-    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Hide), cx));
-    tui.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Hide(code_core::terminal::Panel::Shells)), cx));
+    tui.dispatch(Command::Terminal(code_core::terminal::Command::Hide(code_core::terminal::Panel::Shells)));
     // The split: menu only, the same shared share in both, and unavailable without a split.
     assert_eq!(tui.session.disabled(CommandId::EnlargeFirstPane), Some("The file panel is not split"));
     gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Open(root.join("b.rs")), cx)); tui.dispatch(Command::Open(root.join("b.rs")));

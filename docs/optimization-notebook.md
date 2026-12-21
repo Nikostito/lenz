@@ -4,6 +4,164 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Now and After, the map and the way between them — 2026-12-20
+
+Lenz Code at `08abf8b8` against `b5792d12`, the commit before a canvas had states, maps and a key to its signs. Release test builds on one
+Linux machine, no display, two runs each; medians of 300 draws at 1440 × 900 (`canvas_perf`):
+
+| A desktop frame | Before | Now |
+| --- | ---: | ---: |
+| without a canvas | 0.045–0.050 ms | 0.046–0.047 ms |
+| 15 stops | 0.070–0.073 ms | 0.075–0.076 ms |
+| 120 stops, 240 ways | 0.073 ms | 0.080 ms |
+| the same while it scrolls | 0.145 ms | 0.164 ms |
+| the same, every stop open | 0.075–0.076 ms | 0.083 ms |
+| the same, a step in each draw | 0.657 ms | 0.672–0.694 ms |
+| a map of 40 stops, 80 ways | | 0.32 ms |
+| the same while it scrolls both ways | | 0.62–0.65 ms |
+| the same on its way to its other state | | 0.46 ms |
+
+- **The key under the canvas** is what a canvas of steps costs more: its signs and words are painted in each frame.
+- **The way from one state to the other** lasts 180 ms, at most 11 frames at 60 Hz, and asks for none after its end. GPUI keeps the
+  opacity of an element to itself, so what goes and what comes is covered by the ground's colour instead.
+- **Placing a map's stops and lines** (`canvas_layout_perf`): 24 ms for 20 stops with 40 ways, 40 ms for 40 with 80, 29 ms for 40 with
+  240. It is done once for each state of a drawing, on the worker that checks it. A canvas of steps takes as long as before: 2.4 ms for 15
+  stops with 18 ways, 0.5 ms for 120 with 240.
+- **The Walkthrough and the terminal** (`gui_walk_frames_perf`, `tui_walk_frames_perf`): twelve steps open cost a desktop frame 0.40 ms in both, a
+  terminal frame 0.24 ms before and 0.24–0.25 ms now. While scrolling, a desktop frame took 0.47–0.48 ms before and 0.47–0.53 ms in seven runs
+  now; they fall into two groups, and the lower one is where it was.
+- **Stress** (`canvases_stress`, 60 s each): memory once nothing is open settles at 43.4–44.6 MiB before and 45.5–47.0 MiB now, and does not
+  rise over the minute. The longer run was not repeated.
+
+Not measured: program sizes, start, GPU memory and frames on a physical display, macOS and Windows.
+
+## Long values at the end of a line — 2026-12-20
+
+Lenz Code at `5bcd8c1c`. A value an agent gives a line stands at the line's end, cut to the room there. The window shaped all
+of it in every frame and looked for the cut from its end, so the time grew with the square of its length. Release test build,
+one Linux machine, one run each, a list of one-digit numbers; a frame with the value opened in full:
+
+| Value | Lines opened | Before | Now |
+| --- | ---: | ---: | ---: |
+| 4 KiB | 2,049 | 2.2 ms | 0.4 ms |
+| 64 KiB | 32,769 | 454 ms | 0.5 ms |
+
+- **Kept: the core gives both apps at most 1,000 letters** for the end of a line. The popup was not the cause: it draws only the
+  lines in view. Looking for the cut from the front was not tried, since the order on the screen is another one in
+  right-to-left text.
+- **A value over 64 KiB is not laid out** with a line for each entry. One of 64 KiB takes about 90 ms from the press to its popup.
+- **What is left.** A long message of a problem is still cut in the old way. An open stop on a canvas with a value of 64 KiB costs about 7 ms
+  a frame, one of 900 KiB 13 ms, and that one takes 1.3 s to open in full; then a frame is under 3 ms.
+- **Usual values** (`gui_walk_frames_perf`, `tui_walk_frames_perf`, two runs each, twelve steps open), `df998cad` and this commit: a desktop
+  frame 0.40 and 0.40–0.44 ms, while scrolling 0.46–0.49 and 0.49–0.55 ms; a terminal frame 0.24–0.25 ms in both. The slower of the two new
+  runs was as much slower without steps (0.46 against 0.41 ms while scrolling), so the machine explains it, not the change.
+- **Stress** (`canvases_stress`, 300 s): 1,105 cycles; memory once nothing is open rises from 43.2 to 43.9 MiB in the first half and
+  stays at 43.8–44.0 MiB in the second. One minute, the usual length here, only shows the rise.
+
+Not measured: program sizes, start, GPU memory and frames on a physical display, macOS and Windows.
+
+## What the AI features cost — 2026-12-20
+
+Lenz Code at `3aa5e43e`, with only the connection to Claude Code, the Walkthrough and canvases left, against `main` at `49b41436`,
+which has no AI. Release builds of both on one Linux machine, in turns, on private displays with disposable settings folders.
+
+| | `main` | Branch |
+| --- | ---: | ---: |
+| `lenz-code`, stripped | 98.0 MB | 99.3 MB |
+| `lenz-code-tui`, stripped | 69.7 MB | 70.8 MB |
+| Start until a file can be read, AI Features off; on, median of 40 | 182.9; 182.7 ms | 181.9; 184.6 ms |
+| Ten tabs, settled memory, off; on (one run) | 235.5; 235.7 MiB | 235.7; 236.0 MiB |
+| Wake-ups in 20 idle seconds, off; on | 1,386; 1,383 | 1,383; 1,384 |
+| Editor workload: edit, Save, two runs | 15.9; 13.3 ms | 15.3–15.9; 13.3–13.4 ms |
+| Terminal app: first content, two runs | 18.9, 19.9 ms | 19.3, 19.6 ms |
+| Terminal app: input to first output, two runs | 0.69, 0.70 ms | 0.76, 0.72 ms |
+
+- **The removal took 8.5 MB out of `lenz-code` and 11.3 MB out of `lenz-code-tui`**, against `3c71adb7`. The
+  desktop app is built from 686 crates where it was 724, the terminal app from 300 where it was 394. What is left adds no outside
+  package to the lock file. Which part of the size came from packages and which from Lenz's own code was not measured.
+- **Started in pairs**, the branch minus `main` is −1.6 ± 0.7 ms with AI Features off and +1.1 ± 1.0 ms with them on: no cost that
+  these 40 starts can show.
+- **Frames**, two runs: in the window, 1440 × 900 (`canvas_perf`), 0.044 ms without a canvas, 0.066–0.067 ms with 15 stops, 0.070–0.071 ms
+  with the most there can be and 0.133–0.134 ms while that one scrolls. The files around it are small, so these do not compare
+  with the entry on canvases. Frames and keys with twelve steps open repeat the next entry: 0.40 ms against 0.19–0.20 ms for a
+  desktop frame, 0.24 against 0.20 ms for a terminal frame, and a key in 10,000 lines 0.42–0.54 against 0.03–0.19 ms.
+- **Stress** (`canvases_stress`, schema 2, 60 s): 239 cycles, 7,648 drawings over the connection in both apps. Memory once nothing is
+  open is 43.2–43.7 MiB from the first seconds to the end.
+
+Not measured: GPU memory and frames on a physical display, a long session, macOS and Windows.
+
+## Claude Code in the terminal, and the Walkthrough — 2026-12-20
+
+Lenz Code at `3d6ed6d0` against `2412b9e5`, the last commit without the connection. Release builds of both on one Linux
+machine, in turns, on private displays with disposable settings folders. With AI Features on, a window listens on a local port
+and writes Claude Code's plugin folder and lock file, off the UI thread.
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Start until a file can be read, AI Features off, median of 80 | 184.0 ms | 183.9 ms |
+| The same, AI Features on, median of 80 | 184.4 ms | 183.3 ms |
+| Ten tabs, settled memory, AI Features off; on (one run) | 248.5; 251.1 MiB | 248.8; 251.9 MiB |
+| One idle minute, wake-ups of the whole process, off; on | 4,034; 4,036 | 4,034; 4,032 |
+| Terminal app, first content, two runs | 18.1, 18.7 ms | 18.4, 19.7 ms |
+| Terminal app, input to first output, median, two runs | 0.77, 0.78 ms | 0.66, 0.86 ms |
+| Editor workload, edit and save median, two runs | 15.9 and 13.3–13.4 ms | 15.9 and 13.3 ms |
+
+- **The listener does not wake.** Its one thread had no wake-up in the minute. The others are the display's and the clock's, as before.
+- **A first series misled.** With 24 starts a side in a fixed order, the new build looked 2–4 ms slower. With the order rotated,
+  80 starts and a copy of the old build as a third side, the difference in pairs is −0.01 ± 0.67 ms, and −0.20 ± 0.58 ms for
+  the old build against itself. With AI Features on it is −0.82 ± 0.67 ms.
+- **Twelve steps open** (`gui_walk_frames_perf`, `tui_walk_frames_perf`, three runs; `walk_typing_perf`, one run), median without and with them:
+  a desktop frame at 1440 × 1200 0.19 and 0.39 ms, while scrolling 0.41 and 0.47–0.50 ms (p95 0.42 and 0.77–0.79 ms); a terminal
+  frame at 160 × 56 0.20 and 0.24 ms, while scrolling 0.24–0.25 and 0.26 ms; a key typed in 10,000 lines 0.05–0.17 and
+  0.48–0.56 ms. The key pays for finding the steps' lines again. Kept: all of it is far under a frame, and only while a Walkthrough is open.
+- The desktop program's code and read-only data grow by 0.27 MB.
+
+Not measured: GPU memory and frames on a physical display, memory over a long session with Claude Code, macOS. Claude Code's
+own memory is its own, as in any terminal.
+
+## Canvases — 2026-12-19
+
+The layout and the chart of a canvas, measured on an earlier build of this work, in which a chat drew them; they are the same now that Claude Code
+does. Release
+probes in the test binaries, no display, three runs each, medians:
+
+- **Frames.** In the window, 1440 × 900, 0.077–0.078 ms without one, 0.117 ms with 15 stops, 0.119 ms with the most there can
+  be (120 stops, 240 ways) and 0.233 ms while that one scrolls. In the terminal app, 160 × 48, 0.223, 0.278 and 0.317–0.319 ms.
+- **Layout** (`canvas_layout_perf`), the slowest of each kind: 2.5–2.7 ms for 15 stops with 18 ways, 1.9–2.0 ms for 12
+  with 15, 0.54 ms for 120 with 240; placing the text, at most 0.14 ms. It is done once for each drawing in the worker that
+  checks it, and the text again when a stop opens or the width changes. A frame that changes nothing takes 1.6 µs for both.
+  The smaller graphs are the slower ones: there every placing of the lines is tried. Leaving out placings that cannot become
+  the best one any more brought the search from 552 to 96 ms in the prototype, with the same result.
+- **An edit beside a canvas.** A keystroke in a 20,000-line file that 60 stops go through took 124 ms once lines had moved, as
+  first written: every stop looked for its lines in the whole file. Splitting and hashing each file once brought it to 1.8 ms,
+  and 0.23 ms while no line has moved.
+- **Stress** (`canvases_stress`, both apps in one process): 600 s, 6,894 cycles of 16 canvases drawn, drawn again, walked,
+  hidden, resized and closed. Memory once nothing is open: 37.4 MiB at the start, then 54.9–56.5 MiB from the first minute to
+  the last. A first run rose from 55 to 89 MiB, 5.6 KiB a cycle. Nearly all of it was the test's own: a record of every
+  question, and timers waiting for the test's clock. Tracing the allocations named both. The app's share was a list of the
+  canvases used last, which kept closed ones; it now keeps only the open ones.
+
+## Removed: AI Chat, Agents, Trace, Sketch and Recording — 2026-12-18 to 2026-12-20
+
+Built on a branch, measured, and taken out before they reached `main`: Claude Code in Lenz's terminal does the asking. What the
+measurements said, for anyone who tries again; the full entries and the code are in the commits of pull request 98, up to `e8c4ea09`.
+
+- **One running Claude Code is cheaper than one for each question.** Three related questions, Claude Haiku 5.5, five runs a side:
+  41 s [34–54] against 59 s [53–61], and 29% less at Claude Opus 5.5's prices. The second question cost a third, since the code was
+  not read again. A resting process holds about 156 MiB.
+- **Count tokens added, not re-read ones.** A first question was reported as 258,042 tokens, most of it one conversation's own
+  text read again from the cache at each turn.
+- **Send references, not code.** A pack of context for an agent that reads the project itself was the rest of that question. The
+  pack took 217–223 ms for 10,000 files, 205–226 ms of it the repository map. Four maps that keep less text saved 8–11 MiB and
+  were 5–55% slower; none was kept.
+- **An interrupt sent right behind a question** is acknowledged and ignored; repeated every 500 ms it works.
+- **A light that moves while an agent works** repaints the window every 80 ms. Without a graphics driver that took 72–76% of a
+  core, 3% of it in Lenz's own thread.
+- **A probe's own pace can look like a leak.** Moving between two files thousands of times a second rose from 35 to 62–66 MiB; with
+  5 ms between cycles there was no rise.
+- **Size.** With all of it the stripped `lenz-code` grew from 98.0 to 107.8 MB and `lenz-code-tui` from 69.7 to 82.2 MB. What
+  stays adds [1.3 and 1.2 MB](#what-the-ai-features-cost--2026-12-20).
+
 ## Lenz SQL release validation — 2026-12-07
 
 The first full measurement of Lenz SQL (SQLite, DuckDB through the CLI, PostgreSQL, Redshift untested), and Lenz Code

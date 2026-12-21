@@ -1112,6 +1112,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "image",
+ "lenz-agent",
  "lenz-archive",
  "lenz-content",
  "lenz-engine",
@@ -3661,6 +3662,20 @@ dependencies = [
  "unicode-width",
  "x11rb 0.14.0",
  "zip",
+]
+
+[[package]]
+name = "lenz-agent"
+version = "0.0.32"
+dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "libc",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
 ]
 
 [[package]]

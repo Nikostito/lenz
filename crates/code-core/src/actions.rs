@@ -5,6 +5,8 @@ use crate::{
     semantics::hierarchy::Direction,
     session::{Action, Command, CommandId, Session, Split},
 };
+#[cfg(feature = "ai")]
+use crate::session::WalkCommand;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogAction {
@@ -23,6 +25,14 @@ pub enum Panel {
     FirstPane,
     /// The terminal panel below the files.
     Terminal,
+    /// The agents' panel at a side of the window.
+    Agents,
+}
+
+/// The side a command moves the agents' panel to.
+pub(crate) fn agent_side(id: CommandId) -> Option<crate::terminal::Side> {
+    use crate::terminal::Side;
+    match id { CommandId::AgentPanelLeft => Some(Side::Left), CommandId::AgentPanelRight => Some(Side::Right), CommandId::AgentPanelBottom => Some(Side::Bottom), _ => None }
 }
 
 /// Interface requests whose inputs and layout belong to the frontend.
@@ -31,6 +41,9 @@ pub enum InterfaceAction {
     /// Grow or shrink a panel by one step, within the limits dragging its edge keeps.
     Resize { panel: Panel, grow: bool },
     RenameTerminal(crate::terminal::Id),
+    /// Show [`crate::session::Session::agent_menu`], at the button for it when that shows.
+    StartAgent,
+    MoveAgentPanel,
     PasteTerminalPath,
     SearchEverywhere,
     FindAction,
@@ -67,6 +80,8 @@ pub enum InterfaceAction {
     RecentLocations,
     ChooseTheme,
     About,
+    /// A canvas comes to the front and takes the keys.
+    GoToCanvas,
     OpenInEditor,
     OpenWithDefaultApp,
     CompareWith,
@@ -158,7 +173,7 @@ impl Session {
         }
         let state = self.state();
         let command = match id {
-            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::FocusEditor | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath | CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::RenameTerminal | CommandId::RestartTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal | CommandId::CopyTerminalSelection | CommandId::FindTerminal => return self.terminal_action(id),
+            CommandId::ShowTerminal | CommandId::ShowAgentPanel | CommandId::AgentPanelLeft | CommandId::AgentPanelRight | CommandId::AgentPanelBottom | CommandId::FocusAgent | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::FocusEditor | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath | CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::RenameTerminal | CommandId::RestartTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal | CommandId::CopyTerminalSelection | CommandId::FindTerminal => return self.terminal_action(id),
             CommandId::CsvTable => Command::Csv(crate::csv::Command::Toggle),
             CommandId::CsvHeader => Command::Csv(crate::csv::Command::ToggleHeader),
             CommandId::CsvFilter => Command::Csv(crate::csv::Command::BeginFilter),
@@ -243,6 +258,33 @@ impl Session {
             CommandId::RecentLocations => return CatalogAction::Interface(InterfaceAction::RecentLocations),
             CommandId::ChooseTheme => return CatalogAction::Interface(InterfaceAction::ChooseTheme),
             CommandId::About => return CatalogAction::Interface(InterfaceAction::About),
+            CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
+            CommandId::StartClaudeCode => Command::StartClaudeCode,
+            CommandId::StartPi => Command::StartPi,
+            CommandId::StartAgent => return CatalogAction::Interface(InterfaceAction::StartAgent),
+            CommandId::MoveAgentPanel => return CatalogAction::Interface(InterfaceAction::MoveAgentPanel),
+            CommandId::WidenAgentPanel | CommandId::NarrowAgentPanel => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Agents, grow: id == CommandId::WidenAgentPanel }),
+            CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => Command::AskClaude { entry: id == CommandId::AskClaudeAboutEntry },
+            CommandId::GoToCanvas => return CatalogAction::Interface(InterfaceAction::GoToCanvas),
+            #[cfg(feature = "ai")]
+            CommandId::OpenCanvasCode => Command::OpenCanvasCode,
+            #[cfg(feature = "ai")]
+            CommandId::ShowInFiles => Command::Walk(WalkCommand::ShowInFiles),
+            #[cfg(feature = "ai")]
+            CommandId::ShowAsCanvas => state.canvas_source().map_or(Command::Walk(WalkCommand::ShowAsCanvas), |path| Command::Open(path.to_owned())),
+            #[cfg(feature = "ai")]
+            CommandId::CloseWalkthrough => Command::Walk(WalkCommand::Close),
+            #[cfg(feature = "ai")]
+            CommandId::ShowValue => Command::ShowValue(None),
+            #[cfg(feature = "ai")]
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::CanvasSwitchState => match crate::session::Session::canvas_command_of(id) {
+                Some(command) => Command::Canvas(command),
+                None => return CatalogAction::Disabled("Not a canvas command"),
+            },
+            #[cfg(not(feature = "ai"))]
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::CanvasSwitchState | CommandId::OpenCanvasCode | CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough | CommandId::ShowValue => return CatalogAction::Disabled(crate::session::NO_AI),
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -272,6 +314,8 @@ impl Session {
             CommandId::SoftWrap => Command::SetSoftWrap(!state.soft_wrap()),
             CommandId::StickyScroll => Command::SetStickyScroll(!state.sticky_scroll()),
             CommandId::Breadcrumbs => Command::SetBreadcrumbs(!state.breadcrumbs()),
+            CommandId::Animations => Command::SetAnimations(!state.animations()),
+            CommandId::CanvasSheet => Command::SetCanvasSheet(!state.canvas_sheet()),
             CommandId::HierarchyMarkers => Command::SetHierarchyMarkers(!state.hierarchy_markers()),
             CommandId::Outline => Command::Outline,
             CommandId::RerunSearch => Command::RerunSearch,
@@ -309,8 +353,8 @@ impl Session {
             CommandId::Delete => Command::Delete { backward: false, word: false },
             CommandId::ReadOnlyMode => Command::SetReadOnly(!state.active().and_then(|t| state.view(t.id())).is_some_and(|view| view.read_only())),
             CommandId::SaveAs => return CatalogAction::Interface(InterfaceAction::SaveAs),
-            // An untitled document has no file yet: Save chooses one.
-            CommandId::Save if state.active().is_some_and(crate::tabs::Tab::untitled) => return CatalogAction::Interface(InterfaceAction::SaveAs),
+            // An untitled document has no file yet, nor has a canvas: Save chooses one.
+            CommandId::Save if state.active().is_some_and(|tab| tab.untitled() || tab.is_canvas()) => return CatalogAction::Interface(InterfaceAction::SaveAs),
             CommandId::NewDocument if state.project().is_some() => return CatalogAction::Interface(InterfaceAction::Create(crate::create::Kind::File)),
             CommandId::NewDocument => Command::NewDocument,
             CommandId::NewScratch => return CatalogAction::Interface(InterfaceAction::NewScratch),
@@ -535,10 +579,12 @@ pub enum CommandGroup {
     Keybindings,
     /// Project tabs: several projects in one window, as tabs or side by side.
     Projects,
+    /// The canvas: its stops, and what shows of them.
+    Canvas,
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 38] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 39] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Canvas, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -585,6 +631,7 @@ impl CommandGroup {
             Self::Bookmarks => Some(Self::Navigate),
             Self::CodeNavigation => Some(Self::Navigate),
             Self::Problems => Some(Self::Navigate),
+            Self::Canvas => Some(Self::Navigate),
             Self::FindOptions => Some(Self::Find),
             Self::Selections => Some(Self::Selection),
             Self::Lines => Some(Self::Selection),
@@ -629,6 +676,7 @@ impl CommandGroup {
             Self::Bookmarks => "Bookmarks",
             Self::CodeNavigation => "Code Navigation",
             Self::Problems => "Problems",
+            Self::Canvas => "Canvas",
             Self::FindOptions => "Find Options",
             Self::Selections => "Selections and Cursors",
             Self::Lines => "Lines and Indentation",
@@ -669,7 +717,8 @@ impl CommandId {
     pub fn group(self) -> CommandGroup {
         use CommandGroup as G;
         match self {
-            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::TallerTerminal | Self::ShorterTerminal => return G::Terminal,
+            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::TallerTerminal | Self::ShorterTerminal
+            | Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis => return G::Terminal,
             Self::RecoverDrafts | Self::RecheckSave | Self::ConfirmRecheckedSave | Self::SaveWithoutFormatting | Self::ResolveExternalChange => return G::Recovery,
             Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp => return G::FileLocation,
             Self::NewWindow => return G::New,
@@ -679,7 +728,7 @@ impl CommandId {
             Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::PinTab => return G::Tabs,
             Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison => return G::Compare,
             Self::SplitRight | Self::SplitDown | Self::Unsplit | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::ToggleExplorer | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog => return G::Layout,
-            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
+            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
             Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports => return G::Folding,
             Self::DocumentationOnHover | Self::AutoCompletion | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting => return G::Hints,
             Self::LocateFile | Self::RunExplorerTests | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
@@ -699,6 +748,8 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
+            Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState => return G::Canvas,
+            Self::AskClaudeAboutEntry => return G::Explorer,
             _ => {}
         }
         match self {
@@ -707,9 +758,9 @@ impl CommandId {
             | Self::NewScratch | Self::ScratchFiles | Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::Close | Self::PinTab | Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp
             | Self::ReadOnlyMode | Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison
             | Self::ResolveExternalChange => G::File,
-            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
+            Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
             | Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports
-            | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
+            | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
             | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside | Self::ToggleExplorer | Self::LocateFile | Self::NewExplorerFile | Self::NewExplorerFolder
             | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RunExplorerTests
@@ -744,7 +795,9 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
-            Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
+            Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
+            | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,
+            Self::ChooseTheme | Self::About | Self::AiFeatures | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
     }
@@ -752,9 +805,18 @@ impl CommandId {
 
 
 impl CommandId {
+    /// AI commands: hidden from both command menus, and refused, while the AI Features setting is off and in a build
+    /// without the `ai` feature. The setting's own command is not one: it is how they are turned on.
+    pub fn is_ai(self) -> bool {
+        matches!(self, Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry
+            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
+            | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue | Self::Animations | Self::CanvasSheet)
+    }
+
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.
     pub fn passes_terminal_focus(self) -> bool {
         matches!(self, Self::FocusEditor | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal
+            | Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent
             | Self::NextTerminal | Self::PreviousTerminal | Self::FindAction | Self::CloseTerminal | Self::StopTerminal
             | Self::RenameTerminal | Self::RestartTerminal | Self::CopyTerminalSelection | Self::FindTerminal
             | Self::PasteTerminalPath | Self::SendSelectionToTerminal)
@@ -786,7 +848,7 @@ impl CommandId {
     pub fn targets_explorer(self) -> bool {
         matches!(self, Self::NewDocument | Self::NewExplorerFile | Self::NewExplorerFolder | Self::RenameExplorerEntry | Self::MoveExplorerEntry
             | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::CopyExplorerName | Self::CopyExplorerFullPath
-            | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::ExplorerHistory | Self::RunExplorerTests)
+            | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::ExplorerHistory | Self::RunExplorerTests | Self::AskClaudeAboutEntry)
     }
 }
 

@@ -384,6 +384,246 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
+## AI features
+
+To turn them on and start, see [AI features](ai.md); this is the reference for both adapters.
+
+**AI Features** (the application menu, F10 and Find Action) is the one AI setting. It is off until you turn it on, and both
+adapters read the one saved value (`ai_features` in `settings.json`). Off, it is the only AI entry anywhere: no other AI
+command is in a menu, Find Action or the shortcut list, the status bar names no agent, and Lenz opens no port, writes no file
+and sets no variable for one. Turning it off closes the connection, the Walkthrough and the canvases; turning it on again
+brings none of them back. Another window that is already open keeps its own state until it restarts. Lenz SQL has neither the
+setting nor the commands, and neither has a build without the `ai` Cargo feature, nor one for Windows, where Lenz has no
+terminal yet.
+
+**On is the permission.** With AI Features on, any agent that connects to Lenz, Claude Code or pi, is told, in every project
+and without another question, the lines you select, the places you ask about, the errors Lenz finds and the names of files with
+unsaved edits. Lenz says what they hear when you turn the setting on. An agent sends what it uses to the model it is set up
+with, which may be in the cloud for pi as well. The folder need not be trusted for this, since Lenz runs nothing of it. Lenz
+itself asks no model and keeps no key or account.
+
+**Claude Code and pi in Lenz's terminal** work together with Lenz. Start one with **Start Claude Code** or **Start pi** in the
+Terminal menu, or type `claude` in any terminal tab of Lenz. It is your own Claude Code or pi, with its sign-in, settings and
+permissions; Lenz changes none of them. The same in both adapters:
+
+- **The agent panel.** Agents run in a panel of their own, apart from the Terminal panel, which stays for shells, builds and
+  tests. Each start opens it and runs a new one. The panel's `+` (**Start Agent…**) asks which, and while the panel is empty it
+  has a button for each, with the agent's icon and name (`✻` and `π` in the TUI, which draws no logos). One that is not on the `PATH` is dimmed and says so. The tabs have the agent's name: `Claude Code`,
+  then `Claude Code 2`, and for pi its model too, `pi · <model>`. One that has ended makes room for the next. **Show / Hide Agent
+  Panel** and **Focus Agent** are in both command menus. Next, Previous, Close and Stop are about the panel
+  you used last, or the other while that one is empty, and the buttons of a heading about their own. A `claude` you type in a shell stays in the Terminal panel.
+  When you turn AI Features off the panel goes, and the agents that run go on in the Terminal panel.
+- **Where the panel stands.** At the right at first, a third of the window wide and as high as the window; the files, the
+  results and the Terminal panel share the rest. **Move** in its heading (`⇄` where the heading is narrow) and **Move Agent
+  Panel Left**, **Right** and **to the Bottom** place it. At a side you drag its edge, or use **Make Agent Panel Wider** and
+  **Narrower**, four columns a step; it keeps at least 30 columns and leaves 40 to the rest. Lenz Code remembers the place and the
+  width. At the bottom it stands beside the Terminal panel, half each and of one height. In a window below 100 columns it is at the
+  bottom wherever you put it, and there only the panel you used last shows. In the GUI each button of a heading says what it does
+  under the pointer, with its keys and why it cannot now; the TUI shows no tooltips.
+
+- **The status bar** says `Agent: not connected`, or of the one you used last `Claude: ready` or `pi: working`, and `new
+  Walkthrough` or `new canvas` with the name of the one that drew it until you have opened what it showed while you were in the editor. A press opens what is new, else it goes to the agent you used last,
+  or with none to the agent panel, where you start one.
+- **What an agent gets.** Claude Code gets the lines you select, as you select them (over 64 KiB only where they are); pi gets
+  where they are, with your next prompt, and its footer says so (`Lenz: src/cart.ts, lines 4-9`). Both get, with each prompt, the
+  names of files with unsaved edits, and the errors Lenz finds in a file: Claude when it asks for them, pi those that are new
+  after one of its edits. **Ask Agent About This** (the selection, else the caret's line) and **Ask Agent About This File or
+  Folder** (the explorer) put a reference into the prompt of the agent you used last and go there; you write the question and
+  send it.
+- **Which model pi uses.** pi can use a model in the cloud or one on this machine. Lenz names it when pi connects and when you
+  change it: `pi uses <model> on this machine`, else `from <provider>`. It is on this machine when its address is: a program
+  here that passes your requests on to the cloud looks the same.
+- **What an agent can do in Lenz.** One thing: show code, as the Walkthrough or the canvas below. Ask "how does checkout work?
+  show me", or "where does this value come from? show me". Ask for one function with the values of one case, "sketch checkout
+  for an empty cart", and each of its lines that runs gets its value. Before a change, "before you change anything, show me how
+  you would split Cart.total" draws the code as it is and as it would be, and Lenz tells the agent to edit nothing until you agree.
+  After a change, "walk me through what you changed" puts a note on each place it changed, with the reason, in the order that
+  explains the change; removed code has its note on the line that now stands where it was.
+  Asking is enough; by name they are the skills `/lenz:lenz-sketch`, `/lenz:lenz-plan` and `/lenz:lenz-change` in Claude Code,
+  `/skill:lenz-sketch`, `/skill:lenz-plan` and `/skill:lenz-change` in pi. Where the next step's function is not named on the line its way starts at, Lenz tells
+  the agent, which can look again. It reads and changes files with its own tools, as in any terminal.
+  Lenz itself does not record an agent's edits yet: those notes are the agent's word, and in manual mode Claude Code asks about an edit in the terminal, although it also prints
+  `Opened changes in Lenz Code`.
+- **How they find each other.** Lenz listens on a port of this machine only, and takes no request without its secret. Its own
+  terminals have the secret, and so does a lock file that only you can read, in Claude Code's `ide` folder, as other editors
+  keep one. That file and a private folder are there for as long as the window is open. What a killed Lenz leaves there, the
+  next one removes. A `claude` in another terminal can connect with `/ide`; it hears of selections and errors, but has no
+  Walkthrough. A terminal tab keeps the secret it started with: after AI Features went off and on again, open a new one for
+  `claude`. pi learns of Lenz by an extension in that private folder, with which Lenz starts it (`pi -e`); nothing is written
+  to pi's own folder. So a `pi` you type yourself is not connected.
+
+Tested with Claude Code 2.1.351 and pi 1.10.0, on Linux. Part of Claude Code's connection is not in its documents, so another
+version may not connect; it then works as in any terminal. Other programs in the terminal, Codex among them, are not connected.
+
+**A Walkthrough** is what an agent shows, in the files it tells of. It opens at once while the terminal has the keys; an edit
+under way is left alone, and the status bar keeps `Claude: new Walkthrough`, or pi's, until you open it. **Show in Files**, in both command
+menus, does it for the canvas in front, else for the one drawn last. Both adapters show the same, from the same core:
+
+- **At the code.** Each step's number stands beside its line, the one you are on filled; the line down to the next step is
+  strong where you have been and solid where Lenz finds the call in the code or none is needed (it runs on in one function), else hollow. An arrow goes to the line a step
+  ends at, and a button after the line (`3 in pricing.py`) to a step in another file. The explorer counts the steps of each
+  file (`4 steps`). An edit moves the marks with their lines; a step whose code is no longer what was told says
+  **Changed since**.
+- **Over the code.** The title, `Step 2 of 5`, and **Previous**, **Next**, **Show as Canvas** and **Close**. In a narrow pane
+  Show as Canvas is only in the menus, then the title is cut and the buttons become signs (`‹ › ×`).
+- **The notes.** Right of the code where the pane has room for both, each beside its line; a press opens one. Else only the
+  open one shows: in the GUI over the code under its line, in the TUI in rows of its own at the pane's foot, at most two
+  fifths of it, one row in a pane lower than eight. Longer ones scroll, by the wheel, or by PageUp and PageDown after Focus
+  Breadcrumbs (with Breadcrumbs off by the wheel only; Show as Canvas has the whole text too). **Ask Claude About This**,
+  or **Ask pi About This**, puts the step into the prompt of the one you used last without sending it.
+- **The keys.** Next and Previous Step (Alt+Shift+N and Alt+Shift+P) work from the file and from the terminal, and leave the
+  keys where they are, as a press on a number, a note or a button does. Escape in the file closes a note that takes room
+  from the code; with Vim Editing, once Vim has no use for it.
+
+Parity gaps of the Walkthrough: the TUI has no circles around the numbers and no dotted line from a step to its note, which
+has the step's number before its title instead; its line for a way with no call found is broken, not hollow; the buttons
+over the code are reached by their commands or the mouse there, where the GUI also has Tab from the breadcrumbs.
+
+**A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order the agent gives them, each
+after the stops it comes from. **Show as Canvas**
+goes there from a Walkthrough and **Show in Files**, on the canvas, back, at the same stop. Lenz checks each drawing (its places, names and ways)
+and tells the agent what to fix, or takes it. One under the same name replaces the one there and keeps what you opened and hid. Lenz
+keeps up to 16 for the open folder, until another opens, AI Features go off or Lenz ends; save one to keep it. A new tab opens
+in the pane that already shows a canvas, so the code beside it stays, else beside the active tab; it moves, splits and closes as
+any does, and **Go to Canvas** opens a closed one again as it was.
+
+- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12; separate findings, with no way
+  between them, stand in one column. A way is solid where Lenz finds the hand-off in the code (heavy, `┃`, in the TUI), thin
+  where it needs none because it runs on in one function or goes back to the function that called (`│`), and hollow (`┊`) where
+  Lenz finds no call: the hand-off is indirect (an event, a route, a callback kept in a variable), the file is outside the
+  project, or the agent is wrong. The key says **Call found in the code**, **Runs on in the same function** and **No call
+  found**. A
+  call counts when it is written on something named after the type or file of the function it goes to, within them, or when that
+  is the only function of its name in Lenz's index. It is a check of the text: a variable named after one type that holds another
+  can still mislead it. A check that can end early is closed into one row under its stop, and a loop says which stop it goes
+  back to (`back to stop 2 (check)`). Each stop has its number before its name, as **Stop 2 of 7** counts it; separate
+  findings are notes (**Note 2 of 6**), as in the Walkthrough. A way's condition stands under the stop it leads to, after "when" unless it says when
+  itself (`after`, `if`, `once`); where another way comes in without one, the stop shows none.
+- **The key** names the signs the drawing uses, and no others: where you are, a stop, one where a path starts, one that changes a
+  value, one where paths part or meet, where a way ends early or goes back, how sure a line is (its sign upright, as the ways run down), that each path has a colour of its own, while you
+  step that the dimmed stops are not reached yet, and what `e.g.` and `in a run` say. It stays at the foot of the pane; where it would take more than about a seventh of it, it
+  comes after the last stop instead. Separate findings without values have none.
+- **A stop** has its name, its value and its file and lines (`events.py:13–17`). Its name is in the code's face where it reads
+  as code or its own line has it word for word, else in the text's. Opened, it shows the lines of code around it in their
+  syntax colours with its own lit, a line too long for its row going on further in, the agent's words, **So far** (each name
+  once, with its value at this point, `5.00 → 7.00` where a stop changed it, a long value breaking only between its items;
+  none where it would only repeat the stop's own value, or for separate findings) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop you are on
+  stand in a column at the right instead. **Changed since** marks a stop whose code was edited, **Not found** one whose code is
+  gone. Of lines that stood twice in their file Lenz does not take the other for the edited one.
+- **A value** is the agent's example (`e.g. 18.00`, "from the agent, not seen in a run"), or one the agent says a run printed
+  (`in a run: 18.00`, "seen when the agent ran it"). Lenz cannot check that, and the key says so. Lenz tells the agent to ask you which of the two you want before it runs any of
+  your code, once in a conversation; say it in your question ("with real values", "without running it") and it need not ask. An open stop shows a list or map of more than 40 columns with a line for each
+  entry, in the code's colours; where the stop changed it, what it was comes first, then `→` and what it is.
+- **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
+  gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`, or `e.g. 3` where the stop's title is words and no name): blue,
+  or yellow where the stop changed it. It ends before the buttons to other files. A
+  press on it, or **Show Value** for the caret's line, opens all of it as an open stop shows it: in the GUI in a popup beside the line,
+  which Escape, another press on the value, one elsewhere or another step closes, in the TUI in a dialog. A value over 64 KiB
+  stays as it was written. All the chips show until the first step is taken, then those so far. A problem on that line takes precedence, and the chip takes
+  precedence over inline blame. The marks follow edits: a line typed above moves them, a stop whose own line was edited loses
+  its chip, and undo brings it back.
+- **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
+  closes the stop, E opens all of them or closes them all, as **Expand All** and **Collapse All** over the canvas do, Enter goes
+  to its code, F shows it in the files, H hides it, L shows only its line, A shows all again and S switches between Now and After. A stop opened by a step closes
+  with the next one; one opened by Space, a press or Expand All stays open. Plain typing and pastes go nowhere, and every other
+  shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a command in both menus.
+- **The mouse.** A press on a stop goes to it and opens it, a second one closes it, and a double press goes to its code.
+- **Go to Canvas** brings what an agent just showed, else the one used last, to the front with the keys, and from there the next
+  one. Go to Code opens the stop's file as Go to Definition opens one, in the other pane of a split window, and Back returns.
+
+**Now and After.** A canvas of a planned change has a switch over it; a press on a name, S, or **Switch Between Now and After** in
+both menus shows the other. It opens with Now, and as a canvas, not as a Walkthrough: planned code is in no file yet.
+
+- **Now** is the code as it is. A stop that will not be there after the change says **Goes away**.
+- **After** marks what differs: **New** for a stop that comes, **Changes** for one that stays. Opened, the latter shows its lines as
+  they are and under them the new ones, marked **Not written yet**; once its lines have changed they say **Planned** instead, and
+  the stop says **Changed since**, so the drawing shows where the change has begun. Whether it became what was planned, Lenz does not say.
+- **A planned way** has holes (`╏` in the TUI), since no code holds it. Lenz never shows one as confirmed.
+- The stop you are on stays where it is on the screen when both have it, and what you opened and hid stays too. Drawn again by the
+  agent, the canvas stays in the one you are in. Expand All, Collapse All and Show All act on both, and a saved file holds both.
+- **In the GUI** the switch takes 180 ms: what goes away fades, what is new comes out, and the stops in both move to their places. The
+  next key, press or turn of the wheel ends that at once. **Animations** (View, Editor Appearance) turns it off; Lenz cannot read a
+  desktop's own setting for less motion. The TUI shows the other state at once; its menus list Animations as unavailable there.
+
+**Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
+folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
+replaces a file. The canvas in front stays the agent's own. Values from a run stay out of the file, since they may be real data
+and the file is made to be passed on; the message says how many. Examples are kept, and so are the agent's own words: look
+whether they repeat such a value before you pass the file on.
+
+- **Opening such a file** from anywhere shows the canvas, over the code of the folder that is open. Each stop remembers its lines
+  as they were when it was saved, so it finds them again where they moved, and says **Changed since** or **Not found** where it
+  cannot. A jump to a line of the file, from a search for example, opens its text instead.
+- **Show in Source** over the canvas opens the file's text, and **Show as Canvas** in that text's context menu, or opening the
+  file again, goes back. The canvas follows the file as it is saved, by you or by another program, and not your unsaved edits.
+  When the file says something Lenz cannot show, the last drawing stays and a message says why.
+- **A file from someone else** is only data: it runs nothing, fetches nothing and asks no agent anything, and one that links to a
+  place outside the project or into `.git` is refused. One Lenz cannot show opens as text, with the reason.
+- **Limits.** With AI Features off, with no folder open and on Windows the file opens as text. Canvases do not open again by
+  themselves when Lenz starts. A field Lenz does not know is left out of a copy saved from the canvas.
+
+**A map** is a canvas of several things that travel through the code, an order and its money for example, each on a line of its own
+colour. It has the same switch, commands, keys and key, which names its lines too, and holds up to 40 stops in each state.
+
+- **In the GUI** the stops stand from left to right with their names under them. A stop where lines meet reaches across all of them, and
+  one that is data, not code, has corners. What an open stop says stands under the map: its code, the agent's words, and each way to
+  and from it in its line's colour with what it says. A map wider than the pane scrolls sideways, by a touchpad, by Shift and
+  the wheel, or with the stop the keys go to.
+- **In the TUI** it is a list: a block for each line, with the line's stops one under the other. A stop on more lines has its
+  place in the first block and says which others it is **also on**; there it stands by its name alone, and a press on that goes to its
+  place. A way to a stop that is not the next one is named under the stop it leaves.
+- **Next and Previous** go along the first line to its end, then along the next one, in both. A stop on no line comes last.
+- **A hidden stop** leaves its place free in the GUI and closes up in the TUI; a line goes on past it where it leads on to another stop.
+
+An agent draws a map where several things travel; it opens as a canvas, not as a Walkthrough, since side by side is the point
+of it. Show in Files walks it all the same. One method's cases are refused for now.
+
+**Sheet** shows a canvas as a page to read instead of a line to walk: every stop's code whole, the agent's notes beside it, and
+the same number on a stop's code and on its note. **Lines | Sheet** over the canvas, or **Show Canvases as Sheet** in both
+menus (View, Editor Appearance), switches every canvas; Lenz keeps the choice, and starts with Lines.
+
+- **The page** starts with one line in Lenz's own words: how many stops in how many files, what you asked about, and how many
+  of the ways Lenz finds in the code, or how many stops are planned. A hidden stop is left out.
+- **Code.** Stops in one function of one file share a piece of code (without names, those within three lines), with their
+  lines lit and numbered; a stop shows its line and two around it, or up to nine lines of its range and how many more there
+  are. The code is one box while its lines follow each other and each note ends beside them; a longer note ends the box, and
+  the code goes on under it. Code the agent plans is under it, marked **Not written yet**. A way to the next piece is an arrow with what the agent
+  says about it; other ways are lines under the note: **Also goes to**, with **(no call found)** where Lenz finds
+  none.
+- **Notes** stand beside their code from 900 pixels or 130 columns on, else under it. Each has its tags and its value whole;
+  the stop you are on has **Go to Code** at the right of its name, where every note keeps room for it, so a step moves
+  nothing on the page.
+- **Keys and presses** are those of Lines, but nothing opens or closes: Space does nothing and Expand All is not there. A step
+  scrolls to its stop and fills its number; a press on another stop goes to it.
+- Now and After switch at once, in both.
+
+Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it switches between Now and After without motion; it draws everything in the terminal's own font,
+where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
+around a value, which `e.g.` tells instead, or around New, Changes and Goes away, which have a ground; a second line of the same hue is grey; and nothing shows the pointer over a stop or
+a control. Its Sheet has no page on the terminal's ground, and its numbers are square.
+
+The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
+`gui-test`), with stand-ins for Claude Code and pi in each, comparing the core state after each input and both projects' files at
+the end:
+- AI Features: turn the setting off from each command menu with a canvas open and Claude connected, then on again.
+- A Walkthrough: connect, hear a selection, show six steps over two files, step through them and back, edit and save a step's
+  line, name the unsaved file, read its errors, go to the canvas and back, close it and disconnect.
+- A canvas: it lands while the editor has the keys, then open it, step, open, hide and show only a line with each key, go to a
+  stop's code, open the value there from the menu and by a press, edit the code, draw the canvas again under the same name, close
+  it, open it again, and open another folder.
+- A plan: show it, go to the stop that changes, switch to After and back by the key and the menu, save it and open its file.
+- A map: step along its lines, hide a stop, show only a line, open and close all stops, switch to After, save it.
+- A canvas as a file: save it from the command menu, open the file, change it on disk, go to its text and back, and open one
+  that Lenz cannot show.
+- The agent panel: start, switch and close agents beside a shell; move the panel to each side and the bottom, drag its edge, step
+  its width, type to the agent there, hide it and show it again.
+
+Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
+gap was found beyond the presentation differences named above. Two ignored tests run the installed Claude Code and the installed
+pi against Lenz, each in a settings folder of its own, with a scripted model.
+
+## Draft marks, Find and the explorer
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and
@@ -596,6 +836,9 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the
   tab, so select by word with Ctrl+Shift+Left/Right, and Back/Forward stay in the menus there. Cmd+arrows do not reach a
   terminal, so Search Everywhere's query has no to-the-ends key (Ctrl+A clears it).
+- Lenz Code's AI features: a canvas has one font, no rounded cards and no outlines around values here, and nothing shows the
+  pointer over a stop or a control; a Walkthrough has no circles and no dotted lines, and its open note stands at the pane's
+  foot where there is no room beside the code ([AI features](#ai-features)).
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.

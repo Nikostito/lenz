@@ -1,6 +1,8 @@
 use super::{Command, Exit, Frame, Id, Program};
 use crate::session;
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::sync::Arc;
+#[cfg(test)]
+use std::{ffi::OsString, path::PathBuf};
 
 pub struct Update {
     pub frame: Option<Arc<Frame>>,
@@ -20,24 +22,14 @@ pub use unix::Process;
 pub struct Process;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl Process {
-    pub(crate) fn spawn(
+    pub(crate) fn run(
         _id: Id,
         _generation: u64,
-        _cwd: PathBuf,
-        _shell: OsString,
+        _program: &Program,
         _tx: async_channel::Sender<session::Completion>,
         _colors: super::Colors,
     ) -> Result<Self, String> {
         Err("The integrated terminal is supported on Linux and macOS; this platform's process lifecycle is unverified".into())
-    }
-    pub(crate) fn run(
-        id: Id,
-        generation: u64,
-        program: &Program,
-        tx: async_channel::Sender<session::Completion>,
-        colors: super::Colors,
-    ) -> Result<Self, String> {
-        Self::spawn(id, generation, program.cwd.clone(), program.program.clone(), tx, colors)
     }
     pub(crate) fn send(&self, _command: Command) -> Result<(), String> {
         Err("Terminal is unavailable".into())
@@ -45,6 +37,10 @@ impl Process {
     pub(crate) fn stop(&self) {}
     pub(crate) fn finished(&self) -> bool {
         true
+    }
+    #[cfg(all(feature = "ai", unix))]
+    pub(crate) fn holds(&self, _pid: u32) -> bool {
+        false
     }
     pub(crate) fn take(&self) -> Update {
         Update {
@@ -113,6 +109,9 @@ mod unix {
         finished: AtomicBool,
         wake: UnixStream,
         id: Id,
+        /// The program it started, which leads the terminal's session.
+        #[cfg(feature = "ai")]
+        pid: Pid,
         generation: u64,
         tx: async_channel::Sender<session::Completion>,
     }
@@ -200,6 +199,8 @@ mod unix {
         }
     }
     impl Process {
+        /// A shell.
+        #[cfg(test)]
         pub(crate) fn spawn(
             id: Id,
             generation: u64,
@@ -208,11 +209,7 @@ mod unix {
             tx: async_channel::Sender<session::Completion>,
             colors: crate::terminal::Colors,
         ) -> Result<Self, String> {
-            let mut command = CommandBuilder::new(shell);
-            command.arg("-i");
-            command.cwd(cwd);
-            terminal_env(&mut command);
-            Self::start(id, generation, command, tx, colors)
+            Self::run(id, generation, &Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() }, tx, colors)
         }
         /// Runs `program` itself in the PTY: its arguments are passed as they are, with no shell to expand them.
         pub(crate) fn run(
@@ -312,6 +309,8 @@ mod unix {
                 finished: AtomicBool::new(false),
                 wake,
                 id,
+                #[cfg(feature = "ai")]
+                pid,
                 generation,
                 tx,
             });
@@ -321,6 +320,11 @@ mod unix {
                 .spawn(move || reactor(worker, reader, fd, pair.master, owned, colors))
                 .map_err(|e| e.to_string())?;
             Ok(Self { shared })
+        }
+        /// Whether process `pid` runs in this terminal.
+        #[cfg(feature = "ai")]
+        pub(crate) fn holds(&self, pid: u32) -> bool {
+            os::session_of(pid) == Some(self.shared.pid.as_raw_nonzero().get() as u32)
         }
         pub(crate) fn send(&self, command: Command) -> Result<(), String> {
             if matches!(&command, Command::Search { query, .. } if query.len() > 1024 || query.chars().any(char::is_control)) {
@@ -941,6 +945,10 @@ mod unix {
             let sid = fields.nth(2)?.parse().ok()?;
             Some((sid, state))
         }
+        #[cfg(feature = "ai")]
+        pub(super) fn session_of(pid: u32) -> Option<u32> {
+            stat_session(pid).map(|found| found.0)
+        }
         /// The live processes of the session, each pinned by a pidfd.
         pub(super) fn members(sid: Pid) -> Vec<Member> {
             let Ok(entries) = fs::read_dir("/proc") else {
@@ -1071,6 +1079,12 @@ mod unix {
             // SAFETY: `info` is writable and `size` is its size in bytes.
             let read = unsafe { libc::proc_pidinfo(pid.as_raw_pid(), libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
             read == size && info.pbi_status != SZOMB
+        }
+
+        #[cfg(feature = "ai")]
+        pub(super) fn session_of(pid: u32) -> Option<u32> {
+            let sid = getsid(Some(Pid::from_raw(i32::try_from(pid).ok()?)?)).ok()?;
+            Some(sid.as_raw_nonzero().get() as u32)
         }
 
         pub(super) fn members(sid: Pid) -> Vec<Member> {

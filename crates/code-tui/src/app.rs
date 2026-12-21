@@ -230,6 +230,15 @@ pub(crate) struct App {
     /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
     pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
+    /// The canvases by their tab: how far each is scrolled, and what was laid out of one that shows.
+    #[cfg(feature = "ai")]
+    pub(crate) canvases: std::collections::HashMap<TabId, code_core::agent::canvas::page::Page>,
+    /// Their colours in the theme they were last drawn in.
+    #[cfg(feature = "ai")]
+    pub(crate) canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
+    /// The Walkthrough's open note, and how many of its rows are scrolled away.
+    #[cfg(feature = "ai")]
+    pub(crate) walk_scroll: (Option<(usize, String)>, usize),
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
     pub quit_all: bool,
@@ -256,7 +265,7 @@ pub(crate) struct App {
     pub source_cache: std::cell::RefCell<crate::source::Cache>,
     pub(crate) source_redraw: bool,
     pub crumb_at: usize,
-    drag: Option<(u8, TabId, u64, usize)>,
+    pub(crate) drag: Option<(u8, TabId, u64, usize)>,
     /// The annotation edge being resized, fenced to its shown source.
     annotation_drag: Option<(u8, TabId, code_core::text::SnapshotKey)>,
     /// The explorer's width while its right edge is dragged; remembered in the layout on release.
@@ -271,6 +280,8 @@ pub(crate) struct App {
     pub(crate) results_list_drag: Option<u32>,
     /// The terminal panel's share of the height while its heading is dragged.
     pub(crate) terminal_resize: Option<u32>,
+    /// The columns of the agents' panel at a side while its edge is dragged.
+    pub(crate) agent_drag: Option<u16>,
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
@@ -318,6 +329,12 @@ impl App {
             terminal_drag: None,
             terminal_clicks: None,
             log_scroll: 0,
+            #[cfg(feature = "ai")]
+            canvases: std::collections::HashMap::new(),
+            #[cfg(feature = "ai")]
+            canvas_inks: None,
+            #[cfg(feature = "ai")]
+            walk_scroll: (None, 0),
             independent_view: None,
             quit: false, quit_all: false,
             new_view: false,
@@ -344,6 +361,7 @@ impl App {
             results_drag: None,
             results_list_drag: None,
             terminal_resize: None,
+            agent_drag: None,
             scrollbar_drag: None,
             divider_from: 0,
             clicks: None,
@@ -523,7 +541,7 @@ impl App {
         let tree_revision = self.session.state().tree_revision();
         let terminal_focus = self.session.state().terminal().focused();
         let mut effect = self.session.dispatch(command);
-        if terminal_focus != self.session.state().terminal().focused() && self.layout.terminal.area.bottom() < 7 { self.layout.invalidate_source(); }
+        if terminal_focus != self.session.state().terminal().focused() && self.layout.terminal.area.bottom().max(self.layout.agents.area.bottom()) < 7 { self.layout.invalidate_source(); }
         if let Some(ticket) = self.session.external_ready() {
             let delivery = self.session.dispatch(Command::TakeExternal { ticket });
             effect.repaint |= delivery.repaint;
@@ -705,7 +723,7 @@ impl App {
         if self.modal.is_none()
             && let Some(doc) = self.session.state().documentation()
         {
-            self.prompt(Prompt::Details { title: "Documentation", body: doc.preview.doc.text.clone(), logo: false, kind: Details::Text });
+            self.prompt(Prompt::Details { title: doc.title, body: doc.preview.doc.text.clone(), logo: false, kind: Details::Text });
         }
     }
     fn open_root(&mut self, path: PathBuf) {
@@ -740,7 +758,8 @@ impl App {
             }
             return;
         }
-        if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
+        if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal
+            | CommandId::ShowAgentPanel | CommandId::FocusAgent | CommandId::StartClaudeCode | CommandId::StartPi | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
         if id == CommandId::ToggleActivityLog {
             self.log_focus = !self.session.state().activity_log_shown();
             self.log_scroll = 0;
@@ -762,6 +781,9 @@ impl App {
                     return;
                 }
                 self.dispatch(command);
+                // The code a canvas opens takes the keys.
+                #[cfg(feature = "ai")]
+                if id == CommandId::OpenCanvasCode { self.leave_panels(); }
                 if id == CommandId::LocateFile {
                     self.tree_shown = true;
                     self.focus = Focus::Tree;
@@ -888,10 +910,15 @@ impl App {
     }
     /// One key or menu step of a panel's size, within the limits its drag keeps: two explorer columns, or a
     /// twentieth of the height (results) or the panel (split). A hidden explorer is shown first.
-    /// The terminal panel's share of its room, in thousandths: as remembered, else as laid out now.
+    /// The share the panels at the bottom have of their room, in thousandths: as remembered, else as laid out now.
     fn terminal_share(&self) -> u32 {
-        let terminal = &self.layout.terminal;
-        self.session.state().layout().terminal_permille.unwrap_or(u32::from(terminal.area.height) * 1000 / u32::from(terminal.room.height.max(1)))
+        let shown = self.bottom_panel().map_or(0, |t| u32::from(t.area.height) * 1000 / u32::from(t.room.height));
+        self.session.state().layout().terminal_permille.unwrap_or(shown)
+    }
+
+    /// A panel of terminals at the bottom: only there it has a room.
+    fn bottom_panel(&self) -> Option<&crate::terminal::Geometry> {
+        [&self.layout.terminal, &self.layout.agents].into_iter().find(|t| !t.room.is_empty())
     }
 
     fn resize_panel(&mut self, panel: code_core::actions::Panel, grow: bool) {
@@ -901,7 +928,7 @@ impl App {
         match panel {
             Panel::Explorer if !self.tree_shown => { self.tree_shown = true; self.remember_explorer(); return; }
             Panel::Explorer if self.layout.tree.width == 0 => return,
-            Panel::Explorer => layout.explorer_columns = Some(step(u32::from(self.layout.tree.width), 2, 12, u32::from(self.layout.reading.right()).saturating_sub(24))),
+            Panel::Explorer => layout.explorer_columns = Some(step(u32::from(self.layout.tree.width), 2, 12, u32::from(self.layout.reading.right().saturating_sub(self.layout.tree.x)).saturating_sub(24))),
             Panel::Results => {
                 let main = self.layout.reading.union(self.layout.results);
                 let now = layout.results_permille.unwrap_or(u32::from(self.layout.results.height) * 1000 / u32::from(main.height.max(1)));
@@ -911,6 +938,10 @@ impl App {
             Panel::Terminal => {
                 layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
             }
+            Panel::Agents => match self.session.state().agent_step(grow) {
+                Some(share) => layout.agent_permille = Some(share),
+                None => return,
+            },
         }
         self.dispatch(Command::SetLayout(layout));
     }
@@ -920,8 +951,18 @@ impl App {
             InterfaceAction::CloseWindow => { self.quit = true; return; }
             InterfaceAction::QuitAll => { self.quit_all = true; return; }
             InterfaceAction::Open => Prompt::Open,
+            InterfaceAction::GoToCanvas => {
+                #[cfg(feature = "ai")]
+                self.show_result();
+                return
+            }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
+            InterfaceAction::StartAgent | InterfaceAction::MoveAgentPanel => {
+                let (of, entries) = if action == InterfaceAction::StartAgent { (CommandId::StartAgent, self.session.agent_menu()) } else { (CommandId::MoveAgentPanel, self.session.agent_side_menu()) };
+                let (x, y) = self.layout.controls.iter().find(|(id, _)| *id == of).map_or((0, 1), |(_, r)| (r.x, r.y + 1));
+                Prompt::Context { x, y, entries }
+            }
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
             InterfaceAction::CreateTest => Prompt::CreateTest,
             InterfaceAction::NewScratch => Prompt::NewScratch,
@@ -1389,7 +1430,7 @@ impl App {
                 .iter()
                 .filter_map(|entry| match entry {
                     MenuEntry::Command(id) => Some(Choice {
-                        label: id.label().into(),
+                        label: id.agent().map_or_else(|| id.label().into(), |(icon, name)| format!("{} {name}", icon.glyph)),
                         detail: None,
                         section: None,
                         disabled: self.session.disabled(*id),
@@ -1711,6 +1752,8 @@ impl App {
             }
             Event::Paste(text) => {
                 if self.log_focus && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
+                #[cfg(feature = "ai")]
+                if self.result_keys() { return false; }
                 if self.modal.is_some() {
                     self.double_shift.key(false);
                     // Pasted into the folder-trust dialog: its focus goes back to Stay Restricted.
@@ -1747,7 +1790,7 @@ impl App {
                 self.hover = None;
                 self.annotation_drag = None;
                 self.layout.invalidate_source();
-                self.layout.terminal = Default::default();
+                (self.layout.terminal, self.layout.agents) = Default::default();
                 self.terminal_drag = None;
                 self.clamp();
             }
@@ -2879,6 +2922,10 @@ impl App {
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.result_key(key) { return; }
+        // The Walkthrough's note at the pane's foot is closed first.
+        if self.modal.is_none() && key.code == KeyCode::Esc && key.modifiers.is_empty() && self.walk_escape() { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
             let press = key_press(key).map(|mut press| {
                 if let KeyCode::Char(c) = key.code { press.key = c.to_string(); press.shift = false; }
@@ -3127,6 +3174,8 @@ impl App {
                 }
             }
             Focus::Breadcrumbs => {
+                #[cfg(feature = "ai")]
+                if self.walk_page(key.code) { return; }
                 let pane = self.session.state().focused_pane();
                 let len = self
                     .session
@@ -3339,7 +3388,8 @@ impl App {
                 .iter()
                 .filter(|p| !p.preview)
                 .find_map(|pane| {
-                    if !pane.text.contains(ratatui::layout::Position::new(x, y)) {
+                    let at = ratatui::layout::Position::new(x, y);
+                    if !pane.text.contains(at) || self.over_walk(at) {
                         return None;
                     }
                     let hit = pane
@@ -3378,6 +3428,11 @@ impl App {
             }
         });
     }
+    #[cfg(not(feature = "ai"))]
+    fn over_walk(&self, _: ratatui::layout::Position) -> bool { false }
+    #[cfg(not(feature = "ai"))]
+    fn walk_escape(&mut self) -> bool { false }
+
     /// Whether a cell is on the split panes' boundary: the first pane's last column (the next one is the second
     /// pane's gutter), or the lower pane's tab bar; tabs and pane buttons keep their clicks.
     fn on_split_boundary(&self, x: u16, y: u16) -> bool {
@@ -3397,7 +3452,7 @@ impl App {
         let (x, y) = (event.column, event.row);
         let point = ratatui::layout::Position::new(x, y);
         let state = self.session.state();
-        self.pointer_text = self.modal.is_none() && self.layout.panes.iter().any(|g| g.text.contains(point)
+        self.pointer_text = self.modal.is_none() && !self.over_walk(point) && self.layout.panes.iter().any(|g| g.text.contains(point)
             && state.shown(g.pane).is_some_and(|tab| state.csv(tab.id()).is_none()));
         if self.modal.is_some() || matches!(event.kind, MouseEventKind::Down(_)) { self.annotation_drag = None; }
         if let Some((pane, tab, key)) = self.annotation_drag {
@@ -3436,7 +3491,7 @@ impl App {
             }
         }
         // A dialog opened mid-drag ends it, keeping the size from before.
-        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
+        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.agent_drag = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.
         if self.results_drag.is_some() {
             let main = self.layout.reading.union(self.layout.results);
@@ -3457,20 +3512,39 @@ impl App {
         }
         // The terminal's heading drags its share of the height.
         if self.terminal_resize.is_some() {
-            let room = self.layout.terminal.room;
+            let room = self.bottom_panel().map(|t| t.room).unwrap_or_default();
             match event.kind {
-                MouseEventKind::Drag(MouseButton::Left) if self.session.state().terminal().shown() => {
+                MouseEventKind::Drag(MouseButton::Left) if !room.is_empty() => {
                     self.terminal_resize = Some((u32::from(room.bottom().saturating_sub(y)) * 1000 / u32::from(room.height.max(1))).clamp(50, 950));
                     return;
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     let share = self.terminal_resize.take();
-                    if share != Some(self.divider_from) && self.session.state().terminal().shown() {
+                    if share != Some(self.divider_from) && !room.is_empty() {
                         self.dispatch(Command::SetLayout(code_core::session::Layout { terminal_permille: share, ..self.session.state().layout() }));
                     }
                     return;
                 }
                 _ => self.terminal_resize = None,
+            }
+        }
+        // The line beside the agents' panel drags its width, for as long as the panel stands at a side.
+        if self.agent_drag.is_some() {
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) if let Some((side, _)) = self.session.state().agent_dock() => {
+                    let area = self.layout.agents.area;
+                    self.agent_drag = Some(if side == code_core::terminal::Side::Left { x.saturating_sub(area.x) } else { area.right().saturating_sub(x + 1) });
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    let width = self.agent_drag.take().map_or(0, u32::from);
+                    if width != self.divider_from && self.session.state().agent_dock().is_some() {
+                        let agent_permille = self.session.state().agent_share(width as usize);
+                        self.dispatch(Command::SetLayout(code_core::session::Layout { agent_permille, ..self.session.state().layout() }));
+                    }
+                    return;
+                }
+                _ => self.agent_drag = None,
             }
         }
         // The boundary between split panes drags the first pane's share.
@@ -3556,10 +3630,16 @@ impl App {
             self.drag = None;
             return;
         }
-        // The terminal heading's free space (not a tab or a button) drags the panel's height.
-        let terminal = &self.layout.terminal;
-        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.session.state().terminal().shown()
-            && y == terminal.area.y && terminal.area.contains(point) && terminal.area.height > 0 && terminal.room.height >= 6
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.layout.agent_edge.contains(point) {
+            self.agent_drag = Some(self.layout.agents.area.width);
+            self.divider_from = u32::from(self.layout.agents.area.width);
+            self.drag = None;
+            return;
+        }
+        // The free space of a terminal panel's heading (not a tab or a button) drags the height of both.
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.session.state().terminal().any_shown()
+            && let Some(terminal) = [&self.layout.terminal, &self.layout.agents].into_iter().find(|t| t.area.contains(point))
+            && y == terminal.area.y && terminal.room.height >= 6
             && !terminal.tabs.iter().any(|(_, r)| r.contains(point)) && !self.layout.controls.iter().any(|(_, r)| r.contains(point))
         {
             let share = self.terminal_share();
@@ -3820,6 +3900,8 @@ impl App {
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.walk_mouse(event) { return; }
         if matches!(event.kind, MouseEventKind::Down(_)) && self.session.state().terminal().focused() {
             self.terminal_command(code_core::terminal::Command::Focus(false));
         }
@@ -3830,6 +3912,8 @@ impl App {
             self.dispatch(Command::ApplyCodeAction);
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.canvas_mouse(event) { return; }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
@@ -4036,6 +4120,18 @@ impl App {
                         return;
                     }
                 }
+                // A press on a value opens all of it.
+                #[cfg(feature = "ai")]
+                if !drag
+                    && let Some(&(_, line)) = pane.values.iter().find(|(at, _)| at.contains(point))
+                    && let Some(tab) = self.session.state().shown(pane.pane).map(|t| t.id())
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::ShowValue(Some((tab, line))));
+                    self.focus = Focus::Text;
+                    return;
+                }
                 // A click on an annotation opens its commit.
                 if !drag
                     && (pane.gutter_x..pane.gutter_x + pane.ann).contains(&x)
@@ -4192,7 +4288,7 @@ impl App {
                     .layout
                     .panes
                     .iter()
-                    .find(|p| p.text.contains(point) || p.strip.contains(point))
+                    .find(|p| p.text.contains(point) || p.strip.contains(point) || p.over_walk(point))
                     .map(|p| p.pane)
                 {
                     self.dispatch(Command::FocusPane(pane));

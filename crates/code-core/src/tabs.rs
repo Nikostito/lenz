@@ -34,6 +34,15 @@ type VisibleCache = (Option<Arc<lenz_content::highlight::Folds>>, u64, usize, Ar
 /// The identity prefix of untitled documents; never read, watched or persisted as a path.
 pub(crate) const UNTITLED: &str = "untitled://";
 
+/// A canvas, by the name Claude Code gave it or by its file. Without the AI features there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasId(pub String);
+
+impl CanvasId {
+    /// The file it was read from. One by Claude Code has no `/` in its name.
+    pub fn file(&self) -> Option<&std::path::Path> { Some(std::path::Path::new(&self.0)).filter(|path| path.is_absolute()) }
+}
+
 /// One tab: a source and how it is being read. Its document may be released while inactive (reloadable content
 /// goes to the inactive cache); positions stay.
 pub struct Tab {
@@ -125,6 +134,8 @@ pub struct Tab {
     /// Source a language server returned for a target outside the file system: never read from disk, watched,
     /// released or sent to a server.
     pub(crate) retrieved: Option<crate::semantics::VirtualSource>,
+    /// The canvas it shows; it has no document then.
+    canvas: Option<CanvasId>,
     /// An SVG shown as its source text rather than rendered (a presentation state of the tab).
     pub(crate) image_source: bool,
     /// Open since before the current folder was opened: the folder's places do not record it.
@@ -282,6 +293,7 @@ impl Tab {
             changing: 0,
             stale_on_disk: false,
             retrieved: None,
+            canvas: None,
             image_source: false,
             before_root: false,
             markdown_source: true,
@@ -291,6 +303,13 @@ impl Tab {
             blame: None,
             recovered: false,
         }
+    }
+
+    #[cfg(feature = "ai")]
+    pub(crate) fn of_canvas(id: TabId, source: PathBuf, title: PathBuf, canvas: CanvasId) -> Tab {
+        let mut tab = Tab::new(id, source, true);
+        (tab.display, tab.canvas) = (title, Some(canvas));
+        tab
     }
 
     pub fn id(&self) -> TabId {
@@ -402,6 +421,7 @@ impl Tab {
             changing: 0,
             stale_on_disk: self.stale_on_disk,
             retrieved: self.retrieved.clone(),
+            canvas: self.canvas.clone(),
             image_source: self.image_source,
             before_root: false,
             markdown_source: self.markdown_source,
@@ -429,8 +449,15 @@ impl Tab {
     /// A New File document with no path yet: its session buffer is the only copy until Save As succeeds.
     pub fn untitled(&self) -> bool { self.retrieved.is_none() && self.source.to_str().is_some_and(|s| s.starts_with(UNTITLED)) }
     /// A view of an actual disk file (not a read-only comparison side, retrieved source or untitled document).
-    pub fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() }
+    pub fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() && self.canvas.is_none() }
+    /// Shows a canvas ([`crate::session::State::canvas_of`]), drawn by the adapter in the pane's place.
+    pub fn is_canvas(&self) -> bool { self.canvas.is_some() }
+    /// The file on disk behind it: its own, its archive's or its canvas's.
+    pub(crate) fn on_disk(&self) -> Option<std::borrow::Cow<'_, std::path::Path>> { if self.is_file() { Some(crate::archive::physical_path(&self.source)) } else { self.canvas.as_ref()?.file().map(Into::into) } }
+    /// Which canvas it shows.
+    pub fn canvas_id(&self) -> Option<&CanvasId> { self.canvas.as_ref() }
     pub fn title(&self) -> String {
+        if self.canvas.is_some() { return self.display.display().to_string(); }
         if let Some(side) = self.comparison_side { return side.label().into(); }
         if let Some(location) = crate::archive::Location::from_uri(&self.source) {
             let leaf = location.member_name().and_then(|name| std::path::Path::new(name).file_name()).unwrap_or_default().to_string_lossy();

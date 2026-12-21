@@ -101,6 +101,29 @@ mod sql_work;
 mod csv_work;
 #[path = "session/vim.rs"]
 mod vim;
+#[cfg(feature = "ai")]
+#[path = "session/agent.rs"]
+mod agent_work;
+#[cfg(all(feature = "ai", unix))]
+#[path = "session/companion.rs"]
+mod companion_work;
+#[cfg(all(feature = "ai", unix, any(test, feature = "test-support")))]
+pub use lenz_agent::companion::{Folders as ClaudeFolders, stand_in::Claude as StandInClaude};
+#[cfg(feature = "ai")]
+#[path = "session/canvas.rs"]
+mod canvas_work;
+#[cfg(feature = "ai")]
+#[path = "session/canvas_files.rs"]
+mod canvas_files;
+#[cfg(feature = "ai")]
+#[path = "session/walk.rs"]
+mod walk_work;
+#[cfg(feature = "ai")]
+pub use canvas_work::{CanvasCommand, CanvasPane};
+#[cfg(feature = "ai")]
+pub use walk_work::{Walk, WalkCommand, WalkHead};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use canvas_work::canvas_demo;
 pub use vim::VimMode;
 
 use std::{
@@ -159,6 +182,38 @@ pub const FIND_HISTORY: usize = 50;
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
 /// Why a command the host app hides does not run.
 pub const HOST_HIDDEN: &str = "Not available in this app";
+/// Whether this build has the AI features: Claude Code is found in Lenz's terminal, which does not run on Windows yet.
+pub(crate) const AI: bool = cfg!(all(feature = "ai", unix));
+/// Why AI commands cannot run in a build without the AI features; they are hidden from the menus as well.
+pub const NO_AI: &str = "This build of Lenz Code has no AI features";
+/// Why an AI command does not run while the AI Features setting is off.
+pub const AI_OFF: &str = "AI Features are off: turn them on in the application menu";
+
+/// What the status bar says of the agent in Lenz's terminal used last, by its name ([`Session::claude_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaudeStatus {
+    NotConnected,
+    Ready(&'static str),
+    /// It answers a prompt.
+    Working(&'static str),
+    /// The user has yet to see what this one showed while they were in the editor.
+    NewWalkthrough(&'static str),
+    NewCanvas(&'static str),
+}
+impl ClaudeStatus {
+    /// Whether it waits for the user: it stands out, and keeps its place longer in a narrow window.
+    pub fn waits(self) -> bool { matches!(self, Self::NewWalkthrough(_) | Self::NewCanvas(_)) }
+    pub fn label(self) -> String {
+        match self {
+            Self::NotConnected => "Agent: not connected".into(),
+            Self::Ready(who) => format!("{who}: ready"),
+            Self::Working(who) => format!("{who}: working"),
+            Self::NewWalkthrough(who) => format!("{who}: new Walkthrough"),
+            Self::NewCanvas(who) => format!("{who}: new canvas"),
+        }
+    }
+}
+
 /// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
@@ -562,6 +617,9 @@ pub enum Command {
     /// The documentation of the name at byte `offset` of `tab` (the pointer rests there); the caret stays.
     DocumentationAt { tab: TabId, offset: usize },
     CloseDocumentation,
+    /// The value an agent gave a line of a tab, or with `None` the caret's line, in full, in a popup; the caret stays.
+    #[cfg(feature = "ai")]
+    ShowValue(Option<(TabId, usize)>),
     /// Whether resting the pointer on a name shows its documentation; remembered.
     SetDocumentationOnHover(bool),
     /// Ask for completion at the caret (the popup opens when suggestions arrive).
@@ -610,6 +668,9 @@ pub enum Command {
     SetAutoCompletion(bool),
     /// Whether files show their file-type icons (Nerd Font glyphs in a terminal); remembered.
     SetFileIcons(bool),
+    SetAnimations(bool),
+    /// Whether canvases show as Sheet, else as Lines; remembered.
+    SetCanvasSheet(bool),
     /// Copy the active file's path (relative to the open folder), with `:line` of the caret when `line`.
     CopyPath { line: bool },
     /// Copy the qualified name of the declaration at the caret (`Foo::Bar::Baz#foo_method`), else `path:line`.
@@ -668,6 +729,31 @@ pub enum Command {
     CloseServerInstall,
     OpenServerRuntime,
     CloseServerRuntime,
+    /// Turn the AI Features setting on or off. Off, Claude Code is told nothing and what it showed goes.
+    SetAiFeatures(bool),
+    /// Run Claude Code in a tab of its own in the agents' panel.
+    StartClaudeCode,
+    /// Run pi there, with Lenz's extension.
+    StartPi,
+    /// Put a place into the prompt of the agent in the terminal used last: the canvas's step, the selected lines or
+    /// the caret's line, or with `entry` what the explorer highlights.
+    AskClaude { entry: bool },
+    /// What a canvas does, the one in front or the one used last ([`State::canvas`]).
+    #[cfg(feature = "ai")]
+    Canvas(CanvasCommand),
+    /// The tab of this canvas comes to the front, opened when it has none.
+    #[cfg(feature = "ai")]
+    ShowCanvas(crate::tabs::CanvasId),
+    /// The canvas used last comes to the front, or the one closed last opens again. `next`: it has the keys already, and the
+    /// next one comes.
+    #[cfg(feature = "ai")]
+    GoToCanvas { next: bool },
+    /// Opens the code of the canvas's stop.
+    #[cfg(feature = "ai")]
+    OpenCanvasCode,
+    /// The Walkthrough: a canvas's steps in the files themselves.
+    #[cfg(feature = "ai")]
+    Walk(WalkCommand),
     SetServerRuntime(Option<PathBuf>),
     /// Activate these Maven profiles (typed as a list; empty: the project's defaults) for JDT LS's import, then restart it.
     SetMavenProfiles(String),
@@ -936,6 +1022,61 @@ pub enum CommandId {
     ChooseTheme,
     /// The application's name, version, platform, licence and project page (the adapter shows it).
     About,
+    /// The AI Features setting: off (the default), nothing about AI shows or runs. The one AI entry shown while off.
+    AiFeatures,
+    /// Run Claude Code in a tab of its own in the agents' panel.
+    StartClaudeCode,
+    /// Run pi there, with Lenz's extension.
+    StartPi,
+    /// Choose which agent to start ([`Session::agent_menu`]).
+    StartAgent,
+    /// The panel the agents run in, apart from the Terminal panel.
+    ShowAgentPanel,
+    /// Choose where that panel stands ([`Session::agent_side_menu`]).
+    MoveAgentPanel,
+    AgentPanelLeft,
+    AgentPanelRight,
+    AgentPanelBottom,
+    WidenAgentPanel,
+    NarrowAgentPanel,
+    /// Give the keys to the agent used last, or show the panel to start one.
+    FocusAgent,
+    /// Put the step, the selected lines or the caret's line into the agent's prompt.
+    AskClaudeAboutThis,
+    /// Put the explorer's entry into the agent's prompt.
+    AskClaudeAboutEntry,
+    /// The canvas goes to its first stop.
+    CanvasFirst,
+    /// The canvas goes to the stop before.
+    CanvasBack,
+    /// The canvas goes to the next stop.
+    CanvasNext,
+    /// The canvas goes to its last stop.
+    CanvasLast,
+    /// Open the stop the canvas is on, or close it.
+    CanvasToggleStop,
+    /// Leave the stop the canvas is on out.
+    CanvasHideStop,
+    /// Leave every stop out that is not on the line the canvas is on.
+    CanvasOnlyLine,
+    /// Show every stop of the canvas again.
+    CanvasShowAll,
+    /// Open every stop of the canvas, or close them all.
+    CanvasExpandAll,
+    /// Show the canvas's code as it will be, or as it is.
+    CanvasSwitchState,
+    /// Brings the canvas used last to the front with the keys; from a canvas, the next one.
+    GoToCanvas,
+    /// Open the code of the canvas's stop.
+    OpenCanvasCode,
+    /// Show the canvas's steps in the files themselves, as a Walkthrough.
+    ShowInFiles,
+    /// Show the Walkthrough's steps as a canvas.
+    ShowAsCanvas,
+    /// End the Walkthrough; its canvas stays.
+    CloseWalkthrough,
+    /// The value an agent gave the caret's line, in full.
+    ShowValue,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -984,6 +1125,9 @@ pub enum CommandId {
     AutoCompletion,
     /// File-type icons beside file names; remembered.
     FileIcons,
+    Animations,
+    /// Canvases as Sheet: their code beside the agent's notes, read from the top; remembered.
+    CanvasSheet,
     /// Inlay hints naming types; remembered.
     InlayTypes,
     /// Inlay hints naming parameters; remembered.
@@ -1162,6 +1306,9 @@ pub struct Layout {
     pub results_list_permille: Option<u32>,
     /// The terminal panel's share of the height below the toolbar, in thousandths.
     pub terminal_permille: Option<u32>,
+    /// Where the agents' panel stands, and its share of the window's width at a side, in thousandths.
+    pub agent_side: crate::terminal::Side,
+    pub agent_permille: Option<u32>,
 }
 
 impl Layout {
@@ -1169,7 +1316,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 304] = [
+    pub const ALL: [CommandId; 336] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1319,6 +1466,36 @@ impl CommandId {
         Self::DeleteLine,
         Self::ChooseTheme,
         Self::About,
+        Self::AiFeatures,
+        Self::StartClaudeCode,
+        Self::StartPi,
+        Self::StartAgent,
+        Self::ShowAgentPanel,
+        Self::MoveAgentPanel,
+        Self::AgentPanelLeft,
+        Self::AgentPanelRight,
+        Self::AgentPanelBottom,
+        Self::WidenAgentPanel,
+        Self::NarrowAgentPanel,
+        Self::FocusAgent,
+        Self::AskClaudeAboutThis,
+        Self::AskClaudeAboutEntry,
+        Self::CanvasFirst,
+        Self::CanvasBack,
+        Self::CanvasNext,
+        Self::CanvasLast,
+        Self::CanvasToggleStop,
+        Self::CanvasHideStop,
+        Self::CanvasOnlyLine,
+        Self::CanvasShowAll,
+        Self::CanvasExpandAll,
+        Self::CanvasSwitchState,
+        Self::GoToCanvas,
+        Self::OpenCanvasCode,
+        Self::ShowInFiles,
+        Self::ShowAsCanvas,
+        Self::ShowValue,
+        Self::CloseWalkthrough,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1351,6 +1528,8 @@ impl CommandId {
         Self::SaveWithoutFormatting,
         Self::AutoCompletion,
         Self::FileIcons,
+        Self::Animations,
+        Self::CanvasSheet,
         Self::InlayTypes,
         Self::InlayParameters,
         Self::SemanticHighlighting,
@@ -1443,6 +1622,15 @@ impl CommandId {
         Self::KeymapVsCode,
         Self::ResetKeymap,
     ];
+
+    /// The agent it starts, as a button for that shows it: its icon and its name.
+    pub fn agent(self) -> Option<(lenz_content::file_icons::Icon, &'static str)> {
+        match self {
+            Self::StartClaudeCode => Some((lenz_content::file_icons::CLAUDE_CODE, "Claude Code")),
+            Self::StartPi => Some((lenz_content::file_icons::PI, "pi")),
+            _ => None,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1609,6 +1797,36 @@ impl CommandId {
             Self::DeleteLine => "Delete Line",
             Self::ChooseTheme => "Change theme",
             Self::About => crate::chrome::ABOUT_TITLE,
+            Self::AiFeatures => "AI Features",
+            Self::StartClaudeCode => "Start Claude Code",
+            Self::StartPi => "Start pi",
+            Self::StartAgent => "Start Agent…",
+            Self::ShowAgentPanel => "Show / Hide Agent Panel",
+            Self::MoveAgentPanel => "Move Agent Panel…",
+            Self::AgentPanelLeft => "Move Agent Panel Left",
+            Self::AgentPanelRight => "Move Agent Panel Right",
+            Self::AgentPanelBottom => "Move Agent Panel to the Bottom",
+            Self::WidenAgentPanel => "Make Agent Panel Wider",
+            Self::NarrowAgentPanel => "Make Agent Panel Narrower",
+            Self::FocusAgent => "Focus Agent",
+            Self::AskClaudeAboutThis => "Ask Agent About This",
+            Self::AskClaudeAboutEntry => "Ask Agent About This File or Folder",
+            Self::CanvasFirst => "First Stop",
+            Self::CanvasBack => "Previous Stop",
+            Self::CanvasNext => "Next Stop",
+            Self::CanvasLast => "Last Stop",
+            Self::CanvasToggleStop => "Expand or Collapse Stop",
+            Self::CanvasHideStop => "Hide Stop",
+            Self::CanvasOnlyLine => "Show Only This Line",
+            Self::CanvasShowAll => "Show All Stops",
+            Self::CanvasExpandAll => "Expand or Collapse All Stops",
+            Self::CanvasSwitchState => "Switch Between Now and After",
+            Self::GoToCanvas => "Go to Canvas",
+            Self::OpenCanvasCode => "Go to Code",
+            Self::ShowInFiles => "Show in Files",
+            Self::ShowAsCanvas => "Show as Canvas",
+            Self::ShowValue => "Show Value",
+            Self::CloseWalkthrough => "Close Walkthrough",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -1675,6 +1893,8 @@ impl CommandId {
             Self::ShowCommitDiff => "Show Diff",
             Self::CopyRevision => "Copy Revision",
             Self::FileIcons => "File Icons",
+            Self::Animations => "Animations",
+            Self::CanvasSheet => "Show Canvases as Sheet",
             Self::InlayTypes => "Inlay Hints: Types",
             Self::InlayParameters => "Inlay Hints: Parameter Names",
             Self::SemanticHighlighting => "Semantic Highlighting",
@@ -1839,6 +2059,16 @@ pub enum Completion {
     ArchiveRecovered { ticket: u64, result: Result<Document, String> },
     /// The recent projects' git branches, read off the UI thread.
     RecentBranches(Vec<(PathBuf, Option<String>)>),
+    /// An agent in Lenz's terminal said something, through the listener of this number; none: what it waits for has
+    /// taken long enough. `disk` is what the disk has of a file it asks about.
+    #[cfg(all(feature = "ai", unix))]
+    Companion { door: u64, event: Option<lenz_agent::companion::Event>, disk: Option<Stamp> },
+    /// Which agents were not found, as [`Session::disabled`] says of their start.
+    #[cfg(all(feature = "ai", unix))]
+    AgentsMissing([bool; 2]),
+    /// What that agent shows, read in the project of this generation; it waits for what Lenz says of it.
+    #[cfg(all(feature = "ai", unix))]
+    Shown { project: u64, by: lenz_agent::companion::Agent, drawn: Box<crate::agent::canvas::Drawn>, said: String, reply: lenz_agent::companion::Reply<Result<String, String>> },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -1920,6 +2150,15 @@ pub enum Completion {
     ProjectRanked { id: u64, step: usize, best: index::Ranked, found: search::Found, cache: Option<(Arc<str>, FileIndex)> },
     /// Line colours for results of search `id`.
     ResultSpans { id: u64, spans: Vec<(usize, search::LineSpans)> },
+    /// The colours of texts the canvas `of` shows.
+    #[cfg(feature = "ai")]
+    Canvas { of: crate::tabs::CanvasId, painted: Vec<crate::agent::canvas::Painted> },
+    #[cfg(feature = "ai")]
+    /// With how many stops whose value from a run was left out.
+    CanvasSaved { path: PathBuf, without: usize, outcome: lenz_content::write::WriteOutcome },
+    /// The canvas in the file of that name, read for the project as it was in that generation, or why there is none.
+    #[cfg(feature = "ai")]
+    CanvasRead { id: crate::tabs::CanvasId, project: u64, read: Result<Box<crate::agent::canvas::Drawn>, String> },
     /// Syntax colours of the previewed snapshot `version`.
     PreviewHighlighted { request: u64, version: u64, parsed: Option<Parsed> },
     /// The document for previewing result `index` of search `id`.
@@ -1942,7 +2181,7 @@ pub enum Completion {
     /// The located targets of definition request `request`.
     Targets { request: u64, session: u64, provider: &'static str, origin: String, indexing: bool, targets: semantics::Targets },
     /// Documentation made into a preview (or why it could not be).
-    DocumentationReady { session: u64, request: u64, preview: Result<crate::markdown::Preview, String> },
+    DocumentationReady { session: Option<u64>, request: u64, preview: Result<crate::markdown::Preview, String> },
     /// The browsed completion documentation, fenced to its popup and selected item.
     CompletionDocumentationReady { list: Arc<serde_json::Value>, at: usize, preview: Result<crate::markdown::Preview, String> },
     /// A call-hierarchy level, located: each function with its call site.
@@ -2013,6 +2252,10 @@ impl Input {
                 Completion::ArchiveRecovered { .. } => "archive-recovered",
                 Completion::TerminalStarted { .. } | Completion::TerminalWake { .. } => "terminal",
                 Completion::RecentBranches(_) => "recent branches",
+                #[cfg(all(feature = "ai", unix))]
+                Completion::Companion { .. } | Completion::AgentsMissing(_) | Completion::Shown { .. } => "companion",
+                #[cfg(feature = "ai")]
+                Completion::Canvas { .. } | Completion::CanvasSaved { .. } | Completion::CanvasRead { .. } => "canvas",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -2129,6 +2372,8 @@ pub struct Effect {
 pub struct State {
     /// A host app's view of the session (Lenz SQL); `None` for Lenz Code's own.
     host: Option<crate::host::Host>,
+    /// The app can animate: it is the window.
+    animates: bool,
     /// The SQL context the host supplies per file.
     host_sql: std::collections::HashMap<PathBuf, HostSql>,
     /// The host's marked range (the running statement) and its file.
@@ -2192,6 +2437,18 @@ pub struct State {
     semantics: Semantics,
     server_install: Option<semantics::installer::Install>,
     server_runtime: Option<semantics::runtime::Runtime>,
+    /// What Claude Code in the terminal drew, the one used last at the end.
+    #[cfg(feature = "ai")]
+    drawn: Vec<crate::agent::canvas::Drawn>,
+    /// The canvas whose tab was closed last.
+    #[cfg(feature = "ai")]
+    closed_canvas: Option<crate::tabs::CanvasId>,
+    /// What Claude Code showed last, until the user has seen it.
+    #[cfg(feature = "ai")]
+    arrived: Option<crate::tabs::CanvasId>,
+    /// The canvas whose steps the files show.
+    #[cfg(feature = "ai")]
+    walk: Option<Walk>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -2260,17 +2517,20 @@ impl PartialEq for SemanticSource {
 }
 impl Eq for SemanticSource {}
 
-struct DocumentationRequest { request: u64, tab: TabId, source: SemanticSource, at: std::ops::Range<usize>, trigger: DocTrigger }
+struct DocumentationRequest { request: u64, tab: TabId, source: SemanticSource, at: std::ops::Range<usize>, trigger: DocTrigger, title: &'static str }
 struct HighlightRequest { request: u64, path: PathBuf, source: SemanticSource, caret: usize }
 
-/// A language server's documentation of a name in a tab's document version, ready to show.
+/// What a popup tells of a place in a tab's document version, ready to show: a language server's documentation of a name, or a
+/// value an agent gave a line.
 #[derive(Clone, Debug)]
 pub struct Documentation {
     source: SemanticSource,
-    session: u64,
+    /// The server's; a value needs none.
+    session: Option<u64>,
+    pub title: &'static str,
     pub tab: TabId,
     pub version: u64,
-    /// The name, as a range of the document.
+    /// The name, or the end of a value's line, as a range of the document.
     pub at: std::ops::Range<usize>,
     pub trigger: DocTrigger,
     pub preview: Arc<crate::markdown::Preview>,
@@ -2823,10 +3083,21 @@ impl State {
     }
 
     fn source(&self, id: TabId) -> Option<&Arc<crate::text::TextSnapshot>> { Some(self.view(id)?.snapshot) }
+    /// The text of the file in `tab`, also behind another tab while it has edits: what is on disk is older than that.
+    #[cfg(feature = "ai")]
+    fn retained(&self, tab: &Tab) -> Option<&Arc<crate::text::TextSnapshot>> {
+        let entry = self.sources.buffers.get(&tab.buffer?)?;
+        entry.snapshot.as_ref().filter(|_| tab.loaded || entry.pinned())
+    }
     /// The host app's view of the session (`None`: Lenz Code's own).
     pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
     /// Whether the host hides command `id` from menus and keys.
-    pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
+    pub fn hidden(&self, id: CommandId) -> bool {
+        (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
+    }
+    /// Whether AI shows and runs at all: a build that has it, whose AI Features setting is on. Off, every AI command is hidden
+    /// and refused, and no tab, mark or status item of Claude Code's shows.
+    pub fn ai_on(&self) -> bool { AI && self.settings.ai_features }
     /// Whether Lenz Code's own status items and start text stay hidden for the host's.
     pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
     /// The `duckdb_executable` setting: the DuckDB CLI to run instead of the one on `PATH`.
@@ -2994,6 +3265,30 @@ impl State {
     pub fn layout(&self) -> Layout {
         self.settings.layout
     }
+    /// The side of the window the agents' panel stands at, and its columns. None: it shares the bottom, or does not show.
+    pub fn agent_dock(&self) -> Option<(crate::terminal::Side, usize)> {
+        use crate::terminal::{BOTH_COLUMNS, Panel, Side};
+        let (side, window) = (self.settings.layout.agent_side, self.terminal.columns);
+        if side == Side::Bottom || window < BOTH_COLUMNS || !self.terminal.view(Panel::Agents).shown() { return None; }
+        let share = self.settings.layout.agent_permille.map_or(window / 3, |k| (window * k as usize + 500) / 1000);
+        Some((side, crate::terminal::side_columns(share, window)))
+    }
+    /// The share of the window to remember for an agents' panel of `columns` at a side.
+    pub fn agent_share(&self, columns: usize) -> Option<u32> {
+        let window = self.terminal.columns;
+        (window >= crate::terminal::BOTH_COLUMNS).then(|| ((crate::terminal::side_columns(columns, window) * 1000 + window / 2) / window) as u32)
+    }
+    /// The share one step wider or narrower than the agents' panel is at its side.
+    pub fn agent_step(&self, wider: bool) -> Option<u32> {
+        let (_, columns) = self.agent_dock()?;
+        self.agent_share(if wider { columns + 4 } else { columns - 4 })
+    }
+    /// Which panels of terminals show at the bottom: side by side, or the one used last in a narrow or low window.
+    pub fn bottom_panels(&self, tall: bool) -> [bool; 2] {
+        if self.agent_dock().is_some() { return [self.terminal.view(crate::terminal::Panel::Shells).shown(), false]; }
+        let both = tall && self.terminal.columns >= crate::terminal::BOTH_COLUMNS;
+        crate::terminal::Panel::ALL.map(|panel| self.terminal.visible(panel, both))
+    }
 
     pub fn annotation_cols(&self, tab: &Tab) -> usize {
         if tab.annotation_cols() == 0 { 0 } else { self.layout().annotation_cols() }
@@ -3155,6 +3450,35 @@ impl State {
     }
     pub fn server_install(&self) -> Option<&semantics::installer::Install> { self.server_install.as_ref() }
     pub fn server_runtime(&self) -> Option<&semantics::runtime::Runtime> { self.server_runtime.as_ref() }
+    /// Tab `tab`'s path in the project, with `/` separators.
+    #[cfg(feature = "ai")]
+    fn project_file_of(&self, tab: TabId) -> Option<String> {
+        canvas_work::project_file(self.project.as_ref()?.root(), &self.tabs.iter().find(|t| t.id == tab)?.source)
+    }
+    /// What a Walkthrough or a canvas shows in tab `tab`'s lines. Adapters ask once a frame for each pane.
+    #[cfg(feature = "ai")]
+    pub fn agent_marks(&self, tab: TabId) -> crate::agent_marks::AgentMarks {
+        use crate::agent::canvas::hues;
+        let mut marks = crate::agent_marks::AgentMarks::default();
+        let Some((view, walk)) = self.told_in(tab) else { return marks };
+        let p = self.palette();
+        marks.ground = hues::lit(p, p.bg);
+        marks.pointer = hues::pointer(p, marks.ground);
+        let Some(file) = self.project_file_of(tab) else { return marks };
+        if walk {
+            marks.walk = crate::agent::walk::file_walk(view, &file);
+            if !marks.walk.is_empty() && let Some(shown) = self.presentation_view(tab).map(|view| view.visible()) { marks.walk = marks.walk.folded(|line| shown.shown(line)); }
+        }
+        marks.step = view.place(view.at()).filter(|(at, ..)| *at == file).map(|(_, line, _)| line.saturating_sub(1) as usize);
+        marks.chips = view.chips(&file).into_iter().map(|chip| {
+            let line = (chip.line as usize).saturating_sub(1);
+            let (fill, fg) = hues::value(p, if marks.lit(line) { marks.ground } else { p.bg }, chip.changed);
+            crate::agent_marks::ValueChip { line, lead: crate::agent_marks::lead(chip.from_run), text: chip.text, fill, fg, quiet: hues::quiet(p, fill) }
+        }).collect();
+        marks
+    }
+    #[cfg(not(feature = "ai"))]
+    pub fn agent_marks(&self, _: TabId) -> crate::agent_marks::AgentMarks { crate::agent_marks::AgentMarks::default() }
     /// Every language server of this session and its state.
     pub fn servers(&self) -> Vec<ProviderView> {
         self.semantics.views()
@@ -3178,7 +3502,7 @@ impl State {
         let d = self.documentation.as_ref()?;
         let shown = [self.active, self.other].contains(&Some(d.tab));
         let t = self.tabs.iter().find(|t| t.id == d.tab)?;
-        (shown && self.semantics.can_ask(d.session) && self.view(t.id).is_some_and(|v| d.source.matches(v.snapshot()))).then_some(d)
+        (shown && d.session.is_none_or(|s| self.semantics.can_ask(s)) && self.view(t.id).is_some_and(|v| d.source.matches(v.snapshot()))).then_some(d)
     }
 
     /// Whether resting the pointer on a name shows its documentation.
@@ -3197,7 +3521,9 @@ impl State {
     /// Setting `id`'s state, for the menus (`None`: `id` is not one of these settings).
     pub(crate) fn setting(&self, id: CommandId) -> Option<bool> {
         match id {
-            CommandId::ShowTerminal => Some(self.terminal.shown()),
+            CommandId::ShowTerminal => Some(self.terminal.view(crate::terminal::Panel::Shells).shown()),
+            CommandId::ShowAgentPanel => Some(self.terminal.view(crate::terminal::Panel::Agents).shown()),
+            CommandId::AgentPanelLeft | CommandId::AgentPanelRight | CommandId::AgentPanelBottom => crate::actions::agent_side(id).map(|side| self.settings.layout.agent_side == side),
             CommandId::ToggleResults => Some(self.results().is_some()),
             CommandId::CsvTable => Some(self.active().is_some_and(|tab| tab.csv.is_some())),
             CommandId::CsvHeader => self.active().and_then(|tab| tab.csv.as_ref()).map(|csv| csv.header),
@@ -3215,8 +3541,11 @@ impl State {
             CommandId::DocumentationOnHover => Some(self.settings.documentation_on_hover),
             CommandId::AutoCompletion => Some(self.settings.auto_completion),
             CommandId::FileIcons => Some(self.settings.file_icons),
+            CommandId::Animations => Some(self.animations()),
+            CommandId::CanvasSheet => Some(self.settings.canvas_sheet),
             CommandId::AnnotateBlame => Some(self.active().is_some_and(|t| t.annotating())),
             CommandId::InlineBlame => Some(self.settings.inline_blame),
+            CommandId::AiFeatures => Some(self.settings.ai_features),
             CommandId::AlwaysSelectOpenedFile => Some(self.settings.always_select_opened_file),
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
@@ -3337,6 +3666,10 @@ impl State {
     }
 
     /// Whether files show their file-type icons (the setting; a terminal may override it at startup).
+    /// Whether a canvas moves when it shows another of its states.
+    pub fn animations(&self) -> bool { self.animates && self.settings.animations }
+    /// Whether canvases show as Sheet (their code beside the agent's notes), else as Lines.
+    pub fn canvas_sheet(&self) -> bool { self.settings.canvas_sheet }
     pub fn file_icons(&self) -> bool {
         self.settings.file_icons
     }
@@ -3469,6 +3802,11 @@ pub struct Session {
     pub(crate) project_tab_request: Option<PathBuf>,
     /// Shortcut labels spelled as on macOS (see [`Session::set_mac_shortcuts`]).
     mac_shortcuts: bool,
+    /// The Claude Code in Lenz's terminal.
+    #[cfg(all(feature = "ai", unix))]
+    companion: companion_work::Companion,
+    #[cfg(feature = "ai")]
+    canvas_env: canvas_work::CanvasEnv,
     state: State,
     cache: InactiveCache,
     index_cache_dir: PathBuf,
@@ -3507,6 +3845,11 @@ pub struct Session {
     /// The last untitled document's number (Untitled-N), and a Save As waiting for a Replace decision.
     untitled_seq: u64,
     replacing: Option<crate::save::Replacing>,
+    /// The canvas files workers are reading.
+    #[cfg(feature = "ai")]
+    canvas_reading: Vec<canvas_files::Reading>,
+    /// The file a canvas is being written to.
+    canvas_saving: Option<PathBuf>,
     semantic_wait: std::collections::HashMap<semantics::Lane, SemanticWait>,
     themes: ThemeService,
     theme_preview: Option<String>,
@@ -3695,6 +4038,7 @@ pub struct Session {
 }
 
 /// Why Compare Selected cannot run yet, in words for both frontends.
+const DOCUMENTATION: &str = "Documentation";
 const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
 
 /// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`. Installed, it is
@@ -3735,6 +4079,8 @@ impl Session {
         self.projections.ready(pane).filter(|b| projection_current(&self.state, &b.request))
     }
     pub fn new(config: Config) -> Self { Self::with_text_input(config, false) }
+    /// Says that the app can animate; the terminal cannot.
+    pub fn can_animate(&mut self) { self.state.animates = true; }
     /// The adapter supplies its validated native input capability once at construction.
     pub fn with_text_input(config: Config, text_input_enabled: bool) -> Self {
         // tests and other configurations keep their state apart, this store too
@@ -3781,8 +4127,13 @@ impl Session {
             vim_group_edit: false,
             comparison_seq: 0,
             id: crate::close::SessionId::allocate(), external_seq: 0, external_pending: None, reconcile_seq: 0, reconcile: None, close_seq: 0, closing: None, closed: false, last_close: None, projects_info: crate::projects::Info { count: 1, position: 0, layout: crate::projects::Layout::Tabs }, mac_shortcuts: false, line_clipboard: None, open_prompt: None, open_project_seq: 0, project_tab_request: None,
+            #[cfg(all(feature = "ai", unix))]
+            companion: Default::default(),
+            #[cfg(feature = "ai")]
+            canvas_env: Default::default(),
             state: State {
                 host: None,
+                animates: false,
                 host_sql: Default::default(),
                 host_mark: None,
                 host_status: String::new(),
@@ -3820,6 +4171,14 @@ impl Session {
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
                 server_install: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                #[cfg(feature = "ai")]
+                drawn: Vec::new(),
+                #[cfg(feature = "ai")]
+                closed_canvas: None,
+                #[cfg(feature = "ai")]
+                arrived: None,
+                #[cfg(feature = "ai")]
+                walk: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -3874,7 +4233,9 @@ impl Session {
             archive_browser: Default::default(),
             recovery,
             recovery_token: format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())),
-            untitled_seq: 0, replacing: None,
+            untitled_seq: 0, replacing: None, canvas_saving: None,
+            #[cfg(feature = "ai")]
+            canvas_reading: Vec::new(),
             semantic_wait: Default::default(),
             projections: Default::default(),
             layouts: Default::default(),
@@ -4061,9 +4422,14 @@ impl Session {
         self.state.view(t.id).is_none_or(|v| v.folds().is_none()).then_some("Folds are not ready yet")
     }
 
-    /// `entries` without the commands a host hides, and without a separator left first, last or doubled.
-    pub(crate) fn shown_entries(&self, entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
-        if self.state.host.is_none() { return entries; }
+    /// `entries` without the commands that are hidden (a host's, and the AI commands while AI Features are off);
+    /// under a host, also without a separator left first, last or doubled.
+    pub(crate) fn shown_entries(&self, mut entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+        if self.state.host.is_none() {
+            // An AI command sits beside its neighbours without a separator of its own, so none is left over.
+            entries.retain(|e| !matches!(e, MenuEntry::Command(id) if self.state.hidden(*id)));
+            return entries;
+        }
         let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
         for entry in entries {
             match entry {
@@ -4119,8 +4485,40 @@ impl Session {
         }
     }
 
+    #[cfg(not(feature = "ai"))]
+    fn canvas_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    /// Without Lenz's terminal there is no Claude Code in it, and no AI Features to turn on.
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn set_ai_features(&mut self, _: bool) -> Effect { Effect::default() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn companion_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+    #[cfg(all(feature = "ai", not(unix)))]
+    fn ask_claude_step(&mut self) -> Effect { Effect::default() }
+    #[cfg(all(feature = "ai", not(unix)))]
+    fn ask_label(&self) -> &'static str { CommandId::AskClaudeAboutThis.label() }
+    #[cfg(not(feature = "ai"))]
+    fn walk_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+    /// Whether a command's keys are Lenz's while the terminal has them; every other key goes to its program.
+    #[cfg(not(feature = "ai"))]
+    pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn start_agent(&mut self, _: CommandId) -> Effect { Effect::default() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn agent_used_last(&self) -> Option<crate::terminal::Id> { None }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
+
+    /// The status bar's agent and what a click on it does; none without AI or Lenz's terminal.
+    #[cfg(not(all(feature = "ai", unix)))]
+    pub fn claude_status(&self) -> Option<ClaudeStatus> { None }
+    #[cfg(not(all(feature = "ai", unix)))]
+    pub fn claude_click(&self) -> Option<CommandId> { None }
+
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
+        if !AI && (id.is_ai() || id == CommandId::AiFeatures) { return Some(NO_AI); }
+        if id.is_ai() && !self.state.ai_on() { return Some(AI_OFF); }
         if self.state.hidden(id) { return Some(HOST_HIDDEN); }
         if self.state.explorer.selected.as_deref().is_some_and(|path| self.state.archive_tree.is_virtual(path)) && matches!(id,
             CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
@@ -4145,16 +4543,21 @@ impl Session {
         let open = current.is_some();
         let tabs = self.state.pane_tabs(self.state.focused).count();
         match id {
-            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::FocusEditor | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath | CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::RenameTerminal | CommandId::RestartTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal | CommandId::CopyTerminalSelection | CommandId::FindTerminal => self.terminal_disabled(id),
+            CommandId::ShowTerminal | CommandId::ShowAgentPanel | CommandId::MoveAgentPanel | CommandId::AgentPanelLeft | CommandId::AgentPanelRight | CommandId::AgentPanelBottom
+            | CommandId::WidenAgentPanel | CommandId::NarrowAgentPanel | CommandId::FocusAgent | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::FocusEditor | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath | CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::RenameTerminal | CommandId::RestartTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal | CommandId::CopyTerminalSelection | CommandId::FindTerminal => self.terminal_disabled(id),
 
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
-            CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
+            CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::AiFeatures | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
+            CommandId::StartClaudeCode | CommandId::StartPi | CommandId::StartAgent | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::CanvasSwitchState | CommandId::OpenCanvasCode | CommandId::GoToCanvas => self.canvas_disabled(id),
+            CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough | CommandId::ShowValue => self.walk_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
             CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
-            CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().shown()).then_some("The terminal is hidden"),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => (self.state.bottom_panels(true) == [false; 2]).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
                 (None, _) => Some("The file panel is not split"),
                 (_, None) => Some("No tab is open"),
@@ -4276,6 +4679,8 @@ impl Session {
             CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| !h.direction.is_type()) => None,
             CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| h.direction.is_type()) => None,
             CommandId::DocumentationOnHover | CommandId::FileIcons | CommandId::AutoCompletion => None,
+            CommandId::Animations => (!self.state.animates).then_some("The terminal has no animations"),
+            CommandId::CanvasSheet => None,
             CommandId::InlayTypes | CommandId::InlayParameters | CommandId::SemanticHighlighting => None,
             CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath => self.explorer_path().is_none().then_some("Highlight a file or folder in the explorer"),
             CommandId::CopyExplorerEntry => self.relocate_target().is_none().then_some("Highlight a file or folder in the explorer"),
@@ -4355,7 +4760,8 @@ impl Session {
                 None => Some("No file is open"),
                 Some(tab) => self.save_as_disabled(tab.id),
             },
-            CommandId::Save if self.state.active().is_some_and(Tab::untitled) => self.state.active().and_then(|tab| self.save_as_disabled(tab.id)),
+            CommandId::Save if self.state.active().and_then(Tab::canvas_id).is_some_and(|of| of.file().is_some()) => Some("The canvas shows its file as it is"),
+            CommandId::Save if self.state.active().is_some_and(|tab| tab.untitled() || tab.is_canvas()) => self.state.active().and_then(|tab| self.save_as_disabled(tab.id)),
             CommandId::SaveWithoutFormatting => match self.state.active() {
                 None => Some("No file is open"),
                 Some(tab) => self.save_disabled(tab.id),
@@ -4914,7 +5320,7 @@ impl Session {
         if text {
             entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
             entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
-            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)]);
+            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::AskClaudeAboutThis)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
                 entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
@@ -4939,6 +5345,14 @@ impl Session {
             }
         }
         entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
+        // Selected code leads with the agent, whose entry is near the end otherwise. Hidden with AI off, the separator too.
+        let ask = C(CommandId::AskClaudeAboutThis);
+        if text && !self.state.hidden(CommandId::AskClaudeAboutThis) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
+            entries.retain(|e| *e != ask);
+            entries.splice(0..0, [ask, Separator]);
+        }
+        #[cfg(feature = "ai")]
+        if self.state.canvas_source().is_some() { entries.splice(0..0, [C(CommandId::ShowAsCanvas), Separator]); }
         entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
             entries.push(C(CommandId::PreviewBeside));
@@ -4949,13 +5363,20 @@ impl Session {
         entries
     }
 
+    /// The menu of Move Agent Panel….
+    pub fn agent_side_menu(&self) -> Vec<MenuEntry> {
+        self.shown_entries([CommandId::AgentPanelLeft, CommandId::AgentPanelRight, CommandId::AgentPanelBottom].map(MenuEntry::Command).into())
+    }
+    /// The menu of Start Agent….
+    pub fn agent_menu(&self) -> Vec<MenuEntry> { self.shown_entries([CommandId::StartClaudeCode, CommandId::StartPi].map(MenuEntry::Command).into()) }
+
     /// The explorer's row menu, shared by both adapters: what can be made in the highlighted folder, and what can be
     /// done with the highlighted entry.
     pub fn tree_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.tree_menu_entries()) }
     fn tree_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
-            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
+            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), C(CommandId::AskClaudeAboutEntry), Separator,
             C(CommandId::CopyExplorerEntry), C(CommandId::PasteExplorerEntry), C(CommandId::CancelExplorerCopy), Separator,
             C(CommandId::RunExplorerTests), Separator,
             C(CommandId::RenameExplorerEntry), C(CommandId::MoveExplorerEntry), Separator,
@@ -5253,14 +5674,14 @@ impl Session {
         if matches!(&input,Input::Command(Command::Save {..}|Command::SaveAs {..}|Command::ChooseReplace {..}|Command::RecheckSave {..}|Command::ConfirmRecheckedSave {..}|Command::SaveWithoutFormatting {..})) { self.cancel_close(); self.replacements.clear(); self.checkout_sources.clear(); }
         // A later semantic input supersedes a cold navigation even if it leaves the visible state unchanged
         // (Home while an End seek is pending, for example). Adapter layout/metric feedback is not user input.
-        if matches!(&input, Input::Command(command) if !matches!(command, Command::PrepareLayout { .. } | Command::PrepareProjection(_) | Command::CancelProjection { .. } | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. })) {
+        if matches!(&input, Input::Command(command) if !matches!(command, Command::PrepareLayout { .. } | Command::PrepareProjection(_) | Command::CancelProjection { .. } | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. }) && !matches!(command, Command::Terminal(terminal) if terminal.measures())) {
             self.layout_intents = Default::default();
             self.band_goal = None;
             self.native.cancel();
         }
         if !self.vim_group_edit && matches!(&input, Input::Command(command) if !matches!(command, Command::Edit { .. } | Command::Delete { .. } | Command::InsertText { .. }
             | Command::PrepareLayout { .. } | Command::PrepareProjection(_) | Command::CancelProjection { .. }
-            | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. })) {
+            | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. }) && !matches!(command, Command::Terminal(terminal) if terminal.measures())) {
             for entry in self.state.sources.buffers.values_mut() {
                 if let Some(draft) = &mut entry.draft { draft.end_group(); }
             }
@@ -5295,6 +5716,10 @@ impl Session {
         };
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
+        #[cfg(feature = "ai")]
+        { effect.repaint |= self.canvas_watch(); }
+        #[cfg(all(feature = "ai", unix))]
+        { effect.repaint |= self.companion_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -5561,6 +5986,10 @@ impl Session {
                 || matches!(&command, Command::ActivateTab(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
         { self.close_saved_comparison(); }
 
+        // AI Features off: a canvas's command does nothing, however it was reached.
+        #[cfg(feature = "ai")]
+        if !self.state.ai_on() && matches!(&command, Command::Canvas(_) | Command::ShowCanvas(_) | Command::GoToCanvas { .. } | Command::OpenCanvasCode | Command::Walk(_) | Command::ShowValue(_)) { return Effect::default(); }
+
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         match command {
             Command::PreviewProjectReplace(text) => self.preview_project_replace(text),
@@ -5694,11 +6123,11 @@ impl Session {
             }
             Command::Open(path) => {
                 if self.state.project.is_none() && !is_virtual(&path) { self.remember_alone(normalized(&path)); }
-                self.navigate(path, false, None, true)
+                self.open_file(path, false)
             }
             Command::OpenArchiveEntry(location) => if location.members.is_empty() { self.browse_archive(location) } else { self.navigate(location.to_uri(), true, None, true) },
             Command::ArchiveTreeParent { path } => self.archive_tree_parent(&path).unwrap_or_default(),
-            Command::OpenRetained(path) => self.navigate(path, true, None, true),
+            Command::OpenRetained(path) => self.open_file(path, true),
             Command::ActivateTab(id) => {
                 let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.pane) else { return Effect::default() };
                 let focused = self.focus_pane(pane);
@@ -5749,7 +6178,7 @@ impl Session {
                 }
             }
             Command::GoToPlace(place) => match place {
-                Place::File(path) => self.navigate(path, false, None, true),
+                Place::File(path) => self.open_file(path, false),
                 Place::Bookmark(source, line) => match self.state.places.bookmark(&source, line).cloned() {
                     Some(m) => self.jump_to_mark(m),
                     None => Effect::default(),
@@ -6228,6 +6657,8 @@ impl Session {
             Command::Split(split) => {
                 let was = self.state.settings.split.replace(split);
                 self.save_settings();
+                // A result has one tab: it goes to the new pane, and the code it is about stays.
+                if was.is_none() && let Some(id) = self.state.active().filter(|t| t.is_canvas()).map(Tab::id) { return self.move_tab(id, 1 - self.state.focused, 0); }
                 if was.is_none() && let Some(t) = self.state.active() {
                     // The new pane shows the active source too, at the same place, sharing its snapshot.
                     let pane = 1 - self.state.focused;
@@ -6869,6 +7300,19 @@ impl Session {
                 self.save_settings();
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
+            Command::SetAnimations(on) => {
+                self.state.settings.animations = on;
+                self.save_settings();
+                Effect { repaint: true, copy: None, ..Effect::default() }
+            }
+            Command::SetCanvasSheet(on) => {
+                self.state.settings.canvas_sheet = on;
+                // Sheet shows the code of every stop.
+                #[cfg(feature = "ai")]
+                for drawn in &mut self.state.drawn { drawn.view.want_code(); }
+                self.save_settings();
+                Effect { repaint: true, copy: None, ..Effect::default() }
+            }
             Command::SetFileIcons(on) => {
                 self.state.settings.file_icons = on;
                 self.save_settings();
@@ -6940,6 +7384,22 @@ impl Session {
                 repaint
             }
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
+            Command::SetAiFeatures(on) => self.set_ai_features(on),
+            Command::StartClaudeCode => self.start_agent(CommandId::StartClaudeCode),
+            Command::StartPi => self.start_agent(CommandId::StartPi),
+            Command::AskClaude { entry } => self.ask_claude(entry),
+            #[cfg(feature = "ai")]
+            Command::Canvas(command) => self.canvas(command),
+            #[cfg(feature = "ai")]
+            Command::ShowCanvas(id) => self.show_canvas(id),
+            #[cfg(feature = "ai")]
+            Command::GoToCanvas { next } => self.go_to_canvas(next),
+            #[cfg(feature = "ai")]
+            Command::OpenCanvasCode => self.open_canvas_code(),
+            #[cfg(feature = "ai")]
+            Command::Walk(command) => self.walk(command),
+            #[cfg(feature = "ai")]
+            Command::ShowValue(at) => self.show_value(at),
             Command::SetServerRuntime(path) => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 let Some(kind) = self.state.server_runtime.as_ref().map(|m| m.kind).filter(|k| Some(*k) == self.runtime_kind()) else { return Effect::default() };
@@ -7416,13 +7876,13 @@ impl Session {
         self.doc_latest.store(request, Ordering::Release);
         self.semantic_wait.remove(&semantics::Lane::Hover);
         let Some(doc) = self.admitted_document(tab, Priority::Visible) else {
-            self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name.clone(), trigger });
+            self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name.clone(), trigger, title: DOCUMENTATION });
             self.defer_semantic(tab, request, name.start, semantics::Question::Hover, None);
             return Effect::default();
         };
         self.send_admitted(&doc);
         match self.state.semantics.ask(&doc, name.start, request, semantics::Question::Hover) {
-            Ok(()) => self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name, trigger }),
+            Ok(()) => self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name, trigger, title: DOCUMENTATION }),
             Err(why) => {
                 self.cancel_documentation();
                 if trigger == DocTrigger::Caret {
@@ -7451,9 +7911,14 @@ impl Session {
             return Effect::default();
         };
         let Some(snapshot) = snapshot else { return Effect::default() };
+        self.render_documentation(snapshot, Some(reply.session), request, text)
+    }
+
+    /// Makes the latest request's Markdown into its popup, off the UI thread.
+    fn render_documentation(&mut self, snapshot: Arc<crate::text::TextSnapshot>, session: Option<u64>, request: u64, text: String) -> Effect {
         let loaded = self.state.sources.buffers.get(&snapshot.key().buffer).map(|e| e.document.clone()).unwrap_or_default();
         let input = crate::analysis::Input::new(snapshot, loaded, self.project_generation.load(Ordering::Acquire), true);
-        let (session, latest) = (reply.session, self.doc_latest.clone());
+        let latest = self.doc_latest.clone();
         self.analysis.request(input, crate::analysis::Consumer::Documentation, request, Priority::Visible, move |_, lease| {
             let current = lease.cancellation();
             let preview = crate::markdown::render(text.into(), move || current() && latest.load(Ordering::Acquire) == request);
@@ -8022,6 +8487,18 @@ impl Session {
     fn complete_source(&mut self, completion: Completion, buffer: Option<crate::text::BufferId>) -> Effect {
         match completion {
             Completion::WorkspacePrepared { request, apply, result } => self.workspace_prepared(request, apply, result),
+            #[cfg(all(feature = "ai", unix))]
+            Completion::Companion { door, event, disk } => self.companion_event(door, event, disk),
+            #[cfg(all(feature = "ai", unix))]
+            Completion::Shown { project, by, drawn, said, reply } => self.claude_shows(project, by, *drawn, said, reply),
+            #[cfg(all(feature = "ai", unix))]
+            Completion::AgentsMissing(missing) => self.agents_missing(missing),
+            #[cfg(feature = "ai")]
+            Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
+            #[cfg(feature = "ai")]
+            Completion::CanvasSaved { path, without, outcome } => self.canvas_saved(&path, without, outcome),
+            #[cfg(feature = "ai")]
+            Completion::CanvasRead { id, project, read } => self.canvas_read(id, project, read),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
@@ -9014,13 +9491,13 @@ impl Session {
             }
             Completion::CompletionDocumentationReady { list, at, preview } => self.completion_documentation_ready(list, at, preview),
             Completion::DocumentationReady { session, request, preview } => {
-                let Some(DocumentationRequest { tab, source, at, trigger, .. }) = self.pending_doc.take_if(|p| p.request == request) else { return Effect::default() };
+                let Some(DocumentationRequest { tab, source, at, trigger, title, .. }) = self.pending_doc.take_if(|p| p.request == request) else { return Effect::default() };
                 self.doc_latest.store(0, Ordering::Release);
-                if !self.state.semantics.can_ask(session) || !self.state.view(tab).is_some_and(|v| source.matches(v.snapshot())) { return Effect::default(); }
+                if session.is_some_and(|s| !self.state.semantics.can_ask(s)) || !self.state.view(tab).is_some_and(|v| source.matches(v.snapshot())) { return Effect::default(); }
                 let version = source.key.version;
                 match preview {
-                    Ok(preview) => self.state.documentation = Some(Documentation { source, session, tab, version, at, trigger, preview: Arc::new(preview) }),
-                    Err(why) if trigger == DocTrigger::Caret => self.state.messages.push(format!("Quick documentation: cannot be shown: {why}")),
+                    Ok(preview) => self.state.documentation = Some(Documentation { source, session, title, tab, version, at, trigger, preview: Arc::new(preview) }),
+                    Err(why) if trigger == DocTrigger::Caret => self.state.messages.push(format!("{title}: cannot be shown: {why}")),
                     Err(_) => {}
                 }
                 Effect { repaint: true, copy: None, ..Effect::default() }
@@ -9713,7 +10190,14 @@ impl Session {
         let file = if Path::new(path.as_ref()).is_absolute() || is_virtual(Path::new(path.as_ref())) {
             PathBuf::from(path.as_ref())
         } else if let Some(p) = &self.state.project { p.root().join(path.as_ref()) } else { return Effect::default() };
-        self.navigate(file, retain, None, true)
+        self.open_file(file, retain)
+    }
+
+    /// Opens a file the user picked: a canvas's shows the canvas, and every other one, or a place in one, its text.
+    fn open_file(&mut self, path: PathBuf, retain: bool) -> Effect {
+        #[cfg(feature = "ai")]
+        if let Some(effect) = self.open_canvas_file(&path) { return effect; }
+        self.navigate(path, retain, None, true)
     }
 
     fn read_libraries(&self, requests: Vec<crate::libraries::Request>) {
@@ -9997,6 +10481,8 @@ impl Session {
 
     /// Filesystem changes: refresh affected tabs, follow confirmed moves, rescan the project's structure.
     fn changed(&mut self, change: Change) -> Effect {
+        #[cfg(feature = "ai")]
+        self.canvas_touched(change.paths.iter().map(PathBuf::as_path), change.overflow);
         let mut moved = Vec::new();
         for (from, to) in &change.moves {
             for id in self.state.tabs.iter().filter(|t| t.source == *from).map(|t| t.id).collect::<Vec<_>>() {
@@ -10217,13 +10703,13 @@ impl Session {
     /// navigation must not pay for them.
     fn rewatch(&mut self) {
         // An opened file cannot wait for inventory discovery or delivery, even in an already-known folder.
-        let mut immediate: std::collections::BTreeSet<_> = self.state.tabs.iter().filter(|t| t.is_file()).filter_map(|t| crate::archive::physical_path(&t.source).parent().map(Path::to_path_buf)).collect();
+        let mut immediate: std::collections::BTreeSet<_> = self.state.tabs.iter().filter_map(|t| t.on_disk()?.parent().map(Path::to_path_buf)).collect();
         if let Some(p) = &self.state.project { immediate.insert(p.root().to_owned()); }
         let _ = self.watcher.include(immediate);
         let project = self.state.project.as_ref().map(|p| (p.root().to_owned(), p.walk, p.files(), !p.refreshing() && !matches!(p.coverage(), project::Coverage::Scanning(_))));
         // Tabs inside the inventory's folders add nothing: opening one of the project's files costs no rebuild.
         let inside = |d: &Path| self.state.project.as_ref().is_some_and(|p| d == p.root() || d.strip_prefix(p.root()).is_ok_and(|r| p.has_dir(&r.to_string_lossy())));
-        let extra: std::collections::BTreeSet<PathBuf> = self.state.tabs.iter().filter(|t| t.is_file()).filter_map(|t| crate::archive::physical_path(&t.source).parent().map(Path::to_path_buf)).filter(|d| !inside(d)).collect();
+        let extra: std::collections::BTreeSet<PathBuf> = self.state.tabs.iter().filter_map(|t| t.on_disk()?.parent().map(Path::to_path_buf)).filter(|d| !inside(d)).collect();
         let key: WatchKey = (project, extra);
         if self.watching.as_ref() == Some(&key) {
             return;
@@ -10334,6 +10820,9 @@ impl Session {
         self.state.places = Default::default();
         self.state.missing.clear();
         self.places_file = None;
+        // A canvas is about the folder it was drawn in.
+        #[cfg(feature = "ai")]
+        self.forget_canvases();
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.
@@ -10862,18 +11351,24 @@ impl Session {
             }
         };
         let shown = view.layout_rows(rows, cols);
+        // Three rows stay above it, where there are as many; before the first drawing their number is not known.
+        let above = if rows == 0 { -3 } else { -((rows - 1).min(3) as isize) };
         let top = if rows > 0 && shown.rows.iter().any(|row| row.line == line && row.index == position.row) { None } else {
             if let Some(work) = shown.pending { self.defer_layout(tab, work, LayoutPurpose::Reveal { line, byte }); return; }
             Some(match cols {
-            Some(cols) => match view.layout_step((line, position.row), -3, cols) {
+            Some(cols) => match view.layout_step((line, position.row), above, cols) {
                 Query::Ready(top) => top,
                 Query::Pending(work) => { self.defer_layout(tab, work, LayoutPurpose::Reveal { line, byte }); return; }
             },
-            None => (view.visible().step(line, -3), 0),
+            None => (view.visible().step(line, above), 0),
             })
         };
         if let Some(top) = top && let Some(tab) = self.state.display_tab_mut(tab) { tab.set_top(top.0, top.1); }
-        if !self.state.presentation.as_ref().is_some_and(|p| p.current(&self.state)) { self.clear_of_band(tab, line, position.row); }
+        if !self.state.presentation.as_ref().is_some_and(|p| p.current(&self.state)) {
+            self.clear_of_band(tab, line, position.row);
+            // Before its first parse the headers that may cover it are not known.
+            if self.state.view(tab).is_some_and(|v| v.declarations().is_none()) { self.band_goal = Some(tab); }
+        }
         self.native.issue(&self.state, tab, source);
     }
 
@@ -10961,7 +11456,7 @@ impl Session {
 
     /// Where the reader is now, for history.
     fn here(&self) -> Option<Location> {
-        self.state.active().filter(|t| t.comparison_side.is_none()).map(|t| self.state.location(t))
+        self.state.active().filter(|t| t.comparison_side.is_none() && !t.is_canvas()).map(|t| self.state.location(t))
     }
 
     /// A committed navigation to `path`: the tab already showing it, else the preview tab (or a new retained tab
@@ -11138,6 +11633,8 @@ impl Session {
         }
         for (path, exists) in &changes { if !exists { self.state.syntax_locations.remove(path); } }
         self.state.semantics.files_changed(&changes);
+        #[cfg(feature = "ai")]
+        self.canvas_touched(changes.iter().map(|(path, _)| path.as_path()), false);
     }
 
     /// Start the next indexing chunk in the background, if any is due.
@@ -11242,6 +11739,7 @@ impl Session {
                 self.decorate(id);
             }
             None => {
+                if t.is_canvas() { return; }
                 let path = t.source.clone();
                 if self.cache.contains(&path) {
                     // Check the kept snapshot is current off the UI thread before reusing it.
@@ -11272,7 +11770,7 @@ impl Session {
         let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file()).take(crate::workspace::MAX_TABS).collect();
         let index = |id| tabs.iter().position(|t| Some(t.id) == id);
         let workspace = crate::workspace::Workspace {
-            active: index(self.state.active), other: index(self.state.other), focused: self.state.focused,
+            active: index(self.state.active.map(|id| self.code_tab(id))), other: index(self.state.other.map(|id| self.code_tab(id))), focused: self.state.focused,
             split: self.state.settings.split, layout: self.state.settings.layout, soft_wrap: self.state.settings.soft_wrap,
             expanded: project.expanded(), explorer: self.state.explorer.clone(),
             archives: self.state.archive_tree.roots().to_vec(),
@@ -11281,6 +11779,13 @@ impl Session {
         };
         if self.state.places.workspace.as_deref() != Some(&workspace) { Arc::make_mut(&mut self.state.places).workspace = Some(Box::new(workspace)); }
         true
+    }
+
+    /// Tab `id`, or for a result, which is not restored, the tab it was asked in.
+    fn code_tab(&self, id: TabId) -> TabId {
+        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && t.is_canvas()) else { return id };
+        let pane = self.state.tabs.get(at).map(|t| t.pane);
+        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !t.is_canvas()).map_or(id, |t| t.id)
     }
 
     fn apply_workspace(&mut self, mut saved: crate::workspace::Workspace) {
@@ -11452,6 +11957,8 @@ impl Session {
         let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.pane) else {
             return Effect::default();
         };
+        #[cfg(feature = "ai")]
+        self.canvas_closes(id);
         self.release(id);
         self.remove_tab(id, false);
         self.left_pane(pane)
@@ -11470,13 +11977,15 @@ impl Session {
     /// keeps the reason it went.
     fn remove_tab(&mut self, id: TabId, keep_messages: bool) {
         let Some(i) = self.state.tabs.iter().position(|t| t.id == id) else { return };
+        // A result gives its place back to the tab it was asked in.
+        let asked = Some(self.code_tab(id)).filter(|asked| *asked != id);
         let pane = self.state.tabs.remove(i).pane;
         self.state.syntax_problems.retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         if self.state.active == Some(id) {
             self.state.active = None;
             let messages = std::mem::take(&mut self.state.messages.current);
-            if let Some(next) = self.nearest(pane, i) {
+            if let Some(next) = asked.or_else(|| self.nearest(pane, i)) {
                 self.activate(next);
             }
             if keep_messages {
@@ -11484,7 +11993,7 @@ impl Session {
             }
         }
         if self.state.other == Some(id) {
-            self.state.other = self.nearest(pane, i);
+            self.state.other = asked.or_else(|| self.nearest(pane, i));
             self.show_other();
         }
         self.release_current();
@@ -11682,7 +12191,14 @@ impl Session {
     /// The tooltip as a terminal shows it: without the chords terminals do not deliver (Ctrl+H, Ctrl+Alt+Shift+J).
     pub fn find_terminal_tooltip(&self, id: CommandId) -> String { self.find_tooltip_for(id, true) }
 
-    fn find_tooltip_for(&self, id: CommandId, terminal: bool) -> String {
+    /// What a button of `panel`'s heading does, its keys, and why it cannot now.
+    pub fn panel_tooltip(&self, panel: crate::terminal::Panel, id: CommandId) -> String {
+        let tip = self.tooltip_name(id, false);
+        match self.panel_disabled(panel, id) { Some(why) => format!("{tip} — {why}"), None => tip }
+    }
+
+    /// A command's name and its keys.
+    fn tooltip_name(&self, id: CommandId, terminal: bool) -> String {
         let name = match id {
             CommandId::MatchCase => "Match Case",
             CommandId::WholeWord => "Whole Word",
@@ -11700,7 +12216,11 @@ impl Session {
             if !keys.contains(&label) { keys.push(label); }
         }
         let keys: Vec<String> = keys.into_iter().map(|k| if self.mac_shortcuts { keymap::mac_spelling(&k) } else { k }).collect();
-        let mut tip = if keys.is_empty() { name.to_owned() } else { format!("{name} ({})", keys.join(", ")) };
+        if keys.is_empty() { name.to_owned() } else { format!("{name} ({})", keys.join(", ")) }
+    }
+
+    fn find_tooltip_for(&self, id: CommandId, terminal: bool) -> String {
+        let mut tip = self.tooltip_name(id, terminal);
         // Close names the other way out too: back to the text with the matches kept.
         if id == CommandId::CloseFind && self.disabled(id).is_none() {
             tip = format!("{tip} · {}", self.find_tooltip_for(CommandId::FindToEditor, terminal));
@@ -11892,7 +12412,7 @@ impl Session {
 
     /// Read and decode tab `id`'s source off the UI thread; a load superseded before it starts reads nothing.
     fn load(&mut self, id: TabId, reload: bool) {
-        let Some(path) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.source.clone()) else { return };
+        let Some(path) = self.state.tabs.iter().find(|t| t.id == id && !t.is_canvas()).map(|t| t.source.clone()) else { return };
         if let Some(location) = crate::archive::Location::from_uri(&path) { self.load_archive_entry(id, reload, location); return; }
         let request = self.next_request();
         self.pending = Some((id, reload));
@@ -12282,6 +12802,10 @@ struct Settings {
     auto_completion: bool,
     /// File-type icons beside file names (Nerd Font glyphs in a terminal).
     file_icons: bool,
+    /// In the window, a canvas moves from one of its states to the other.
+    animations: bool,
+    /// Canvases show as Sheet, else as Lines.
+    canvas_sheet: bool,
     /// Long lines wrap at the pane's width.
     soft_wrap: bool,
     relative_line_numbers: bool,
@@ -12331,11 +12855,13 @@ struct Settings {
     /// Per-command chords that override the preset, by command slug (`none` leaves a command without one).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     keybindings: std::collections::BTreeMap<String, String>,
+    /// AI Features: off, no AI command, mark or status item shows, and nothing listens for Claude Code.
+    ai_features: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 

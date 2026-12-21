@@ -3,6 +3,12 @@ mod forms;
 mod activity;
 mod terminal;
 mod details;
+#[cfg(feature = "ai")]
+pub(crate) mod canvas;
+#[cfg(feature = "ai")]
+mod result;
+#[cfg(feature = "ai")]
+mod walk;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
@@ -17,6 +23,7 @@ use code_core::{
     navigation::{Kind, Scope},
     session::{Command, CommandId, MenuEntry, Rendering, Split, StartItem, State, View},
     tabs::{Tab, TabId},
+    terminal::Panel,
     text::SnapshotKey,
 };
 use std::{ops::Range, sync::Arc};
@@ -37,7 +44,13 @@ pub(crate) struct Geometry {
     pub results_panel: Rect,
     pub results_divider: Option<u16>,
     pub activity: Rect,
+    /// The line between the agents' panel at a side and the rest of the window.
+    pub agent_edge: Rect,
+    /// The canvases on screen, one for each pane that shows one.
+    #[cfg(feature = "ai")]
+    pub canvases: Vec<canvas::CanvasGeometry>,
     pub terminal: crate::terminal::Geometry,
+    pub agents: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
     pub modal: Rect,
     pub modal_rows: Rect,
@@ -76,6 +89,12 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
+    pub(crate) fn panel(&self, panel: Panel) -> &crate::terminal::Geometry {
+        match panel { Panel::Shells => &self.terminal, Panel::Agents => &self.agents }
+    }
+    fn panel_mut(&mut self, panel: Panel) -> &mut crate::terminal::Geometry {
+        match panel { Panel::Shells => &mut self.terminal, Panel::Agents => &mut self.agents }
+    }
     pub(crate) fn invalidate_source(&mut self) {
         for pane in &mut self.panes {
             pane.source = None;
@@ -116,8 +135,20 @@ pub(crate) struct PaneGeometry {
     pub mark_x: Option<u16>,
     pub marks: Vec<(u16, code_core::index::Mark)>,
     pub hits: Vec<TextHit>,
+    /// The values drawn: their cells and their line from 0.
+    pub values: Vec<(Rect, usize)>,
     source: Option<SourceIdentity>,
+    /// The rows of the sticky lines over the text's top.
+    pinned: u16,
+    room: WalkRoom,
+    #[cfg(feature = "ai")]
+    walk: walk::WalkGeometry,
 }
+
+/// What a Walkthrough takes of a pane: a row over the text, cells between the line numbers and the code, a column right of
+/// the code or rows under it.
+#[derive(Clone, Copy, Default)]
+struct WalkRoom { head: u16, rail: u16, column: u16, foot: u16 }
 
 impl PaneGeometry {
     /// The pane's scrollbar: the core's over shown lines, with its marks; a Markdown preview's (layout rows) or a CSV
@@ -134,6 +165,15 @@ impl PaneGeometry {
         // As the wheel reads it: the remembered top of this version, else the drawn one.
         let top = app.preview_scroll.get(&tab.id()).filter(|(source, _)| source.matches(&view)).map_or(self.preview_top, |(_, top)| *top);
         Some((Scrollbar { total: self.preview_total as f64, top: top as f64, visible: f64::from(self.text.height.max(1)) }, Vec::new()))
+    }
+
+    /// Whether the Walkthrough has that cell.
+    #[cfg_attr(not(feature = "ai"), allow(unused_variables))]
+    pub(crate) fn over_walk(&self, at: ratatui::layout::Position) -> bool {
+        #[cfg(feature = "ai")]
+        return self.walk.contains(at);
+        #[cfg(not(feature = "ai"))]
+        false
     }
 
     pub(crate) fn source_view<'a>(&self, app: &'a App) -> Option<View<'a>> {
@@ -158,7 +198,7 @@ struct SourceIdentity {
     split: Option<Split>,
     explorer: bool,
     results: bool,
-    terminal: bool,
+    terminals: [bool; 2],
     rendering: SourceRendering,
     image_source: bool,
     hints: Option<Arc<code_core::decor::Hints>>,
@@ -166,6 +206,9 @@ struct SourceIdentity {
     sticky: bool,
     annotation_cols: usize,
 }
+
+/// Which panels of terminals take room from the files.
+fn panels(state: &code_core::session::State) -> [bool; 2] { Panel::ALL.map(|panel| state.terminal().view(panel).shown()) }
 
 fn same_arc<T>(held: Option<&Arc<T>>, current: Option<&Arc<T>>) -> bool {
     match (held, current) {
@@ -209,7 +252,7 @@ impl SourceIdentity {
             size: state.text_size(tab.pane()), visible: view.visible(),
             breadcrumbs: state.breadcrumbs(), split: state.split(),
             explorer: app.tree_shown && state.shows_explorer(), results: state.results().is_some(),
-            terminal: state.terminal().shown(),
+            terminals: panels(state),
             rendering: SourceRendering::new(view), image_source: tab.image_source(),
             hints: view.inlay_hints().cloned(), declarations: view.declarations_handle().cloned(),
             sticky: state.sticky_scroll(), annotation_cols: state.annotation_cols(tab),
@@ -227,7 +270,7 @@ impl SourceIdentity {
             && self.breadcrumbs == state.breadcrumbs() && self.split == state.split()
             && self.explorer == (app.tree_shown && state.shows_explorer())
             && self.results == state.results().is_some()
-            && self.terminal == state.terminal().shown()
+            && self.terminals == panels(state)
             && self.rendering.matches(view) && self.image_source == tab.image_source()
             && same_arc(self.hints.as_ref(), view.inlay_hints())
             && same_arc(self.declarations.as_ref(), view.declarations_handle())
@@ -513,19 +556,20 @@ impl App {
         self.show_documentation();
         for pane in 0..2 { self.session.dispatch(Command::SetNativeContext { pane, context: 1 }); }
         self.source_cache.borrow_mut().begin(self.session.state());
-        let area = frame.area();
+        let screen = frame.area();
         let palette = **self.session.state().palette();
         let p = &palette;
         let mut geometry = Geometry::default();
-        fill(frame.buffer_mut(), area, style(p.fg, p.bg));
-        if area.is_empty() {
+        fill(frame.buffer_mut(), screen, style(p.fg, p.bg));
+        if screen.is_empty() {
             self.layout = geometry;
             if let Some(modal) = &mut self.modal { modal.top = 0; }
             for command in self.source_cache.borrow_mut().finish() { self.source_redraw |= self.session.dispatch(command).repaint; }
             self.sync_prompts();
             return;
         }
-        self.draw_toolbar(frame, &mut geometry, p);
+        let area = self.draw_agents(frame, &mut geometry, screen, p);
+        self.draw_toolbar(frame, &mut geometry, row(area, 0), p);
         let mut body = Rect::new(
             area.x,
             area.y.saturating_add(1),
@@ -533,7 +577,7 @@ impl App {
             area.height.saturating_sub(1 + u16::from(area.height >= 2)),
         );
         self.draw_activity(frame, &mut geometry, &mut body, p);
-        self.draw_terminal(frame, &mut geometry, &mut body, p);
+        self.draw_terminals(frame, &mut geometry, &mut body, p);
         // A browser with no document uses the available cells; a focused virtual tree also remains
         // usable below the usual split threshold. Opening a member returns narrow windows to text.
         let archive_browser = !self.session.state().archive_tree().rows().is_empty()
@@ -610,7 +654,7 @@ impl App {
         };
         // Resize commands own view clamping and wrap state in the core.
         for (pane, rect) in panels.iter().copied().enumerate() {
-            let text = text_area(self.session.state(), pane as u8, rect);
+            let (text, _) = text_area(&self.session, pane as u8, rect);
             if self
                 .layout
                 .panes
@@ -666,10 +710,12 @@ impl App {
         geometry.tree.height = geometry.tree.height.saturating_sub(1);
         for (pane, rect) in panels.into_iter().enumerate() {
             if self.session.state().focused_pane() == pane as u8 && self.session.state().shown(pane as u8).is_some_and(|tab| self.session.state().csv(tab.id()).is_some()) {
-                let area = text_area(self.session.state(), pane as u8, rect);
+                let (area, _) = text_area(&self.session, pane as u8, rect);
                 self.session.dispatch(Command::Csv(code_core::csv::Command::Size { rows: area.height.saturating_sub(2) as usize, columns: usize::from(area.width / 18).max(1) }));
             }
             let mut pane = draw_pane(frame, self, pane as u8, rect, p);
+            #[cfg(feature = "ai")]
+            self.draw_walk(frame.buffer_mut(), &mut pane, rect, p);
             draw_file_toggle(frame, self, &mut pane, p);
             draw_scrollbar(frame.buffer_mut(), self, &pane, p);
             geometry.panes.push(pane);
@@ -683,6 +729,8 @@ impl App {
                 self.preview_scroll.insert(tab.id(), (crate::app::PreviewSource::new(&view), pane.preview_top));
             }
         }
+        #[cfg(feature = "ai")]
+        self.draw_canvases(frame, &mut geometry, p);
         for y in geometry.divider.top()..geometry.divider.bottom() {
             frame.buffer_mut()[(geometry.divider.x, y)].set_symbol("│").set_style(style(p.border, p.bg));
         }
@@ -698,21 +746,22 @@ impl App {
             .saturating_add(u16::from(geometry.results.height > 0));
         geometry.results.height = geometry.results.height.saturating_sub(1);
         if area.height >= 2 {
-            self.draw_status(frame, &mut geometry, p);
+            self.draw_status(frame, &mut geometry, row(area, area.height - 1), p);
         }
         if self.session.state().terminal().focused() && self.modal.is_none()
-            && let Some(screen) = geometry.terminal.frame.as_ref()
+            && let panel = geometry.panel(self.session.state().terminal().panel())
+            && let Some(screen) = panel.frame.as_ref()
             && let Some((row, column)) = screen.cursor
-            && row < geometry.terminal.cells.height as usize && column < geometry.terminal.cells.width as usize {
-            frame.set_cursor_position((geometry.terminal.cells.x + column as u16, geometry.terminal.cells.y + row as u16));
+            && row < panel.cells.height as usize && column < panel.cells.width as usize {
+            frame.set_cursor_position((panel.cells.x + column as u16, panel.cells.y + row as u16));
         }
         if self.modal.is_some() {
             self.draw_modal(frame, &mut geometry, p);
         } else if let Some(doc) = self.session.state().documentation() {
             let popup = centered(
-                area,
-                area.width.saturating_sub(4).min(88),
-                area.height.saturating_sub(4).min(24),
+                screen,
+                screen.width.saturating_sub(4).min(88),
+                screen.height.saturating_sub(4).min(24),
             );
             frame.render_widget(Clear, popup);
             frame.render_widget(
@@ -720,7 +769,7 @@ impl App {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(color(p.border)))
-                    .title(" Documentation · Esc closes ")
+                    .title(format!(" {} · Esc closes ", doc.title))
                     .title_style(style(p.fg, p.status_bg).add_modifier(Modifier::BOLD))
                     .style(style(p.fg, p.status_bg)),
                 popup,
@@ -741,8 +790,7 @@ impl App {
         self.sync_prompts();
     }
 
-    fn draw_toolbar(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let area = row(frame.area(), 0);
+    fn draw_toolbar(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
         fill(frame.buffer_mut(), area, style(p.fg, p.header_bg));
         let menu = " ☰ Menu ";
         let width = (menu.width() as u16).min(area.width);
@@ -786,8 +834,7 @@ impl App {
         }
     }
 
-    fn draw_status(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let area = row(frame.area(), frame.area().height - 1);
+    fn draw_status(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
         fill(frame.buffer_mut(), area, style(p.fg, p.status_bg));
         let commands = if area.width >= 120 { " F10 Commands " } else { " F10 " };
         let commands_width = (commands.width() as u16).min(area.width);
@@ -899,10 +946,21 @@ impl App {
             line(frame.buffer_mut(), restricted_rect, &code_core::chrome::ellipsize(&restricted, restricted_width as usize), style(p.error, p.status_bg).add_modifier(Modifier::BOLD));
             geometry.controls.push((CommandId::FolderTrust, restricted_rect));
         }
+        // The agent in Lenz's terminal: a click does what it needs next. Cut short it would say nothing, so in a
+        // narrow terminal it is the first to make room, and only what waits for the user comes before the message.
+        let room = restricted_rect.x.saturating_sub(sql_rect.right());
+        let claude = self.session.claude_status().zip(self.session.claude_click()).filter(|(status, _)| status.label().width() as u16 + 2 <= if status.waits() { room } else { room / 2 });
+        let claude_width = claude.map_or(0, |(status, _)| status.label().width() as u16 + 2);
+        let claude_rect = Rect::new(restricted_rect.x.saturating_sub(claude_width), area.y, claude_width, 1);
+        if let Some((status, id)) = claude {
+            line(frame.buffer_mut(), claude_rect, &format!(" {} ", status.label()),
+                style(if status.waits() { p.accent } else { p.fg }, p.status_bg).add_modifier(Modifier::UNDERLINED));
+            geometry.controls.push((id, claude_rect));
+        }
         let message_rect = Rect::new(
             sql_rect.right(),
             area.y,
-            restricted_rect.x.saturating_sub(sql_rect.right()),
+            claude_rect.x.saturating_sub(sql_rect.right()),
             1,
         );
         let message = self.session.status_message();
@@ -987,6 +1045,20 @@ impl App {
         });
         let list = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
         lenz_terminal_ui::tree::paint(frame.buffer_mut(), list, painted, p, self.focus == Focus::Tree, self.nerd_icons());
+        #[cfg(feature = "ai")]
+        {
+            let counts: Vec<_> = visible.iter().zip(list.y..).filter_map(|((i, entry, _), y)| {
+                let steps = Some(state.walk_steps(&entry.path)).filter(|steps| *steps > 0)?;
+                let marks = [state.tree_marks().contains(&entry.path), state.row_status(entry).is_some(), state.row_dirty(entry), state.row_problem_count(entry) > 0].into_iter().filter(|mark| *mark).count();
+                let name = 3 + 2 * entry.depth.min(20) + lenz_content::file_icons::file(&entry.name).label(self.nerd_icons(), &entry.name).width();
+                let ground = if *i == self.tree_at && self.focus == Focus::Tree { p.selected_bg } else if state.tree_marks().contains(&entry.path) { p.fold_bg } else { p.sidebar_bg };
+                Some((Rect { y, height: 1, ..list }, (steps, marks, name), ground))
+            }).collect();
+            if !counts.is_empty() {
+                let look = code_core::agent::canvas::hues::Look::new(&self.inks(p));
+                for (row, of, ground) in counts { walk::count(frame.buffer_mut(), &look, row, of, ground); }
+            }
+        }
     }
 
     /// The results list's width in a panel `width` wide: a share of it while the preview sits beside the list (64
@@ -1667,7 +1739,7 @@ impl App {
                 .min(frame.area().width as usize) as u16;
             // Above the status bar; a long group scrolls.
             let height = (choices.len() as u16 + 3).min(frame.area().height.saturating_sub(2));
-            Rect::new(frame.area().x, frame.area().y + 1.min(frame.area().height), width, height)
+            Rect::new(geometry.app_menu.x.min(frame.area().right().saturating_sub(width)), frame.area().y + 1.min(frame.area().height), width, height)
         } else if let Prompt::Context { x, y, ref entries } = modal.kind {
             // Wide enough for each row's shortcut where the terminal leaves room around it; otherwise as wide as the
             // longest label, and rows whose shortcut no longer fits drop it rather than wrap.
@@ -1745,13 +1817,15 @@ impl App {
                 draw_about_logo(frame.buffer_mut(), Rect::new(content.right() - logo, content.y, logo, logo / 2), p.status_bg);
                 content.width -= logo + 2;
             }
-            let wrapped = wrap_text(body, content.width.max(1) as usize);
+            let wrapped: Vec<(usize, &str)> = wrap_rows(body, content.width.max(1) as usize).collect();
+            // A name's documentation or a value: its code in the code's colours.
+            let code = self.session.state().documentation().map(|d| &d.preview).filter(|preview| preview.doc.text == body);
             geometry.modal_content_rows = wrapped.len();
             geometry.modal_rows = content;
             modal.top = modal
                 .top
                 .min(wrapped.len().saturating_sub(content.height as usize));
-            for (n, text) in wrapped
+            for (n, &(from, text)) in wrapped
                 .iter()
                 .enumerate()
                 .skip(modal.top)
@@ -1759,7 +1833,15 @@ impl App {
             {
                 // As in the GUI: a section heading bold, a label dimmer than its value.
                 let at = row(content, (n - modal.top) as u16);
-                match code_core::chrome::detail_line(n.checked_sub(1).map(|i| wrapped[i].as_str()), text) {
+                if let Some(spans) = code.and_then(|preview| code_spans(preview, from)) {
+                    let mut x = at.x;
+                    for (part, capture) in cuts(spans, from..from + text.len()) {
+                        let fg = capture.map_or(p.fg, |capture| p.syntax_color(capture));
+                        (x, _) = frame.buffer_mut().set_stringn(x, at.y, body.get(part).unwrap_or_default(), (at.right() - x) as usize, style(fg, p.status_bg));
+                    }
+                    continue;
+                }
+                match code_core::chrome::detail_line(n.checked_sub(1).map(|i| wrapped[i].1), text) {
                     code_core::chrome::DetailLine::Heading => line(frame.buffer_mut(), at, text, style(p.fg, p.status_bg).add_modifier(Modifier::BOLD)),
                     code_core::chrome::DetailLine::Labelled(end) => {
                         let (label, value) = text.split_at(end.min(text.len()));
@@ -2166,8 +2248,16 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
 
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
-fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
-    text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()))
+fn text_area(session: &code_core::session::Session, pane: u8, area: Rect) -> (Rect, WalkRoom) {
+    let state = session.state();
+    // A canvas takes everything under the tabs.
+    if state.shown(pane).is_some_and(Tab::is_canvas) { return (Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }, WalkRoom::default()); }
+    let text = text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()));
+    #[cfg(feature = "ai")]
+    let room = walk::room(session, pane, area, text);
+    #[cfg(not(feature = "ai"))]
+    let room = WalkRoom::default();
+    (Rect { x: text.x + room.rail, y: text.y + room.head, width: text.width - room.rail - room.column, height: text.height - room.head - room.foot }, room)
 }
 
 /// [`text_area`] under `bars` rows of the pane's own bars.
@@ -2202,8 +2292,9 @@ fn draw_file_toggle(frame: &mut ratatui::Frame, app: &App, geometry: &mut PaneGe
     geometry.controls.push((control.id, button));
 }
 
-fn strip_area(text: Rect, area: Rect) -> Rect {
-    Rect::new(text.right(), text.y, area.right().saturating_sub(text.right()).min(1), text.height)
+fn strip_area(text: Rect, column: u16, area: Rect) -> Rect {
+    let x = text.right() + column;
+    Rect::new(x, text.y, area.right().saturating_sub(x).min(1), text.height)
 }
 
 /// Nothing open: the start screen's commands, then each group of recents under its heading, each a click target.
@@ -2326,11 +2417,12 @@ fn draw_pane(
         .panes
         .get(pane as usize)
         .and_then(|pane| pane.markdown.clone());
-    let text = text_area(state, pane, area);
+    let (text, room) = text_area(&app.session, pane, area);
     let mut geometry = PaneGeometry {
         pane,
         text,
-        strip: strip_area(text, area),
+        room,
+        strip: strip_area(text, room.column, area),
         gutter_x: area.x,
         ann: annotation_cells(state, pane, area.width),
         ..Default::default()
@@ -2455,7 +2547,7 @@ fn draw_pane(
         }
         x += width;
     }
-    if state.breadcrumbs() && area.height > 1 {
+    if state.breadcrumbs() && area.height > 1 && !state.shown(pane).is_some_and(Tab::is_canvas) {
         let bar_row = Rect::new(area.x, area.y + 1, area.width, 1);
         fill(frame.buffer_mut(), bar_row, style(p.fg, p.bg));
         if let Some(bar) = state.breadcrumbs_for(pane) {
@@ -2575,6 +2667,7 @@ fn draw_pane(
         draw_start(frame, app, &items, &mut geometry, p);
         return geometry;
     };
+    if tab.is_canvas() { return geometry; }
     let Some(view) = state.view(tab.id()) else {
         line(
             frame.buffer_mut(),
@@ -2720,11 +2813,14 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         (1.., Some(first), Some(last)) => state.hierarchy_marks(tab.id(), first.line..last.line + 1).to_vec(),
         _ => Vec::new(),
     };
-    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier); }
-    if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3); }
+    let rail = geometry.room.rail;
+    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier + rail); }
+    if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3 + rail); }
+    geometry.pinned = sticky.iter().map(|pinned| pinned.row as u16 + 1).max().unwrap_or(0);
     if rows.is_empty() && layout.pending.is_some() {
         line(buf, geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
+    let agent = state.agent_marks(tab.id());
     let mut extent = Some(0usize);
     for (n, r) in rows.iter().enumerate() {
         let y = geometry.text.y + n as u16;
@@ -2746,7 +2842,9 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             false,
             (run, control),
             (hier, mark),
-            &mut geometry.hits,
+            rail,
+            &agent,
+            (&mut geometry.hits, &mut geometry.values),
             p,
         );
         geometry.rows.push((y, r.line, r.index));
@@ -2770,6 +2868,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         geometry.rows.retain(|(cy, ..)| *cy != y);
         geometry.runs.retain(|(cy, _)| *cy != y);
         geometry.marks.retain(|(cy, _)| *cy != y);
+        geometry.values.retain(|(at, _)| at.y != y);
         let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = (hier > 0 && r.index == 0).then(|| state.hierarchy_marks(tab.id(), r.line..r.line + 1).first().copied()).flatten();
@@ -2790,7 +2889,9 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             true,
             (run, control.as_ref()),
             (hier, mark),
-            &mut geometry.hits,
+            rail,
+            &agent,
+            (&mut geometry.hits, &mut geometry.values),
             p,
         );
         geometry.rows.push((y, r.line, r.index));
@@ -2873,6 +2974,13 @@ fn source_cells(
     cells
 }
 
+/// The cells the buttons after `line` need at the pane's edge with the gap before them; none where they would hide most of the
+/// line, as they do not show there.
+fn buttons_room(walk: &code_core::agent_marks::FileWalk, line: usize, text: Rect) -> u16 {
+    let all: u16 = walk.jumps.iter().filter(|j| j.line == line).map(|j| j.label.width() as u16 + 3).sum();
+    if all == 0 || text.width.saturating_sub(all - 1) < text.width / 2 { 0 } else { all + 1 }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_source_row(
     buf: &mut Buffer,
@@ -2886,7 +2994,9 @@ fn draw_source_row(
     sticky: bool,
     (run, control): (u16, Option<&code_core::test_results::Control>),
     (hier, mark): (u16, Option<code_core::index::Mark>),
-    hits: &mut Vec<TextHit>,
+    rail: u16,
+    agent: &code_core::agent_marks::AgentMarks,
+    (hits, values): (&mut Vec<TextHit>, &mut Vec<(Rect, usize)>),
     p: &Palette,
 ) {
     if area.width == 0 || y >= area.bottom() {
@@ -2895,7 +3005,9 @@ fn draw_source_row(
     let tab = view.tab();
     let Some(source_line) = view.snapshot().line_range(r.line) else { return };
     let changed = state.comparison_changed_line(tab.id(), r.line);
-    let base = if sticky { p.header_bg } else if changed { p.block[2] } else { p.bg };
+    // The line a canvas's stop or the Walkthrough is at is lit.
+    let lit = !sticky && agent.lit(r.line);
+    let base = if sticky { p.header_bg } else if lit { agent.ground } else if changed { p.block[2] } else { p.bg };
     fill(
         buf,
         Rect::new(gutter_x, y, area.right().saturating_sub(gutter_x), 1),
@@ -2907,11 +3019,13 @@ fn draw_source_row(
     } else {
         None
     };
-    let mark_glyph = if changed { "▌" } else if bookmark.is_some() { "●" } else { " " };
+    // A Walkthrough has the step's number there instead.
+    let pointer = r.index == 0 && !sticky && agent.step == Some(r.line) && agent.walk.is_empty();
+    let mark_glyph = if pointer { '▶' } else if changed { '▌' } else if bookmark.is_some() { '●' } else { ' ' };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
-    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier)) as u16;
+    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier + rail)) as u16;
     if ann > 0 {
         let a = matches!(tab.blame_status(), Some(code_core::blame::Status::Ready))
             .then(|| tab.annotation_with_width(r.line, state.layout().annotation_cols())).flatten().filter(|_| r.index == 0 && !sticky);
@@ -2952,11 +3066,13 @@ fn draw_source_row(
     };
     let number = if r.index == 0 {
         format!(
-            "{marker}{}{:>width$}{glyph}{arrows}{}",
+            "{marker}{}{:>width$}{glyph}{arrows}{:rail$}{}",
             mark_glyph,
             state.line_number(tab.id(), r.line),
+            "",
             fold_mark,
-            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier))
+            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier + rail)),
+            rail = usize::from(rail)
         )
     } else {
         " ".repeat(gutter)
@@ -2968,12 +3084,18 @@ fn draw_source_row(
         style(
             if bookmark.is_some() {
                 p.accent
+            } else if lit {
+                p.fg
             } else {
                 p.num_fg
             },
-            p.gutter_bg,
+            if lit { agent.ground } else { p.gutter_bg },
         ),
     );
+    // The pointer of a canvas's stop, in the gutter.
+    if pointer && let Some(cell) = buf.cell_mut((gutter_x.saturating_add(MARKER_CELLS), y)).filter(|_| gutter_x.saturating_add(MARKER_CELLS) < area.x) {
+        cell.set_fg(color(agent.pointer));
+    }
     if r.index == 0 && gutter_x.saturating_add(MARKER_CELLS) <= area.x {
         if let Some(change) = change {
             buf[(gutter_x, y)].set_fg(color(change.color(p)));
@@ -2982,11 +3104,11 @@ fn draw_source_row(
             buf[(gutter_x + 1, y)].set_fg(color(code_core::markers::deleted_color(p)));
         }
     }
-    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier && let Some(cell) = buf.cell_mut((area.x - 2 - hier, y)) {
+    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier + rail && let Some(cell) = buf.cell_mut((area.x - 2 - hier - rail, y)) {
         cell.set_fg(color(c.color(p, p.gutter_bg)));
     }
-    if mark.is_some() && hier > 0 && area.x >= gutter_x + 3 {
-        for x in [area.x - 3, area.x - 2] { if let Some(cell) = buf.cell_mut((x, y)) { cell.set_fg(color(p.accent)); } }
+    if mark.is_some() && hier > 0 && area.x >= gutter_x + 3 + rail {
+        for x in [area.x - 3 - rail, area.x - 2 - rail] { if let Some(cell) = buf.cell_mut((x, y)) { cell.set_fg(color(p.accent)); } }
     }
     let Some(native) = native.as_ref() else {
         line(buf, Rect::new(area.x, y, area.width, 1), "Preparing text…", style(p.dim, base));
@@ -3084,6 +3206,8 @@ fn draw_source_row(
             );
         }
     }
+    // What stands after the text ends before the line's buttons.
+    let right = area.right() - if sticky { 0 } else { buttons_room(&agent.walk, r.line, area) };
     if r.last && native.end.is_some() && !native.pending && let Some(problem) = state.inline_problem(tab.id(), r.line) {
         use code_core::semantics::diagnostics::Severity;
         let fg = match problem.severity { Severity::Error => p.error, Severity::Warning => p.accent, Severity::Information | Severity::Hint => p.dim };
@@ -3101,17 +3225,27 @@ fn draw_source_row(
         }
         let after = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 });
         let x = after.saturating_add(2);
-        if x < area.right() {
+        if x < right {
             let extra = if problem.other_count > 0 { format!(" (+{})", problem.other_count) } else { String::new() };
             let message = format!("{}: {}{extra}", problem.severity.label(), problem.message);
-            line(buf, Rect::new(x, y, area.right() - x, 1), &message, style(fg, base));
+            line(buf, Rect::new(x, y, right - x, 1), &lenz_content::display::field_clip(&message, usize::from(right - x)), style(fg, base));
+        }
+    } else if r.last && native.end.is_some() && !native.pending && let Some(chip) = agent.chip(r.line) {
+        // An example value, where no problem is labelled on that line.
+        let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
+        if x + 2 < right {
+            let room = right - x;
+            let text = format!(" {} ", lenz_content::display::field_clip(&format!("{}{}", chip.lead, chip.text), usize::from(room - 2)));
+            line(buf, Rect::new(x, y, room, 1), &text, style(chip.fg, chip.fill));
+            values.push((Rect::new(x, y, room.min(u16::try_from(text.width()).unwrap_or(u16::MAX)), 1), r.line));
+            buf.set_style(Rect::new(x, y, room.min(1 + chip.lead.len() as u16), 1), style(chip.quiet, chip.fill));
         }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
-        if x < area.right() {
-            line(buf, Rect::new(x, y, area.right() - x, 1), &commit, style(p.dim, base));
+        if x < right {
+            line(buf, Rect::new(x, y, right - x, 1), &lenz_content::display::field_clip(&commit, usize::from(right - x)), style(p.dim, base));
         }
     }
 
@@ -3880,15 +4014,41 @@ fn wrap(text: &str, columns: usize, max: usize) -> Vec<String> {
 /// Dialog and list text in rows of `columns` cells, broken after spaces and punctuation as the editor wraps (a word
 /// longer than the row is cut at the edge).
 pub(crate) fn wrap_text(text: &str, columns: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    for line in text.split('\n') {
-        let mut at = 0;
-        for end in lenz_content::wrap::wrap_starts(line, columns).into_iter().chain([line.len()]) {
-            rows.push(line.get(at..end).unwrap_or_default().trim_end_matches(' ').to_owned());
+    wrap_rows(text, columns).map(|(_, row)| row.to_owned()).collect()
+}
+
+/// The rows of [`wrap_text`], each with the byte of the text it starts at.
+fn wrap_rows(text: &str, columns: usize) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = 0;
+    text.split('\n').flat_map(move |line| {
+        let (from, mut at) = (start, 0);
+        start += line.len() + 1;
+        lenz_content::wrap::wrap_starts(line, columns).into_iter().chain([line.len()]).map(move |end| {
+            let row = (from + at, line.get(at..end).unwrap_or_default().trim_end_matches(' '));
             at = end;
-        }
+            row
+        })
+    })
+}
+
+/// The colours of the block of code that byte `at` of a preview's text is in; None outside of one.
+fn code_spans(preview: &code_core::markdown::Preview, at: usize) -> Option<&[(Range<usize>, lenz_content::highlight::Capture)]> {
+    let block = preview.doc.blocks.iter().position(|b| matches!(b.kind, BlockKind::Code { .. }) && b.text.start <= at && at <= b.text.end)?;
+    Some(preview.syntax.get(&block).map_or(&[], Vec::as_slice))
+}
+
+/// `row` in the parts that have one colour each.
+fn cuts(spans: &[(Range<usize>, lenz_content::highlight::Capture)], row: Range<usize>) -> Vec<(Range<usize>, Option<lenz_content::highlight::Capture>)> {
+    let (mut parts, mut at) = (Vec::new(), row.start);
+    for (span, capture) in spans {
+        let (from, to) = (span.start.max(at), span.end.min(row.end));
+        if from >= to { continue; }
+        if at < from { parts.push((at..from, None)); }
+        parts.push((from..to, Some(*capture)));
+        at = to;
     }
-    rows
+    if at < row.end { parts.push((at..row.end, None)); }
+    parts
 }
 
 const HELP: &str = "Lenz Code\n\nF10 opens every shared editor command, including its availability and disabled reason. Type to filter, use arrows to choose, Enter to run.\n\nCtrl+K / Double Shift  Search Everywhere\nCtrl+P / Ctrl+Shift+N  Find file (name:line:column)\nCtrl+Alt+Shift+N  Find symbol\nCtrl+Shift+A / Ctrl+Shift+P  Find action\nTab / Shift+Tab in Search Everywhere  Change scope\nCtrl+O  Open file\nF10 → Open folder  Browse folder\nCtrl+F  Find in file\nF3 / Shift+F3  Next / previous match (Up / Down in find: earlier searches)\nAlt+C / W / R / L  Find case / word / regex / in selection · Tab or Ctrl+Alt+R: replace\nCtrl+Shift+F  Search project\nCtrl+G  Go to line\nCtrl+Shift+E  Focus explorer\nTab / Shift+Tab  Indent / outdent in editable source; cycle controls outside source input mode\nArrows / PageUp / PageDown  Navigate\nShift+arrows  Extend selection\nCtrl+A / Ctrl+C  Select all / copy\nCtrl+S  Save draft\nCtrl+Z / Ctrl+Shift+Z  Undo / redo\nTyping / bracketed paste  Edit source on supported input backends\nClick or drag  Select source text (double: word, triple: its syntax group)\nAlt+B  Annotate with Git blame (click an annotation for its commit)\nCtrl+`  Git branches (or click the branch in the top bar)\nSpace in the explorer, then Ctrl+D  Compare two entries\nRight-click text  Shared context actions\nClick a fold mark  Fold or unfold\nClick a test's ▶ in the gutter  Run it (F10 → Run: rerun, stop, results)\nCtrl+F4  Close tab\nCtrl+W / Ctrl+Shift+W  Grow / shrink selection (VS Code keymap: Alt+Shift+Right / Left)\nCtrl+Alt+Down / Up  Add a cursor below / above (in both keymaps; the palette has both)\nAlt+Shift+Down / Up  Duplicate the line or selection below / above\nCtrl+Shift+Down / Up  Move the line or selection down / up (VS Code keymap: Alt+Down / Up)\nCtrl+/ or Alt+/  Comment or uncomment the selection\nAlt+J  Select the word, then the next occurrence, at every cursor\nEsc  Back to one cursor, then close a dialog or pending request\nCtrl+Q  Close this view (Ctrl+Shift+Q: all views)\nF2  Language server status and recovery\nShift+F2  Full status details (Ctrl+C copies)\nEsc  Close dialog, documentation or cancel a pending request\n\nThe Application group in F10 holds Keymap… (preset, rebinding, every chord). F10 also provides bookmarks, history, results, provider controls, themes, split panes, breadcrumbs, hints, sticky scroll, source/preview presentation and the Git comparisons in Lenz Diff.\n\nTerminal capabilities\nImages use true-color half-block cells; Markdown images fit within 20 terminal rows. Text uses terminal fonts and cell widths; italic, underline and strike depend on the terminal. Markdown is rendered from the same parsed document and local images as the GUI. Source selection keeps UTF-8 coordinates. Clipboard uses OSC 52 and requires terminal support. Double Shift needs modifier key reports from a terminal supporting the enhanced keyboard protocol; Ctrl+K always opens Search Everywhere. Modified arrows are reported as such only by terminals that send them, and Ctrl+/ often arrives as Ctrl+_, so Add Cursor Below / Above, Move Lines, Duplicate Lines and Toggle Comment stay in the Edit menu and the palette (F10). Independent windows retain their own views.\n\nEditing changes an unsaved draft; Ctrl+S writes it. Closing its last view asks Save, Discard or Cancel. Read-only mode blocks editing. Git checkouts and branches also change your repository.\n\nEsc closes this help.";

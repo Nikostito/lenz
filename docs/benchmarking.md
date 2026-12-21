@@ -326,6 +326,19 @@ cargo test --locked --release -p lenz --features gui-test gui_pr_reading_release
 
 The repository probe generates 5,001 branches and 25 worktrees, opens six shared sessions, and records the first branch batch, first comparison, full local inventory completion and process RSS. It asserts the history and worktree counts; it excludes frontend painting and network requests. The PR probe uses the native text system with a 35,255-byte description, separating render preparation, background native formatting completion and cached render preparation. It does not time the canvas paint callback or physical display. Retain its executable/source identity with the raw samples, and run equivalent before/after binaries on the same machine.
 
+Focused probes of what Claude Code shows in Lenz Code (test binaries only, with a stand-in for Claude Code, no network). Run each alone:
+
+```sh
+cargo test --locked --release -p code-gui --features test-support --lib canvas_perf -- --ignored --nocapture
+cargo test --locked --release -p code-gui --features test-support --lib gui_walk_frames_perf -- --ignored --nocapture
+cargo test --locked --release -p code-tui --features gui-test --lib tui_walk_frames_perf -- --ignored --nocapture
+cargo test --locked --release -p code-core --lib canvas_layout_perf -- --ignored --nocapture
+cargo test --locked --release -p code-core --lib walk_typing_perf -- --ignored --nocapture
+LENZ_CANVAS_STRESS_SECONDS=600 cargo test --locked --release -p code-tui --features gui-test --lib canvases_stress -- --ignored --nocapture
+```
+
+`LENZ_PERF_JSON=1` prints the samples of the first three. `canvas_perf` times one desktop frame (layout and paint, no display) without a canvas, with one of 15 stops and with the largest there can be (120 stops, 240 ways), still, scrolled, with every stop open, and stepping so, and with a map of 40 stops and 80 ways, still, scrolled, stepping and on its way from one state to the other (schema 3); its probe `gui_canvas` takes over those fields from `gui_ai_panes`, which went with the chat. The two `walk_frames` probes time a frame with twelve steps open in the files, and `walk_typing_perf` a key in 10,000 lines below them. `canvas_layout_perf` times the layout and the chart alone. `canvases_stress` draws, walks, resizes and closes 16 canvases over and over in both apps in one process, and reports its memory once nothing is open; schema 2 shows them over the connection, where schema 1 drew them from a chat, and schema 3 opens and closes every stop too.
+
 ## Maintain the suite
 
 Add a deterministic workload with correctness assertions, a stable metric name/unit and raw `LENZ_PERF` samples. Keep instrumentation in benchmark/test targets. Record skips rather than passing zero tests. Change `workload_version` in the runner when fixture semantics or an existing metric's workload changes; do not silently compare incompatible definitions. Keep new large fixtures generated, and avoid optional network inputs in required coverage.

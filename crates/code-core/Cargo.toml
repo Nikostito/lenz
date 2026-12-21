@@ -7,12 +7,16 @@ version.workspace = true
 publish.workspace = true
 
 [features]
-test-support = []
+default = ["ai"]
+# AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
+ai = ["dep:lenz-agent"]
+test-support = ["lenz-agent?/test-support"]
 
 [dependencies]
 lenz-content.workspace = true
 lenz-archive.workspace = true
 lenz-engine = { path = "../engine" }
+lenz-agent = { path = "../agent", optional = true }
 # Completion channels the adapter awaits; the version lenz-content already uses.
 async-channel = "2.5.0"
 # Project enumeration with .gitignore/.ignore rules (ripgrep's walker).
@@ -60,6 +64,8 @@ sha2 = "0.11.1"
 
 [dev-dependencies]
 lenz-archive = { workspace = true, features = ["testing"] }
+# The Claude Code that tests connect.
+lenz-agent = { path = "../agent", features = ["test-support"] }
 tempfile = "3"
 # Throwaway git repositories for the blame tests.
 lenz-content = { workspace = true, features = ["git-testing", "write-testing"] }
