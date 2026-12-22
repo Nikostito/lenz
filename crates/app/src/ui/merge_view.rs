@@ -26,6 +26,8 @@ use crate::merge_session::{MergeSession, owner};
 pub(super) struct MergeState {
     core: MergeSession,
     pub controls: Vec<(f32, f32, Control)>,
+    /// The control under the pointer: it lights up and says what it does.
+    pub hover: Option<Control>,
     pub row_blocks: [Vec<(f32, usize)>; 3],
     pub pane_w: [f32;3],
     pub horizontal: [f32;3],
@@ -49,10 +51,15 @@ impl MergeState {
         Self {
             core: MergeSession::new(o, rows),
             controls: Vec::new(),
+            hover: None,
             row_blocks: Default::default(),
             pane_w: [400.0;3],
             horizontal:[0.0;3],columns:[None;3],horizontal_version:(0,false),
         }
+    }
+    /// The gutter control at `(x, y)` (pixels from the panes' top-left).
+    pub(super) fn control_at(&self, x: f32, y: f32) -> Option<Control> {
+        self.controls.iter().find(|(cx, cy, _)| (*cx..cx + CONTROL_W).contains(&x) && (*cy..cy + line_h()).contains(&y)).map(|c| c.2)
     }
     /// The merge block on the row under `(x, y)` (pixels from the panes' top-left).
     fn block_at(&self, x: f32, y: f32) -> Option<usize> {
@@ -65,14 +72,19 @@ impl MergeState {
     }
 }
 
+/// The width of a gutter control, and the step from one to the next.
+const CONTROL_W: f32 = 22.0;
+const CONTROL_STEP: f32 = 26.0;
+
 /// Everything the canvas paints for a Merge View.
 pub(super) struct MergeFrame {
     widths: [f32;3],
     panes: [Vec<Painted>; 3],
     horizontal:[f32;3],
     connectors: [Vec<Connector>; 2],
-    controls: Vec<(f32, f32, &'static str, bool)>,
-    headers: [String; 3],
+    controls: Vec<(f32, f32, char, bool)>,
+    /// The control under the pointer, by its place in `controls`, and what it does.
+    hover: Option<(usize, &'static str)>,
     /// The banner: a question, or (`true`) a failed save in red.
     ask: Option<(String, bool)>,
     find_input:Option<crate::field_edit::Snapshot>,
@@ -169,9 +181,9 @@ impl Viewer {
             };
             let at = |k: f32| {
                 if g == 0 {
-                    gx + 2.0 + k * 18.0
+                    gx + 4.0 + k * CONTROL_STEP
                 } else {
-                    gx + GUTTER_W - 18.0 - k * 18.0
+                    gx + GUTTER_W - 4.0 - CONTROL_W - k * CONTROL_STEP
                 }
             };
             for c in cs {
@@ -186,7 +198,7 @@ impl Viewer {
                 };
                 let mut k = 0.0;
                 if changed && !(ch.resolved && ch.custom.is_none() && ch.taken.contains(&pick)) {
-                    controls.push((at(k), y, if g == 0 { "≫" } else { "≪" }, false));
+                    controls.push((at(k), y, if g == 0 { icons::ARROW_RIGHT } else { icons::ARROW_LEFT }, false));
                     placed.push((at(k), y, Control::Accept(i, pick)));
                     k += 1.0;
                 }
@@ -194,12 +206,12 @@ impl Viewer {
                 if m.state(i) == BlockState::Unresolved && g == 0
                     || (!m.is_conflict(i) && applied_here)
                 {
-                    controls.push((at(k), y, "✕", false));
+                    controls.push((at(k), y, icons::CLOSE, false));
                     placed.push((at(k), y, Control::KeepBase(i)));
                     k += 1.0;
                 }
                 if g == 0 && m.is_conflict(i) && m.state(i) == BlockState::Resolved {
-                    controls.push((at(k), y, "↺", ch.auto));
+                    controls.push((at(k), y, icons::DISCARD, ch.auto));
                     placed.push((at(k), y, Control::Reopen(i)));
                 }
             }
@@ -272,7 +284,7 @@ impl Viewer {
                 if done { "ctrl-enter" } else { "ctrl-s" }
             ),
         });
-        let headers = s.headers();
+        let hover = s.hover.and_then(|h| Some((placed.iter().position(|c| c.2 == h)?, crate::catalog::pointer::control(h))));
         s.controls = placed;
         s.row_blocks = row_blocks;
         s.pane_w = pane_w;
@@ -286,7 +298,7 @@ impl Viewer {
             panes: painted,
             connectors,
             controls,
-            headers,
+            hover,
             ask,
             find_input:if s.ask.is_none()&&s.error.is_none()&&s.find_editing(){s.find_query().map(|q|if native_active {self.field_native.snapshot(q,s.find_cursor(),(self.panes.viewport[0]/self.char_w.max(1.0)).max(0.0) as usize)} else {s.find_cursor().snapshot(q,(self.panes.viewport[0]/self.char_w.max(1.0)).max(0.0) as usize)})}else{None},
             current,
@@ -347,13 +359,7 @@ impl Viewer {
         }
         let pane = s.pane_at(x);
         s.focus_pane(pane);
-        let hit = s
-            .controls
-            .iter()
-            .find(|(cx_, cy, _)| {
-                (cx_ - 2.0..cx_ + 16.0).contains(&x) && (*cy..cy + line_h()).contains(&y)
-            })
-            .map(|c| c.2);
+        let hit = s.control_at(x, y);
         if let Some(c) = hit {
             self.merge_control(c, cx);
         } else if let Some(i) = s.block_at(x, y) {
@@ -590,25 +596,17 @@ pub(super) fn paint(palette: &theme::Palette,
     window: &mut Window,
     cx: &mut App,
     font: &Font,
+    ui: &Ui,
     x0: f32,
     top: f32,
     w: f32,
     h: f32,
     f: &MergeFrame,
 ) {
-    let bounds = Bounds {
-        origin: point(px(x0), px(top)),
-        size: size(px(w), px(h)),
-    };
     fill(window, x0, top, w, h, palette.bg);
     let widths=f.widths;
     let xs = [x0, x0 + widths[0] + GUTTER_W, x0 + widths[0]+widths[1]+2.0*GUTTER_W];
-    fill(window, x0, top, w, hdr_h(), palette.header_bg);
-    for (i, head) in f.headers.iter().enumerate() {
-        window.with_content_mask(Some(clip(bounds, xs[i], widths[i])), |window| {
-            text(window, cx, font, xs[i] + 8.0, top + 2.0, head, palette.fg)
-        });
-    }
+    header_strip(window, palette, x0, top, w);
     let y0 = top + hdr_h();
     let body = Bounds {
         origin: point(px(x0), px(y0)),
@@ -647,33 +645,31 @@ pub(super) fn paint(palette: &theme::Palette,
         );
     }
     for (i, (x, connectors)) in xs.iter().zip(&f.connectors).enumerate() {
-        fill(window, x + widths[i], y0, GUTTER_W, h - hdr_h(), palette.gutter_bg);
+        fill(window, x + widths[i], y0, GUTTER_W, h - hdr_h(), palette.bg);
         paint_bands(palette, window, body, *x, [widths[i],widths[i+1]], connectors);
     }
     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
-        for &(x, y, glyph, auto) in &f.controls {
-            let (cx_, cy) = (x0 + x, y0 + y);
-            fill(
-                window,
-                cx_ - 1.0,
-                cy + 1.0,
-                16.0,
-                line_h() - 2.0,
-                if auto {
-                    palette.banner_bg
-                } else {
-                    palette.status_bg
-                },
-            );
-            text(window, cx, font, cx_ + 2.0, cy, glyph, palette.accent);
+        for (i, &(x, y, icon, auto)) in f.controls.iter().enumerate() {
+            let hot = f.hover.is_some_and(|h| h.0 == i);
+            let ground = if hot { palette.menu_selected(palette.raised().0) } else if auto { palette.banner_bg } else { palette.raised().0 };
+            lenz_gpui::ui::outline(window, x0 + x, y0 + y + 1.0, CONTROL_W, line_h() - 2.0, 4.0, ground, if hot { palette.accent } else { palette.raised().1 });
+            ui.icon(window, cx, x0 + x + (CONTROL_W - 14.0) / 2.0, y0 + y, line_h(), icon, 14.0, palette.ink(ground).strong);
         }
     });
     for bar in &f.bars { super::scrollbars::paint(palette, window, bar); }
+    if let Some((i, tip)) = f.hover && let Some(&(x, y, ..)) = f.controls.get(i) {
+        let (tw, th) = (ui.width(tip, ui_size(), false) + 16.0, line_h() + 6.0);
+        let tx = (x0 + x + (CONTROL_W - tw) / 2.0).min(x0 + w - tw - 2.0).max(x0 + 2.0);
+        // under its control, or above it at the window's bottom
+        let ty = if y0 + y + line_h() + 4.0 + th <= top + h { y0 + y + line_h() + 4.0 } else { y0 + y - th - 4.0 };
+        lenz_gpui::popup::surface(window, tx, ty, tw, th, palette);
+        ui.text(window, cx, tx + 8.0, ty, th, tip, ui_size(), false, palette.fg);
+    }
     if let Some(field)=&f.find_input {
         let m=metrics(font);
         let label=f.ask.as_ref().and_then(|(s,_)|s.split_once(": ")).map_or("Find",|(head,_)|head);
         fill(window,x0,y0,w,2.0*line_h()+8.0,palette.banner_bg);
-        text(window,cx,font,x0+12.0,y0+4.0,&format!("{label} · Enter searches · Tab pane · F3 next · Esc closes"),palette.dim);
+        ui.text(window,cx,x0+12.0,y0+4.0,line_h(),&format!("{label} · Enter searches · Tab pane · F3 next · Esc closes"),ui_size(),false,palette.dim);
         lenz_gpui::field::paint(lenz_gpui::field::View{text:&field.text,cursor:field.cursor,bounds:Bounds{origin:point(px(x0+12.0),px(y0+4.0+line_h())),size:size(px((w-24.0).max(0.0)),px(line_h()))},char_w:font_size()*0.62,active:true},window,cx,m,palette);
     } else     if let Some((ask, failed)) = &f.ask {
         let columns = ((w - 24.0) / (font_size() * 0.62)).floor().max(1.0) as usize;
@@ -695,7 +691,7 @@ pub(super) fn paint(palette: &theme::Palette,
             fill(window, x0, y0, 4.0, bh, edge(palette, Kind::Conflict));
         }
         for (i, line) in lines.iter().enumerate() {
-            text(window, cx, font, x0 + 12.0, y0 + 4.0 + i as f32 * line_h(), line, palette.fg);
+            ui.text(window, cx, x0 + 12.0, y0 + 4.0 + i as f32 * line_h(), line_h(), line, ui_size(), false, palette.fg);
         }
     }
 }
@@ -919,7 +915,7 @@ pub(crate) mod gui_tests {
             );
             viewer.update(&mut cx, |v, _| {
                 let frame = v.merge_frame(12.0, [300.0;3]).unwrap();
-                assert!(frame.headers[1].contains("Result"));
+                assert!(v.merge_heads()[1].0=="Result");
                 assert!(!frame.panes[1].is_empty());
             });
         }

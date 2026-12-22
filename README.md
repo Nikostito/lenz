@@ -46,9 +46,11 @@ native macOS validation is pending. Lenz Code edits existing files in its window
 
 ## Screenshots
 
-| Lenz Code: project browsing and Find | Lenz Code: Markdown preview |
-|---|---|
-| [![Lenz Code showing a Rust file, project explorer and highlighted search matches](docs/images/code-editor.png)](docs/images/code-editor.png) | [![Lenz Code rendering Markdown properties, callouts, code and a checklist](docs/images/code-markdown.png)](docs/images/code-markdown.png) |
+| | Desktop | Terminal |
+|---|---|---|
+| **Lenz Code** | [![Lenz Code showing a Rust file, project explorer and highlighted search matches](docs/images/code-editor.png)](docs/images/code-editor.png) | [![Terminal Lenz Code with the same project and file](docs/images/code-tui.png)](docs/images/code-tui.png) |
+| **Lenz SQL** | [![Lenz SQL with a console, its result as a table and the Database panel](docs/images/sql-editor.png)](docs/images/sql-editor.png) | [![Terminal Lenz SQL with the same console and result](docs/images/sql-tui.png)](docs/images/sql-tui.png) |
+| **Markdown preview** | [![Lenz Code rendering Markdown properties, callouts, code and a checklist](docs/images/code-markdown.png)](docs/images/code-markdown.png) | |
 
 | | Diff GUI | Diff terminal |
 |---|---|---|
@@ -296,7 +298,7 @@ Resolving conflicts:
 | `lenz diff merge [<path>...]` | the Repository Window on the **Conflict List** of the merge, rebase, cherry-pick, revert or stash pop in progress (plain `lenz diff` does too while one is) |
 | `lenz diff merge <base> <local> <remote> <merged>` | one file in the **Merge View** (what `git mergetool` runs); works outside git too |
 
-Diffs given on the command line (and `git difftool`) open with the branches and history hidden (Files shows when there is more than one file); Esc shows the picker. **Focus** (the toolbar button, `f`, Enter in the log, or a double click on a commit) hides Branches and History, leaving Files and the diff; Focus again or Esc restores them. Two arguments are compared as plain files when both exist on disk and neither names a commit. In directory mode, byte-identical files at different paths are shown as renames.
+Diffs given on the command line (and `git difftool`) open with the branches and history hidden (Files shows when there is more than one file); Esc shows the picker. **Focus** (**Overview | Focus** in the top bar, `f`, Enter in the log, or a double click on a commit) hides Branches and History, leaving Files and the diff; Focus again or Esc restores them. Two arguments are compared as plain files when both exist on disk and neither names a commit. In directory mode, byte-identical files at different paths are shown as renames.
 
 Options:
 
@@ -322,6 +324,7 @@ An optional `~/.config/lenz/settings.toml` (or `$XDG_CONFIG_HOME/lenz/settings.t
 [gui]
 font_family = "JetBrains Mono"   # default: first installed of a built-in monospace list
 font_size = 13                   # 8–32
+ui_font_size = 13                # menus, lists and bars, 8–32; default: font_size
 
 [view]                           # starting options of each new comparison
 whitespace = "default"           # default | trim | ignore | ignore-chunks
@@ -345,17 +348,17 @@ Plain `lenz diff` and `lenz diff log` in a repository reopen where you left off:
 
 ### In the window
 
-- `?` lists every key binding. The command palette (Ctrl/Cmd+Shift+P, F10, double Shift, `:` in the diff, or the **Commands** hint at the bottom right; `⋯` in the TUI) lists every action; type to filter, and an unavailable one shows why. In the terminal, double Shift needs a terminal that reports bare Shift presses or releases (the enhanced keyboard protocol, as in Lenz Code).
-- The toolbar keeps the frequent actions, with diff options under **⚙** and app actions under **☰**; Branches, History and Files toggle from the bottom bar; the diff header switches Markdown and image modes. Right-click shows only actions for what is under the pointer.
+- `?` lists every key binding. The command palette (Ctrl/Cmd+Shift+P, F10, double Shift, `:` in the diff, or the **Search or run a command** field in the top bar) lists every action; type to filter, and an unavailable one shows why. In the terminal, double Shift needs a terminal that reports bare Shift presses or releases (the enhanced keyboard protocol, as in Lenz Code).
+- The top bar holds the app menu (**☰**), Back and Forward, the repository and its branch, the command field, **Overview | Focus** and the diff options (**View**). The heading over the diff names the file and walks its changes, and switches Markdown and image modes. Branches, History and Files toggle from the status bar. Right-click shows only actions for what is under the pointer.
 - Tab/Shift-Tab move focus between panes. Typing in the Files or Commits list searches it; Ctrl/Cmd+F searches the focused text side, Ctrl/Cmd+Shift+F the whole Change Set.
-- **Back / Forward** (◀ ▶, Alt+Left/Right, mouse back/forward buttons) return to the previous commit, branch, filter or file history and reopen its file and line; `[` / `]` move between files.
-- In **Focus**, commit details sit below the file tree and diff in a full-width panel. **Commit** in the bottom bar, or **Show / hide commit message** in Commands, hides and restores it. Files can be hidden independently.
+- **Back / Forward** (the arrows in the top bar, Alt+Left/Right, mouse back/forward buttons) return to the previous commit, branch, filter or file history and reopen its file and line; `[` / `]` move between files.
+- In **Focus**, commit details sit below the file tree and diff in a full-width panel. **Commit** in the status bar, or **Show / hide commit message** in Commands, hides and restores it. Files can be hidden independently.
 - Drag pane dividers to resize; **Reset pane sizes** restores the layout. Narrow GUI Overviews shrink navigation panes to reserve reading space, keeping the preferred sizes for a wider window. Merge finish controls remain available in narrow windows, and recovery warnings wrap.
 - `o` opens the file in your editor at the line (`$VISUAL`/`$EDITOR`, or `LENZ_EDITOR` when those are wrappers), `shift-o` in the default app.
 - Long histories load in steps of about 50,000 commits beyond what you can see; scrolling, End, searches and filters load more.
 - In a pull request, **PR details** (`d`) shows the description, discussion, review summaries and inline review threads.
 
-The terminal frontend has the same toolbar, menus and palette, with terminal-specific keys (`:` or F10 commands, Alt+0 Focus, F8 switches independent views, F6 moves between panes, Ctrl-Q quits). Clipboard uses OSC 52 and images render as terminal cells. See [terminal controls and capability limits](docs/tui.md).
+The terminal frontend has the same top bar, headings, status bar, menus and palette, with terminal-specific keys (`:` or F10 commands, Alt+0 Focus, F8 switches independent views, F6 moves between panes, Ctrl-Q quits). Clipboard uses OSC 52 and images render as terminal cells. See [terminal controls and capability limits](docs/tui.md).
 
 ### Terminal icons (Nerd Fonts)
 
@@ -411,7 +414,7 @@ Files inside an archive are read-only: Apply, Revert hunk and Discard are refuse
 
 ### Merging
 
-In the **Merge View** the Result starts from the Base with every non-conflicting change applied. Resolve each red **Conflict** with ≫ (Ours), ≪ (Theirs) — both, in the order clicked — or ✕ (keep the Base), or the keys `alt-shift-→ ← ↓ backspace`. **Resolve simple conflicts** (in the command palette) resolves Conflicts whose edits don't overlap word by word. `ctrl-s` saves; Conflicts left are written as git conflict markers in your `merge.conflictStyle`, with both versions kept, so saving early never loses a change. `ctrl-enter` is **Done**. Binary files open in the **Version Picker**: take one version whole. **Reopen conflict** resets an individual resolution.
+In the **Merge View** the Result starts from the Base with every non-conflicting change applied. Resolve each red **Conflict** with the arrows beside it: → (Ours), ← (Theirs) — both, in the order clicked — or ✕ (keep the Base), or the keys `alt-shift-→ ← ↓ backspace`. **Resolve simple conflicts** (in the command palette) resolves Conflicts whose edits don't overlap word by word. `ctrl-s` saves; Conflicts left are written as git conflict markers in your `merge.conflictStyle`, with both versions kept, so saving early never loses a change. `ctrl-enter` is **Done**. Binary files open in the **Version Picker**: take one version whole. **Reopen conflict** resets an individual resolution.
 
 git runs the merge tool once per file; `lenz diff merge` instead opens one window on every conflict (text, binary, deleted, symlink, submodule) with **Mark resolved** for each file.
 
@@ -742,7 +745,7 @@ See the [performance overview](docs/performance.md) for method and accepted cost
 
 ## Contributing
 
-Checks run locally: `scripts/ci-local.sh` runs clippy with warnings as errors, the panic-site ratchet, every test suite and the release size check (`--old-git` adds the git 2.30 tests in podman or docker). Enable it before every push with `git config core.hooksPath .githooks`. `python3 scripts/capture-screenshots.py --xvfb /path/to/Xvfb` regenerates the Diff screenshots (Catppuccin Mocha) on a private display. Add `--reader target/release/lenz-code --only reader-code reader-markdown` to capture Lenz Code using disposable demo files.
+Checks run locally: `scripts/ci-local.sh` runs clippy with warnings as errors, the panic-site ratchet, every test suite and the release size check (`--old-git` adds the git 2.30 tests in podman or docker). Enable it before every push with `git config core.hooksPath .githooks`. `python3 scripts/capture-screenshots.py --xvfb /path/to/Xvfb` regenerates the Diff screenshots (Catppuccin Mocha) on a private display, from disposable demo files. Add `--code`, `--code-tui`, `--sql` and `--sql-tui`, each with its release executable, for Lenz Code and Lenz SQL, and `--only NAME…` to take some of them.
 
 On Linux, local CI runs under a child-reaping supervisor so detached tools cannot
 accumulate exited processes when the container's PID 1 does not reap them. Fixture

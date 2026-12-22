@@ -268,12 +268,7 @@ fn draft_workspace_changes_use_real_folder_branch_and_new_branch_controls() {
     let position = a.session.state().selection();
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
     draw(&mut a, 100, 20);
-    let row = a
-        .choices()
-        .iter()
-        .position(|r| matches!(r.target, ChoiceTarget::Action(CommandId::OpenFolder)))
-        .unwrap();
-    for _ in 0..row {
+    for _ in 0..action_at(&a, CommandId::OpenFolder).unwrap() {
         key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
@@ -420,6 +415,18 @@ fn fresh_discard_and_close_after_save_fault_keeps_disk_and_rejects_old_ticket() 
     }
 }
 
+/// Where the command list shows `id`, counted from its top.
+pub(crate) fn action_at(a: &App, id: CommandId) -> Option<usize> {
+    let search = a.session.state().navigation()?;
+    a.navigation_order().into_iter().position(|row| search.rows[row].action() == Some(id))
+}
+
+/// What the command list shows, in its order.
+fn actions(a: &App) -> Vec<CommandId> {
+    let search = a.session.state().navigation().unwrap();
+    a.navigation_order().into_iter().filter_map(|row| search.rows[row].action()).collect()
+}
+
 #[test]
 fn checked_save_allows_fresh_discard_after_current_recheck_without_changing_disk() {
     use lenz_content::write::readiness_fault::{at_path,Fault};
@@ -429,7 +436,7 @@ fn checked_save_allows_fresh_discard_after_current_recheck_without_changing_disk
         key(&mut a,KeyCode::Char('a'),KeyModifiers::CONTROL);a.handle(Event::Paste("draft λ".into()));let tab=a.session.state().active().unwrap().id();let guard=at_path(&path,Fault::AfterReplace);key(&mut a,KeyCode::Char('s'),KeyModifiers::CONTROL);settle(&mut a,|a|matches!(a.session.state().view(tab).unwrap().save_status(),Status::Uncertain(_)));
         key(&mut a,KeyCode::F(4),KeyModifiers::CONTROL);assert!(a.session.state().active().is_some());assert!(a.session.close_prompt().unwrap().discard_disabled.is_none());key(&mut a,KeyCode::Esc,KeyModifiers::NONE);drop(guard);
         if changed {std::fs::write(&path,b"external content").unwrap();}let disk=std::fs::read(&path).unwrap();
-        key(&mut a,KeyCode::F(10),KeyModifiers::NONE);draw(&mut a,80,12);let row=a.choices().iter().position(|row|matches!(&row.target,ChoiceTarget::Action(CommandId::RecheckSave))).unwrap();for _ in 0..row {key(&mut a,KeyCode::Down,KeyModifiers::NONE);}key(&mut a,KeyCode::Enter,KeyModifiers::NONE);
+        key(&mut a,KeyCode::F(10),KeyModifiers::NONE);draw(&mut a,80,12);let row=action_at(&a,CommandId::RecheckSave).unwrap();for _ in 0..row {key(&mut a,KeyCode::Down,KeyModifiers::NONE);}key(&mut a,KeyCode::Enter,KeyModifiers::NONE);
         settle(&mut a,|a|matches!(a.session.state().view(tab).unwrap().save_status(),Status::Checked(_)));assert_eq!(a.session.state().view(tab).unwrap().save_status(),&Status::Checked(if changed {DiskMatch::Changed}else{DiskMatch::Attempted}));assert!(a.session.state().tab_dirty(tab));
         key(&mut a,KeyCode::F(4),KeyModifiers::CONTROL);let p=a.session.close_prompt().unwrap();assert!(p.save_disabled.is_some() && p.discard_disabled.is_none());assert!(draw_screen(&mut a,80,12).contains("Unsaved changes"));key(&mut a,KeyCode::Char('d'),KeyModifiers::NONE);
         assert!(a.session.state().active().is_none());assert!(a.modal.is_none());assert_eq!(std::fs::read(path).unwrap(),disk);
@@ -693,7 +700,7 @@ fn top_bar_back_control_navigates_instead_of_opening_the_palette() {
     let top: String = (0..100)
         .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
         .collect();
-    let byte = top.find('←').expect("Back is visible beside the tabs");
+    let byte = top.find('‹').expect("Back is visible beside the tabs");
     let x = top[..byte].chars().count() as u16;
     click(&mut a, x, 0);
     settle(&mut a, |a| {
@@ -748,7 +755,7 @@ fn context_menu_rows_keep_their_labels_on_one_line_beside_their_shortcuts() {
     // near the right edge, where a menu sized to its labels alone used to wrap a label under its shortcut
     a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: p.x + p.width.saturating_sub(2), row: p.y, modifiers: KeyModifiers::NONE }));
     let labels: Vec<String> = a.choices().iter().map(|c| c.label.to_string()).collect();
-    assert!(labels.iter().any(|l| l == "Go to Type Definition"), "{labels:?}");
+    assert!(labels.iter().any(|l| l == "Send Selection to Terminal"), "{labels:?}");
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 60)).unwrap();
     terminal.draw(|f| a.draw(f)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -762,6 +769,19 @@ fn context_menu_rows_keep_their_labels_on_one_line_beside_their_shortcuts() {
         let Some(key) = a.session.key_hint(id) else { continue };
         assert!(rows.iter().any(|row| row.contains(&*choice.label) && row.contains(key.as_str())), "{} lost {key}:\n{}", choice.label, rows.join("\n"));
     }
+    // As in the GUI: Right or Enter opens a submenu in the menu's place, Left or Escape goes back to its row.
+    let copy_as = labels.iter().position(|l| l == "Copy As ›").unwrap();
+    for _ in 0..copy_as { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    let shown = |a: &App| (a.choices().iter().map(|c| c.label.clone()).collect::<Vec<_>>(), a.modal.as_ref().map(|m| m.at));
+    for (open, back) in [(KeyCode::Right, KeyCode::Left), (KeyCode::Enter, KeyCode::Esc)] {
+        key(&mut a, open, KeyModifiers::NONE);
+        assert_eq!(shown(&a), (vec!["‹ Back".into(), "Copy Path".into(), "Copy Path:Line".into(), "Copy Reference".into()], Some(1)));
+        key(&mut a, back, KeyModifiers::NONE);
+        assert_eq!(shown(&a), (labels.clone(), Some(copy_as)));
+    }
+    // The menu's own Escape closes it.
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
 }
 
 #[test]
@@ -862,16 +882,17 @@ fn palette_exposes_entire_core_catalog_and_filters() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app(dir.path());
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    assert_eq!(a.choices().len(), CommandId::ALL.iter().filter(|&&id| !a.session.state().hidden(id)).count());
+    assert_eq!(actions(&a).len(), CommandId::ALL.iter().filter(|&&id| !a.session.state().hidden(id)).count());
     a.handle(Event::Paste("split".into()));
-    assert_eq!(a.choices().len(), 3);
+    let found = actions(&a);
+    assert!([CommandId::SplitDown, CommandId::SplitRight, CommandId::Unsplit].iter().all(|id| found[..3].contains(id)), "{found:?}");
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert!(a.modal.is_none());
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    a.handle(Event::Paste("language servers:".into()));
-    let choices = a.choices();
-    assert!(!choices.is_empty());
-    assert!(choices.iter().all(|c| matches!(c.target, ChoiceTarget::Action(id) if id.group() == code_core::actions::CommandGroup::LanguageServers)));
+    a.handle(Event::Paste("language servers".into()));
+    let found = actions(&a);
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|id| id.group() == code_core::actions::CommandGroup::LanguageServers));
 }
 
 #[test]
@@ -983,12 +1004,9 @@ fn theme_chooser_wheel_and_header_keep_preview_and_modal_blocks_source_input() {
     assert_ne!(preview.bg, original.bg);
     let at = a.modal.as_ref().unwrap().at;
     draw(&mut a, 100, 26);
-    let (x, y) = (a.layout.modal_rows.x, a.layout.modal_rows.y);
+    let (x, y) = (a.layout.modal.x + 1, a.layout.modal.y);
     click(&mut a, x, y);
-    assert!(
-        a.modal.is_some(),
-        "help/current source are not theme choices"
-    );
+    assert!(a.modal.is_some(), "the title is not a theme choice");
     for (w, h) in [(100, 26), (24, 10), (8, 5), (1, 1), (0, 0), (100, 26)] {
         draw(&mut a, w, h);
         for kind in [MouseEventKind::ScrollDown, MouseEventKind::ScrollUp] {
@@ -1028,8 +1046,7 @@ fn theme_chooser_refresh_retains_highlighted_id_when_registry_rows_move() {
     let mut a = app(dir.path());
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
     a.handle(Event::Paste("Change theme".into()));
-    assert_eq!(a.choices().len(), 1);
-    assert_eq!(a.choices()[0].label, "Application: Change theme");
+    assert_eq!(actions(&a), [CommandId::ChooseTheme]);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     let entry = |id: &str| ThemeEntry {
         id: id.into(),
@@ -2676,15 +2693,7 @@ fn navigation_opens_syntactic_symbols_and_toggles_actions_through_events() {
     a.run(CommandId::FindAction);
     a.handle(Event::Paste("soft wrap".into()));
     navigation_ready(&mut a);
-    let index = a
-        .session
-        .state()
-        .navigation()
-        .unwrap()
-        .rows
-        .iter()
-        .position(|r| r.label == CommandId::SoftWrap.label())
-        .unwrap();
+    let index = action_at(&a, CommandId::SoftWrap).unwrap();
     a.modal.as_mut().unwrap().at = index;
     draw(&mut a, 100, 26);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
@@ -2827,7 +2836,7 @@ fn navigation_double_shift_from_either_key_preserves_documents_and_other_modals(
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
     tap(&mut a, ModifierKeyCode::RightShift);
     tap(&mut a, ModifierKeyCode::RightShift);
-    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Commands)));
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Navigation)));
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(a.session.state().selection(), before);
     let draft = a.session.state().current_source().unwrap();
@@ -2976,10 +2985,10 @@ fn popup_wheel_moves_visible_rows_without_changing_enter_target_or_document() {
     settle(&mut a, |a| a.session.state().current_source().is_some());
     a.dispatch(Command::Select(Selection { anchor: 0, head: 5 }));
     let selection = a.session.state().selection();
-    a.prompt(Prompt::Commands);
+    a.open_navigation(code_core::navigation::Scope::Actions);
     draw(&mut a, 40, 10);
     let selected = a.modal.as_ref().unwrap().at;
-    let first_target = a.choices()[selected].label.clone();
+    let first_target = actions(&a)[selected];
     for _ in 0..4 {
         a.handle(Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollDown,
@@ -2992,10 +3001,7 @@ fn popup_wheel_moves_visible_rows_without_changing_enter_target_or_document() {
     assert_eq!(a.modal.as_ref().unwrap().at, selected);
     assert!(a.modal.as_ref().unwrap().top > 0);
     assert!(!a.layout.modal_items.contains(&selected));
-    assert_eq!(
-        a.choices()[a.modal.as_ref().unwrap().at].label,
-        first_target
-    );
+    assert_eq!(actions(&a)[a.modal.as_ref().unwrap().at], first_target);
     assert_eq!(a.session.state().selection(), selection);
     assert_eq!(a.session.state().active().unwrap().top_line(), 0);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello\nworld\n");
@@ -3087,15 +3093,7 @@ fn navigation_wheel_keeps_hidden_selection_for_enter() {
     let mut a = app(dir.path());
     a.run(CommandId::FindAction);
     navigation_ready(&mut a);
-    let index = a
-        .session
-        .state()
-        .navigation()
-        .unwrap()
-        .rows
-        .iter()
-        .position(|r| r.label == CommandId::SoftWrap.label())
-        .unwrap();
+    let index = action_at(&a, CommandId::SoftWrap).unwrap();
     a.modal.as_mut().unwrap().at = index;
     draw(&mut a, 40, 10);
     let before = a.session.state().soft_wrap();
@@ -3441,7 +3439,7 @@ fn chrome_menu_button_opens_the_application_menu_like_the_gui_without_moving_car
     assert_eq!(a.session.state().selection(), caret);
     // F10 keeps the full command list, as in the GUI.
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    assert_eq!(kind(&a), Some(Prompt::Commands));
+    assert_eq!(kind(&a), Some(Prompt::Navigation));
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     // Tiny terminals keep the dropdown inside the frame.
     for (w, h) in [(30, 8), (12, 4), (2, 2), (1, 1), (0, 0)] {
@@ -3538,7 +3536,7 @@ fn chrome_toolbar_controls_and_footer_commands_run_catalog_actions() {
     draw(&mut a, 120, 26);
     let rect = *a.layout.command_menus.last().unwrap();
     click(&mut a, rect.x, rect.y);
-    assert_eq!(a.modal.as_ref().unwrap().kind, Prompt::Commands);
+    assert_eq!(a.modal.as_ref().unwrap().kind, Prompt::Navigation);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut a, KeyCode::F(2), KeyModifiers::SHIFT);
     assert!(matches!(a.modal.as_ref().unwrap().kind, Prompt::Details { .. }));
@@ -3951,7 +3949,7 @@ fn the_toolbar_branch_opens_the_popup_and_enter_checks_out() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
     terminal.draw(|f| a.draw(f)).unwrap();
     let text: String = (rect.x..rect.right()).map(|x| terminal.backend().buffer()[(x, rect.y)].symbol().to_string()).collect();
-    assert_eq!(text.trim(), "⎇ main");
+    assert_eq!(text.trim(), "⎇ main ▾");
     click(&mut a, rect.x + 1, rect.y);
     settle(&mut a, |a| a.session.state().branches().is_some_and(|b| !b.loading));
     draw(&mut a, 100, 20);
@@ -4257,6 +4255,19 @@ fn space_or_ctrl_click_marks_two_entries_and_ctrl_d_compares_them() {
     assert_eq!(a.session.state().tree_marks(), ["a.txt".into(), "b.txt".into()] as [std::sync::Arc<str>; 2]);
     click(&mut a, ra, KeyModifiers::NONE);
     assert!(a.session.state().tree_marks().is_empty(), "a plain click forgets them");
+    // A range by Shift+click or Shift+arrows; Delete asks about all of it, and Esc keeps the files.
+    let marks = |a: &App| a.session.state().tree_marks().iter().map(ToString::to_string).collect::<Vec<_>>();
+    click(&mut a, rb, KeyModifiers::SHIFT);
+    assert_eq!(marks(&a), ["a.txt", "b.txt"]);
+    key(&mut a, KeyCode::Up, KeyModifiers::SHIFT);
+    assert_eq!(marks(&a), ["a.txt"]);
+    key(&mut a, KeyCode::Down, KeyModifiers::SHIFT);
+    assert_eq!(marks(&a), ["a.txt", "b.txt"]);
+    key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::ConfirmDelete { from, .. }) if **from == ["a.txt".to_string(), "b.txt".into()]));
+    assert!(draw_screen(&mut a, 100, 20).contains("2 entries: a.txt, b.txt"));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(dir.path().join("a.txt").exists() && dir.path().join("b.txt").exists());
     draw(&mut a, 20, 6);
 }
 
@@ -4466,7 +4477,7 @@ fn terminal_menu_route_and_modal_precedence_hold_for_several_cursors() {
     let text = |a: &App| { let source = a.session.state().current_source().unwrap(); source.copy_range(0..source.len_bytes()).unwrap() };
     key(&mut a, KeyCode::Right, KeyModifiers::NONE);
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    let at = a.choices().iter().position(|choice| matches!(choice.target, crate::app::ChoiceTarget::Action(CommandId::AddCursorBelow))).unwrap();
+    let at = action_at(&a, CommandId::AddCursorBelow).unwrap();
     for _ in 0..at { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(a.session.state().active().unwrap().selections().count(), 2, "the palette reaches the command too");
@@ -4538,12 +4549,12 @@ fn structural_keys_and_the_palette_indent_comment_move_and_duplicate_in_the_term
     // Every action is in the palette with its label, and one of them runs from it.
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
     for id in [CommandId::IndentSelection, CommandId::OutdentSelection, CommandId::ToggleComment, CommandId::MoveLinesUp, CommandId::MoveLinesDown, CommandId::DuplicateLinesUp, CommandId::DuplicateLinesDown] {
-        let at = a.choices().iter().position(|choice| matches!(choice.target, crate::app::ChoiceTarget::Action(chosen) if chosen == id));
+        let at = action_at(&a, id);
         assert!(at.is_some(), "{id:?} is in the palette ({})", id.label());
         let expected = if id == CommandId::MoveLinesUp { Some("Already on the first line") } else { None };
         assert_eq!(a.session.disabled(id), expected, "{id:?} availability");
     }
-    let at = a.choices().iter().position(|choice| matches!(choice.target, crate::app::ChoiceTarget::Action(CommandId::DuplicateLinesDown))).unwrap();
+    let at = action_at(&a, CommandId::DuplicateLinesDown).unwrap();
     for _ in 0..at { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(text(&a), "one\r\none\r\ntwo\r\nthree\r\n", "the palette duplicates the caret's line");
@@ -4644,7 +4655,7 @@ fn completion_documentation_scroll_reaches_the_end_without_editing() {
     let mut terminal=ratatui::Terminal::new(ratatui::backend::TestBackend::new(100,30)).unwrap(); terminal.draw(|frame|a.draw(frame)).unwrap();
     let popup=a.layout.completion; let cell=&terminal.backend().buffer()[(popup.x+1,popup.y)];
     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD|ratatui::style::Modifier::UNDERLINED),"matched text is emphasized");
-    assert_eq!(terminal.backend().buffer()[(popup.x,popup.y)].symbol(),"›");
+    assert_eq!(terminal.backend().buffer()[(popup.x,popup.y)].symbol(),"▎");
     assert_eq!(std::fs::read_to_string(path).unwrap(),text);
 }
 
@@ -4742,10 +4753,10 @@ fn results_panel_hides_on_escape_and_shows_again_with_its_selection() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| a.draw(frame)).unwrap();
     let row: String = (waiting.x..waiting.right()).map(|x| terminal.backend().buffer()[(x, waiting.y)].symbol().to_owned()).collect();
-    assert_eq!(row.trim_end(), "Results (2)");
+    assert_eq!(row.trim(), "Results (2)");
     mouse(&mut a, MouseButton::Left, waiting.x, waiting.y);
     draw(&mut a, 100, 30);
-    assert!(a.session.state().results().is_some() && !a.layout.controls.iter().any(|(id, r)| *id == CommandId::ToggleResults && r.y == waiting.y));
+    assert!(a.session.state().results().is_some() && a.session.hidden_results_label().is_none());
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     // Ctrl+J shows them again with their selection, and they take the keys.
     key(&mut a, KeyCode::Char('j'), KeyModifiers::CONTROL);
@@ -4789,7 +4800,7 @@ fn long_result_lines_show_their_match_and_a_cut_heading_ends_in_an_ellipsis() {
     a.dispatch(Command::CloseFind);
     let screen = draw_screen(&mut a, 60, 30);
     assert!(screen.contains("1  …xxxxxxxxxxxneedle tail"), "the row starts shortly before its match: {screen}");
-    assert!(screen.contains("“needle”  1 mat…  Rerun"), "a cut detail ends in … before the buttons: {screen}");
+    assert!(screen.contains("“needle”  1 match · 1…  Rerun  Collapse  ×"), "a cut detail ends in … before the buttons: {screen}");
 }
 
 #[test]
@@ -4845,8 +4856,8 @@ fn results_heading_buttons_collapse_expand_and_close() {
     assert_eq!(a.session.state().results().unwrap().rows().len(), 1, "only the folder row");
     press(&mut a, CommandId::FoldAllResults);
     assert_eq!(a.session.state().results().unwrap().rows().len(), 5);
-    press(&mut a, CommandId::CloseResults);
-    assert!(a.session.disabled(CommandId::ToggleResults).is_some(), "closed, not hidden");
+    press(&mut a, CommandId::ToggleResults);
+    assert!(a.session.state().results().is_none() && a.session.hidden_results_label().is_some(), "hidden, not lost");
 }
 
 #[test]

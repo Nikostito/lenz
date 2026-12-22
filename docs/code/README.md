@@ -529,9 +529,11 @@ Sources retrieved from a server, such as Java class sources, appear under that s
 sources are listed, since the protocol does not provide a directory listing. Reopening one asks its original
 server session for the text; after that session ends, follow the definition again.
 
-Holding Ctrl over a name underlines it and shows a hand pointer: a click there follows it. A right-click in the text
-opens a menu with every navigation action, Copy Path / Copy Path:Line / Copy Reference, Open in Editor, Open with Default App,
-Compare With… and Split Right / Split Down (Close Split once split). The call hierarchy lists callers (Tab:
+The usual actions in the menus have an icon in the desktop app. Holding Ctrl over a name underlines it and shows a hand pointer: a click there follows it. A right-click in the text
+opens a menu with the usual navigation, clipboard and blame actions, and submenus for the rest: **Go To** (type definition,
+implementation, super, call and type hierarchy), **Copy As** (path, path with line, reference), **Folding**, **Open or
+Compare** (Explorer, another editor, the default app, comparisons) and **Split**. Right or Enter opens a submenu, Left or
+Escape goes back. The call hierarchy lists callers (Tab:
 callees) in the results panel, a level loading as it unfolds (Right/Left). Type Hierarchy (Ctrl+H) lists the subtypes of the type at
 the caret the same way (Tab: supertypes). It comes from the server's own type hierarchy where it has one (JDT LS,
 ruby-lsp), except Ruby subtypes: ruby-lsp answers none, so a Ruby class's subclasses and a module's includers come from
@@ -587,8 +589,12 @@ Completion rows show their kinds, separate adjacent kind groups and emphasize ma
 the server's ranking. Their documentation renders Markdown and syntax-highlighted code, with scrolling instead
 of a short truncated excerpt. Wheel over the documentation, or use Alt+PageUp/PageDown/Home/End, to read it;
 changing the selected suggestion starts its documentation at the top.
-The toolbar keeps navigation and the branch selector above the tabs, with a visible app menu. Find and comparison actions live in their menus and shortcuts.
-The footer separates language-server status, the current message, cursor position and Commands; only a cell that
+The top bar holds the app menu, Back and Forward, the project, the branch selector and, in the middle, the field that opens
+Search Everywhere on its actions (Ctrl+Shift+P); an action that cannot run now is listed after the others until you type.
+Split Right and the shown tab's menu are at the end of the tabs. Find and comparison actions live in their menus and shortcuts.
+The status bar starts with switches for the Explorer, Terminal, Results and Problems panels, then has the current message,
+language-server status, the cursor position, the language and the encoding. Each keeps the same width while its text changes, so
+nothing moves as you scroll or type; a very narrow window takes that room back. Only a cell that
 shows something is a control (the position opens Go to Line). Long messages end with an ellipsis; click the message,
 **Details** at the right (in windows wide enough for it) or use **Status details…** (Shift+F2) for a wrapped,
 scrollable snapshot: what needs attention first, then **File**,
@@ -665,7 +671,7 @@ Choose **Change theme** from ☰ (or Find Action). The chooser works like Diff: 
 
 Text edits stay in drafts until Save; explicit file operations and Git checkout can change files on disk. Lenz Code shares Diff's theme choice in
 `$XDG_CONFIG_HOME/lenz/appearance.json`, user themes in `lenz/themes`, and font preferences
-(`[gui] font_family`, `font_size`, `reading_font`) in `lenz/settings.toml`.
+(`[gui] font_family`, `font_size`, `ui_font_size`, `reading_font`) in `lenz/settings.toml`.
 `LENZ_THEME` overrides `LENZ_APPEARANCE`, followed by `LENZ_CODE_THEME` and `LENZ_CODE_APPEARANCE`,
 then the compatibility variables `LENZ_READER_THEME` and `LENZ_READER_APPEARANCE`. Lenz Code's old
 appearance files and user themes (in `lenz-code`, then `lenz-reader`) remain read-only fallbacks when the
@@ -674,7 +680,7 @@ Saved appearance and font changes reach other processes on their next launch; Om
 See [Themes](../themes.md) for the full precedence and format. Lenz Code's other settings remain independent.
 Files over 5 MiB or 100,000 lines open in large-file mode: read in full, without syntax highlighting.
 
-The explorer is its own panel left of the files panel (the tabs sit over the text). The toolbar's first button, or
+The explorer is its own panel left of the files panel (the tabs sit over the text). The status bar's first switch, or
 Ctrl+B, shows and hides it; Ctrl+Shift+E focuses it. Its target button selects the opened file, opening the folders
 above it. With **Explorer: Always Select Opened File** on (the command menu or Find Action; off by default, remembered)
 it does so by itself whenever the active file changes: opening a file, switching tabs, Back/Forward or a definition;
@@ -725,6 +731,15 @@ as that file with its own draft, history and `●` unsaved mark, so Save, Undo a
 the explorer reveals and selects it. A new folder shows open in the explorer and is the next create's folder without a
 refresh. Escape cancels either dialog.
 
+Several entries can be selected at once: Shift+click, or Shift with the arrows, Home or End, selects a range;
+Ctrl+click (Cmd+click on macOS) or Space adds an entry or takes it out. Selected entries show a ✓. Escape, a plain
+click, or a right-click on another entry ends the selection. **Move…**, **Delete**, **Copy File / Folder** and Paste,
+the **Copy … Path** commands (one path per line), **Ask Agent About This File or Folder** and **Paste File Path
+to Terminal…** then act on all of them; Rename takes one. An entry inside a selected folder goes with the folder. Move,
+Delete and Paste check every entry first and change nothing when one is refused (a name that is taken, two entries
+with the same name, unsaved changes). **Restore Last Deleted Entry** brings back everything deleted together. Paste
+of several entries keeps their names and does not ask for one.
+
 The explorer’s right-click menu also offers **Copy File Name**, **Copy Full Path** and
 **Copy Project-Relative Path**, all for the highlighted entry rather than the active editor. **Copy File / Folder**
 and **Paste File / Folder…** (Ctrl+C / Ctrl+V while the explorer has focus) copy saved disk contents. Paste asks
@@ -766,8 +781,7 @@ a typed path in the terminal), in Lenz Diff: its window from the GUI; from the t
 takes over the terminal until you quit it. Lenz Diff must sit beside Lenz Code, as release packages install it; run from a Cargo target folder, Lenz Code takes
 its build names there (`target/release/lenz`, `lenz-tui`) and otherwise names the package to build.
 **Compare Selected** (Ctrl+D, Cmd+D on macOS) compares two explorer entries, as in IntelliJ: Ctrl+click (Cmd+click)
-the second one, or press Space on each; marked entries show a ✓. Escape in the explorer, or a plain click, forgets
-them.
+the second one, or press Space on each.
 
 **Git Branches…** (Git menu, Ctrl+\`, or a click on the branch in the top bar) lists **New Branch…**,
 **Checkout Tag or Revision…**, then separate **Recent branches**, **Local branches**, **Remote branches**, **Tags**
@@ -971,7 +985,8 @@ Usages, definitions, implementations and type definitions list the same way, sor
 paths relative to the project. The panel's heading names what was asked (**Usages of `name`**, the query and its options),
 then how many were found in how many files and by which language server, the keys, and its buttons: **Stop** while a
 project search runs, **Rerun**, **Collapse** (every folder and file; **Expand** once all are folded; also **Collapse /
-Expand All Results**), **Hide** and **×** (Close Results); a heading too long for its row ends in `…` before them. The preview names its file and line; in a window at least 900 px
+Expand All Results**) and **×**, which hides the panel and keeps its results (**Close Results** in the command menu lets
+them go); a heading too long for its row ends in `…` before them. The preview names its file and line; in a window at least 900 px
 wide it sits beside the list, else below it (the terminal editor puts it beside the list from 64 columns).
 
 **Next Result** (F4) and **Previous Result** (Shift+F4) open the following or preceding result in the text from
@@ -1039,7 +1054,7 @@ recovery actions, setup and indexing, and command menus align shortcuts separate
 **Logs (N)** in the bottom bar opens a pane for session notices, warnings and SQL metadata connection
 progress/failures. It starts collapsed; **View → Layout → Show / Hide Activity Log** also toggles it.
 Use the wheel or Up/Down, Page Up/Down, Home/End while the pane has focus. **Copy** (Ctrl+C) copies
-its retained text, **Clear** removes it, and **Hide** or Escape collapses the pane. Tab returns keyboard
+its retained text, **Clear** removes it, and **×** or Escape collapses the pane. Tab returns keyboard
 input to the editor. The latest 256 entries are kept in memory, up to 8 KiB each, with UTC timestamps;
 they survive file switches but are not saved between sessions. New entries follow the bottom when
 scrolled there. This is application activity, not an unrestricted capture of every child process's output.

@@ -6593,7 +6593,7 @@ fn fold_commands_explain_when_unavailable() {
     assert!(CommandId::ALL.contains(&CommandId::CollapseCommentsImports));
     s.dispatch(Command::Open(write(d.path(), "c.rs", b"fn c() {}\n")));
     settle(&mut s, |s| s.state().view(s.state.active.unwrap()).is_some_and(|v| v.tab().source().ends_with("c.rs") && v.folds().is_some()));
-    assert!(s.context_menu().contains(&MenuEntry::Command(CommandId::Collapse)));
+    assert!(s.context_step(MenuEntry::Submenu(Submenu::Folding)).unwrap().0.contains(&MenuEntry::Command(CommandId::Collapse)));
 }
 
 #[test]
@@ -8910,10 +8910,11 @@ fn open_in_editor_goes_to_the_caret_and_compare_with_starts_lenz_diff_beside_it(
     s.dispatch(Command::Notice("Cannot start code: gone".into()));
     assert_eq!(s.status_message(), "Cannot start code: gone", "both status bars show it");
     let menu = s.context_menu();
-    for id in [CommandId::OpenInEditor, CommandId::OpenWithDefaultApp, CommandId::CompareWith, CommandId::SplitRight, CommandId::SplitDown] {
-        assert!(menu.contains(&MenuEntry::Command(id)), "{id:?}");
+    let within = |menu| s.context_step(MenuEntry::Submenu(menu)).unwrap().0;
+    for (menu, ids) in [(Submenu::File, vec![CommandId::OpenInEditor, CommandId::OpenWithDefaultApp, CommandId::CompareWith]), (Submenu::Split, vec![CommandId::SplitRight, CommandId::SplitDown])] {
+        for id in ids { assert!(within(menu).contains(&MenuEntry::Command(id)), "{id:?}"); }
     }
-    assert!(!menu.contains(&MenuEntry::Command(CommandId::Unsplit)));
+    assert!(menu.contains(&MenuEntry::Submenu(Submenu::File)) && !within(Submenu::Split).contains(&MenuEntry::Command(CommandId::Unsplit)));
     assert!(!s.toolbar().iter().any(|(id, _)| *id == CommandId::Open), "Open stays in the File menu, not the toolbar");
 }
 
@@ -10381,7 +10382,7 @@ fn two_explorer_entries_compare_with_ctrl_d() {
         std::fs::write(bin.join(name), b"").unwrap();
     }
     let exe = bin.join("lenz-code");
-    let mark_two = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
+    let mark_two = "Select two files or folders in the explorer (Ctrl+click, or Space)";
     assert_eq!(s.disabled(CommandId::CompareSelected), Some(mark_two));
     // Ctrl+click on b.rs while a.rs is highlighted: both are marked.
     s.dispatch(Command::MarkTreeRow { path: "b.rs".into(), selected: Some("a.rs".into()) });
@@ -10394,9 +10395,11 @@ fn two_explorer_entries_compare_with_ctrl_d() {
     assert_eq!(s.state().tree_marks(), ["a.rs".into()] as [std::sync::Arc<str>; 1]);
     assert_eq!(s.disabled(CommandId::CompareSelected), Some(mark_two));
     assert_eq!(s.compare_selected_launch(&exe, false).unwrap_err(), format!("Compare Selected: {mark_two}"));
-    // A third mark replaces the older; folders compare; a file with a folder is refused in Compare Selected's words.
+    // Three are a selection, not a pair; folders compare; a file with a folder is refused in Compare Selected's words.
     s.dispatch(Command::MarkTreeRow { path: "sub".into(), selected: None });
     s.dispatch(Command::MarkTreeRow { path: "other".into(), selected: None });
+    assert_eq!((s.state().tree_marks().len(), s.disabled(CommandId::CompareSelected)), (3, Some(mark_two)));
+    s.dispatch(Command::MarkTreeRow { path: "a.rs".into(), selected: None });
     assert_eq!(s.state().tree_marks(), ["sub".into(), "other".into()] as [std::sync::Arc<str>; 2]);
     assert_eq!(s.compare_selected_launch(&exe, true).unwrap().args[1..], [root.join("sub").to_string_lossy().into_owned(), root.join("other").to_string_lossy().into_owned()]);
     s.dispatch(Command::ClearTreeMarks);
@@ -10408,7 +10411,7 @@ fn two_explorer_entries_compare_with_ctrl_d() {
     settle(&mut s, |s| s.state().tree_rows().any(|r| &*r.path == "sub/x.rs"));
     s.dispatch(Command::MarkTreeRow { path: "sub/x.rs".into(), selected: Some("a.rs".into()) });
     s.dispatch(Command::ToggleDir("sub".into()));
-    assert!(s.compare_selected_launch(&exe, false).unwrap_err().ends_with("one marked entry is no longer listed"));
+    assert!(s.compare_selected_launch(&exe, false).unwrap_err().ends_with("one of them is no longer listed"));
     // A deleted file: the missing side is named.
     s.dispatch(Command::ClearTreeMarks);
     s.dispatch(Command::MarkTreeRow { path: "b.rs".into(), selected: Some("a.rs".into()) });
@@ -10806,12 +10809,12 @@ fn results_fold_all_and_the_heading_offers_its_buttons() {
     s.dispatch(Command::Search { query: "needle".into(), scope: SearchIn::Project });
     settle(&mut s, searched);
     let labels = |s: &Session| s.results_controls().into_iter().map(|(_, l)| l).collect::<Vec<_>>();
-    assert_eq!(labels(&s), ["Rerun", "Collapse", "Hide", "×"]);
+    assert_eq!(labels(&s), ["Rerun", "Collapse", "×"]);
     // Collapse folds every folder and file to the top level; Expand unfolds them all.
     s.dispatch(Command::FoldAllResults);
     let r = s.state().results().unwrap();
     assert!(r.rows().iter().all(|row| !matches!(row, Row::Hit(_))) && r.rows().len() == 2, "{:?}", r.rows());
-    assert_eq!(labels(&s), ["Rerun", "Expand", "Hide", "×"]);
+    assert_eq!(labels(&s), ["Rerun", "Expand", "×"]);
     s.dispatch(Command::FoldAllResults);
     assert_eq!(s.state().results().unwrap().rows().iter().filter(|row| matches!(row, Row::Hit(_))).count(), 3);
     s.dispatch(Command::ToggleResults);

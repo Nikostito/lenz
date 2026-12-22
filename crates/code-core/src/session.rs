@@ -317,9 +317,9 @@ pub enum Command {
     /// Create `kind` named `name` in folder `dir` (project-relative, `""` the root) and open or select it.
     CreateEntry { kind: crate::create::Kind, dir: Arc<str>, name: String },
     /// Rename or move project entry `from` (project-relative) for the typed `input`: a name, or a folder.
-    RelocateEntry { kind: crate::relocate::Kind, from: Arc<str>, input: String },
+    RelocateEntry { kind: crate::relocate::Kind, from: crate::relocate::Entries, input: String },
     /// Delete project entry `from` (project-relative), into the trash or permanently; the adapter has confirmed.
-    DeleteEntry { removal: crate::trash::Removal, from: Arc<str> },
+    DeleteEntry { removal: crate::trash::Removal, from: crate::relocate::Entries },
     /// Restore the entry this session last moved to the trash.
     RestoreDeleted,
     CopyExplorerPath { kind: PathKind },
@@ -530,9 +530,11 @@ pub enum Command {
     /// The popup as a pick list for a branch row's Compare with Branch…: Enter compares this branch's tip (fully
     /// named) with the picked one.
     CompareBranchWith(String),
-    /// Ctrl+click on explorer entry `path`: mark or unmark it for Compare Selected (`selected`, the highlighted entry,
-    /// is marked first).
+    /// Ctrl+click on explorer entry `path`: select it with the others or take it out (`selected`, the highlighted
+    /// entry, is selected first).
     MarkTreeRow { path: Arc<str>, selected: Option<Arc<str>> },
+    /// Selects the explorer rows from where the last range began (else from `selected`, the highlighted row) to `to`.
+    MarkTreeRange { selected: Option<Arc<str>>, to: Arc<str> },
     ClearTreeMarks,
     /// The popup with only the other worktrees, for Compare with Worktree….
     OpenWorktrees,
@@ -2030,11 +2032,50 @@ pub enum Rendering<'a> {
     Preview(&'a Arc<crate::markdown::Preview>),
 }
 
-/// A row of the text's context menu.
+/// A row of a context menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEntry {
     Command(CommandId),
     Separator,
+    /// Shows a submenu in the menu's place ([`Session::context_step`]).
+    Submenu(Submenu),
+    /// Back from this submenu to the menu.
+    Back(Submenu),
+}
+
+/// The submenus of the text's context menu: the commands used less often than those beside them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Submenu {
+    GoTo,
+    CopyAs,
+    Folding,
+    File,
+    Split,
+}
+
+impl Submenu {
+    /// Its row in the menu; `›` as in the application menu, where the window draws a chevron.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GoTo => "Go To ›",
+            Self::CopyAs => "Copy As ›",
+            Self::Folding => "Folding ›",
+            Self::File => "Open or Compare ›",
+            Self::Split => "Split ›",
+        }
+    }
+}
+
+impl MenuEntry {
+    /// Its text in a menu; none for a separator.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Command(id) => Some(id.label()),
+            Self::Submenu(menu) => Some(menu.label()),
+            Self::Back(_) => Some("‹ Back"),
+            Self::Separator => None,
+        }
+    }
 }
 
 /// A command as a menu shows it: its label and, when it cannot run now, why.
@@ -2074,7 +2115,8 @@ pub enum Completion {
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
     /// With the name of a remembered base that is gone (forgotten), for a notice.
     ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
-    ExplorerCopied { request: u64, result: Result<(), String> },
+    /// The first `copied` entries of the paste are done; `result` says why it stopped there, if it did.
+    ExplorerCopied { request: u64, copied: usize, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
     ClipboardTextReady { ticket: ClipboardTicket, text: String },
     CsvPrepared(csv_work::Reply),
@@ -2487,8 +2529,10 @@ pub struct State {
     pub(crate) branches: Option<crate::branches::BranchesView>,
     /// The popup's branch folders opened this run, by section and name (`feature`); kept while it is closed.
     pub(crate) branch_folders: Vec<(&'static str, String)>,
-    /// Explorer entries marked for Compare Selected (Ctrl+click), oldest first; at most two.
+    /// The explorer's selected entries, in the order they were selected.
     pub(crate) tree_marks: Vec<Arc<str>>,
+    /// Where the explorer's last range began, and its other end.
+    pub(crate) tree_range: Option<(Arc<str>, Arc<str>)>,
     /// The running checkout's request, the refused one's dialog, and the files a Smart Checkout left in conflict.
     pub(crate) checkout_running: Option<u64>,
     pub(crate) checkout_problem: Option<crate::branches::CheckoutProblem>,
@@ -3830,7 +3874,7 @@ pub struct Session {
     project_query: Option<project_search::ProjectQuery>,
     syntax_scan: Option<project_syntax::Work>,
     explorer_copy: Option<explorer_work::CopyWork>,
-    explorer_clipboard: Option<PathBuf>,
+    explorer_clipboard: Vec<PathBuf>,
     #[cfg(any(test, feature = "test-support"))]
     skip_desktop_file_clipboard: bool,
     file_clipboard: explorer_work::ClipboardWork,
@@ -3914,7 +3958,7 @@ pub struct Session {
     interrupted: bool,
     /// The home trash deletions go to (none: only a mount's own trash), and what this session put there, last last.
     trash_home: Option<PathBuf>,
-    trashed: Vec<crate::trash::Trashed>,
+    trashed: Vec<Vec<crate::trash::Trashed>>,
     /// The open folder with its links resolved, which folder trust is decided on.
     project_real: Option<PathBuf>,
     /// The home folder, for which Trust Parent Folder is never offered.
@@ -4039,7 +4083,7 @@ pub struct Session {
 
 /// Why Compare Selected cannot run yet, in words for both frontends.
 const DOCUMENTATION: &str = "Documentation";
-const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
+const MARK_TWO: &str = "Select two files or folders in the explorer (Ctrl+click, or Space)";
 
 /// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`. Installed, it is
 /// `lenz-diff`; in a Cargo build folder (marked by Cargo's `CACHEDIR.TAG` above the profile folder), where `lenz-code`
@@ -4205,6 +4249,7 @@ impl Session {
                 branches: None,
                 branch_folders: Vec::new(),
                 tree_marks: Vec::new(),
+                tree_range: None,
                 checkout_running: None,
                 checkout_problem: None,
                 trust_prompt: None,
@@ -4223,7 +4268,7 @@ impl Session {
             project_query: None,
             syntax_scan: None,
             explorer_copy: None,
-            explorer_clipboard: None,
+            explorer_clipboard: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             skip_desktop_file_clipboard: false,
             file_clipboard: Default::default(),
@@ -4434,6 +4479,7 @@ impl Session {
         for entry in entries {
             match entry {
                 MenuEntry::Command(id) if self.state.hidden(id) => {}
+                MenuEntry::Submenu(menu) if self.submenu_commands(menu).is_empty() => {}
                 MenuEntry::Separator if out.last().is_none_or(|e| matches!(e, MenuEntry::Separator)) => {}
                 entry => out.push(entry),
             }
@@ -4682,9 +4728,9 @@ impl Session {
             CommandId::Animations => (!self.state.animates).then_some("The terminal has no animations"),
             CommandId::CanvasSheet => None,
             CommandId::InlayTypes | CommandId::InlayParameters | CommandId::SemanticHighlighting => None,
-            CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath => self.explorer_path().is_none().then_some("Highlight a file or folder in the explorer"),
-            CommandId::CopyExplorerEntry => self.relocate_target().is_none().then_some("Highlight a file or folder in the explorer"),
-            CommandId::PasteExplorerEntry => if self.explorer_copy.is_some() { Some("A file copy is running") } else if self.state.project.is_none() { Some("Open a project folder first") } else { self.explorer_clipboard.is_none().then_some("Copy a file or folder in the explorer first") },
+            CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath => self.explorer_paths().is_empty().then_some("Highlight a file or folder in the explorer"),
+            CommandId::CopyExplorerEntry => self.explorer_targets().is_empty().then_some("Highlight a file or folder in the explorer"),
+            CommandId::PasteExplorerEntry => if self.explorer_copy.is_some() { Some("A file copy is running") } else if self.state.project.is_none() { Some("Open a project folder first") } else { self.explorer_clipboard.is_empty().then_some("Copy a file or folder in the explorer first") },
             CommandId::CancelExplorerCopy => self.explorer_copy.is_none().then_some("No file copy is running"),
             CommandId::ExplorerHistory => self.explorer_history_disabled(),
             CommandId::CopyPath => match self.state.active() { None => Some("No file is open"), Some(t) if t.untitled() => Some(UNTITLED_NO_FILE), Some(_) => None },
@@ -4719,7 +4765,7 @@ impl Session {
             CommandId::ResolveExternalChange => self.resolve_external_disabled(),
             CommandId::CloseSavedComparison => self.state.comparison.is_none().then_some("No saved comparison is open"),
             CommandId::CompareWith => (self.state.active().is_none() && self.state.project.is_none()).then_some("No file or folder is open"),
-            CommandId::CompareSelected => (self.state.tree_marks.len() < 2).then_some(MARK_TWO),
+            CommandId::CompareSelected => (self.state.tree_marks.len() != 2).then_some(MARK_TWO),
             CommandId::GoToTest => match self.state.active() {
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
@@ -4752,7 +4798,11 @@ impl Session {
             CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently
                 if self.state.project.is_none() => Some("No folder is open"),
             CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently
-                => self.relocate_target().is_none().then_some("Highlight a file or folder in the explorer"),
+                => match self.explorer_targets().len() {
+                    0 => Some("Highlight a file or folder in the explorer"),
+                    1 => None,
+                    _ => (id == CommandId::RenameExplorerEntry).then_some("Rename one file or folder at a time"),
+                },
             CommandId::RestoreDeleted => self.trashed.is_empty().then_some("Nothing was moved to the trash in this session"),
             CommandId::RecoverDrafts if self.recovery.offers().is_empty() => Some("No recovered drafts are offered"),
             CommandId::RecoverDrafts => self.restore_workspace.then_some(recovery_work::RESTORING),
@@ -5310,7 +5360,8 @@ impl Session {
     /// only its path and its place in the explorer. Then opening elsewhere, comparing and splitting.
     pub fn context_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.context_menu_entries()) }
     fn context_menu_entries(&self) -> Vec<MenuEntry> {
-        use MenuEntry::{Command as C, Separator};
+        use self::Submenu as Go;
+        use MenuEntry::{Command as C, Separator, Submenu};
         let tab = self.state.active();
         if tab.is_some_and(|tab| tab.csv.is_some()) {
             return [CommandId::Copy, CommandId::CsvEditCell, CommandId::CsvFilter, CommandId::CsvClearFilter, CommandId::CsvSort, CommandId::CsvHeader, CommandId::CsvMoveLeft, CommandId::CsvMoveRight, CommandId::CsvDropColumn, CommandId::CsvTable].into_iter().map(C).collect();
@@ -5318,9 +5369,8 @@ impl Session {
         let text = tab.is_some_and(|t| t.loaded) && !matches!(self.state.rendering(), Some(Rendering::Preview(_) | Rendering::Pending));
         let mut entries = Vec::new();
         if text {
-            entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
-            entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
-            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::AskClaudeAboutThis)]);
+            entries.extend([C(CommandId::Definition), C(CommandId::PeekDefinition), C(CommandId::Usages), C(CommandId::Documentation), C(CommandId::RenameSymbol), Submenu(Go::GoTo)]);
+            entries.extend([Separator, C(CommandId::Copy), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), Submenu(Go::CopyAs), C(CommandId::SendSelectionToTerminal), C(CommandId::AskClaudeAboutThis)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
                 entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
@@ -5330,7 +5380,6 @@ impl Session {
                 entries.push(C(CommandId::CopyPathLine));
             }
         }
-        entries.push(C(CommandId::LocateFile));
         // Running tests leads the menu for a Ruby test (the one clicked: the click moved the caret) or source file.
         if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
             let mut run = Vec::new();
@@ -5340,11 +5389,12 @@ impl Session {
         }
         if text {
             match tab.is_some_and(|t| t.annotating()) {
-                true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations)]),
+                true => entries.extend([Separator, C(CommandId::ShowCommit), C(CommandId::ShowCommitDiff), C(CommandId::CopyRevision), C(CommandId::CloseAnnotations), Separator]),
                 false => entries.extend([Separator, C(CommandId::AnnotateBlame)]),
             }
-        }
-        entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
+            entries.push(Submenu(Go::Folding));
+        } else { entries.push(Separator); }
+        entries.push(Submenu(Go::File));
         // Selected code leads with the agent, whose entry is near the end otherwise. Hidden with AI off, the separator too.
         let ask = C(CommandId::AskClaudeAboutThis);
         if text && !self.state.hidden(CommandId::AskClaudeAboutThis) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
@@ -5353,14 +5403,41 @@ impl Session {
         }
         #[cfg(feature = "ai")]
         if self.state.canvas_source().is_some() { entries.splice(0..0, [C(CommandId::ShowAsCanvas), Separator]); }
-        entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
+        entries.push(Submenu(Go::Split));
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
             entries.push(C(CommandId::PreviewBeside));
         }
-        if self.state.settings.split.is_some() {
-            entries.push(C(CommandId::Unsplit));
-        }
+        if text { entries.push(C(CommandId::ReadOnlyMode)); }
         entries
+    }
+
+    /// The commands of a submenu of [`Self::context_menu`], without the hidden ones.
+    fn submenu_commands(&self, menu: Submenu) -> Vec<MenuEntry> {
+        use MenuEntry::{Command as C, Separator};
+        let mut entries = match menu {
+            Submenu::GoTo => vec![C(CommandId::TypeDefinition), C(CommandId::Implementation), C(CommandId::GoToSuper), Separator, C(CommandId::CallHierarchy), C(CommandId::TypeHierarchy)],
+            Submenu::CopyAs => vec![C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)],
+            Submenu::Folding => vec![C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)],
+            Submenu::File => vec![C(CommandId::LocateFile), C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), Separator,
+                C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison), C(CommandId::ResolveExternalChange)],
+            Submenu::Split => vec![C(CommandId::SplitRight), C(CommandId::SplitDown)],
+        };
+        if menu == Submenu::Split && self.state.settings.split.is_some() { entries.push(C(CommandId::Unsplit)); }
+        self.shown_entries(entries)
+    }
+
+    /// The menu that choosing `entry` puts in the open menu's place, and its row to highlight; none for an entry
+    /// that runs or does nothing.
+    pub fn context_step(&self, entry: MenuEntry) -> Option<(Vec<MenuEntry>, usize)> {
+        match entry {
+            MenuEntry::Submenu(menu) => Some(([MenuEntry::Back(menu)].into_iter().chain(self.submenu_commands(menu)).collect(), 1)),
+            MenuEntry::Back(menu) => {
+                let entries = self.context_menu();
+                let at = entries.iter().position(|e| *e == MenuEntry::Submenu(menu)).unwrap_or(0);
+                Some((entries, at))
+            }
+            MenuEntry::Command(_) | MenuEntry::Separator => None,
+        }
     }
 
     /// The menu of Move Agent Panel….
@@ -5650,13 +5727,13 @@ impl Session {
         Ok(lenz_content::open::Launch { program, args: args.to_vec(), cwd })
     }
 
-    /// Compare Selected (Ctrl+D): Lenz Diff on the two explorer entries marked, while both are still listed.
+    /// Compare Selected (Ctrl+D): Lenz Diff on the two explorer entries selected, while both are still listed.
     pub fn compare_selected_launch(&self, exe: &Path, terminal: bool) -> Result<lenz_content::open::Launch, String> {
         // Checked now: a marked entry may have been collapsed away, deleted or renamed since.
         let listed = |m: &Arc<str>| self.state.tree_rows().any(|r| r.path == *m);
         let [a, b] = self.state.tree_marks.as_slice() else { return Err(format!("Compare Selected: {MARK_TWO}")) };
         if !listed(a) || !listed(b) {
-            return Err(format!("Compare Selected: {MARK_TWO}; one marked entry is no longer listed"));
+            return Err(format!("Compare Selected: {MARK_TWO}; one of them is no longer listed"));
         }
         let source = |row: &str| self.compare_source(Some(row)).map_err(|e| format!("Compare Selected: {e}"));
         let (left, right) = (source(a)?, source(b)?);
@@ -6066,8 +6143,8 @@ impl Session {
             Command::PasteExplorerEntry { request, name } => self.paste_explorer_entry(request, name),
             Command::CancelExplorerCopy => self.cancel_explorer_copy(),
             Command::CreateEntry { kind, dir, name } => self.create_entry(kind, dir.to_string(), name),
-            Command::RelocateEntry { kind, from, input } => self.relocate_entry(kind, from.to_string(), input),
-            Command::DeleteEntry { removal, from } => self.delete_entry(removal, from.to_string()),
+            Command::RelocateEntry { kind, from, input } => self.relocate_entry(kind, from, input),
+            Command::DeleteEntry { removal, from } => self.delete_entry(removal, from),
             Command::RestoreDeleted => self.restore_deleted(),
             Command::ShowRecoveredDrafts => self.show_recovered_drafts(),
             Command::ChooseRecoveredDraft { ticket, choice } => self.choose_recovered_draft(ticket, choice),
@@ -6788,10 +6865,11 @@ impl Session {
             }
             Command::MarkTreeRow { path, selected } => {
                 if path.contains("://") {
-                    self.state.messages.push("Compare Selected: this entry has no file on disk".into());
+                    self.state.messages.push("This entry has no file on disk, so it cannot be selected with others".into());
                     return repaint;
                 }
                 let selected = selected.filter(|s| !s.contains("://"));
+                self.state.tree_range = None;
                 let marks = &mut self.state.tree_marks;
                 if let Some(at) = marks.iter().position(|m| *m == path) {
                     marks.remove(at);
@@ -6801,13 +6879,27 @@ impl Session {
                         marks.push(sel);
                     }
                     marks.push(path);
-                    if marks.len() > 2 {
-                        marks.remove(0);
-                    }
                 }
                 repaint
             }
-            Command::ClearTreeMarks => Effect { repaint: !std::mem::take(&mut self.state.tree_marks).is_empty(), copy: None, ..Effect::default() },
+            Command::MarkTreeRange { selected, to } => {
+                let start = match self.state.tree_range.take() {
+                    Some((start, end)) if Some(&end) == selected.as_ref() => start,
+                    _ => selected.unwrap_or_else(|| to.clone()),
+                };
+                let at = |path: &Arc<str>| self.state.tree_rows().position(|r| r.path == *path);
+                let Some(end) = at(&to) else { return Effect::default() };
+                let (first, last) = at(&start).map_or((end, end), |start| (start.min(end), start.max(end)));
+                let marks = self.state.tree_rows().skip(first).take(last - first + 1).map(|r| r.path.clone())
+                    .filter(|path| !path.contains("://") && !self.state.archive_tree.is_virtual(path)).collect();
+                self.state.tree_marks = marks;
+                self.state.tree_range = Some((start, to));
+                repaint
+            }
+            Command::ClearTreeMarks => {
+                self.state.tree_range = None;
+                Effect { repaint: !std::mem::take(&mut self.state.tree_marks).is_empty(), copy: None, ..Effect::default() }
+            }
             Command::Checkout(target) => self.prepare_transition(transition_work::Transition::Checkout(crate::branches::Retry::Checkout(target), lenz_content::branches::Mode::Normal)),
             Command::CheckoutChoice(choice) => {
                 use crate::branches::CheckoutChoice as C;
@@ -8516,7 +8608,7 @@ impl Session {
                 effect.repaint |= self.test_run_wake(id).repaint;
                 effect
             }
-            Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),
+            Completion::ExplorerCopied { request, copied, result } => self.explorer_copied(request, copied, result),
             Completion::FileClipboard { request, result } => self.file_clipboard_finished(request, result),
             Completion::ClipboardTextReady { ticket, text } => self.clipboard_text_ready(ticket, text),
             Completion::CsvPrepared(reply) => self.csv_prepared(reply),
@@ -10888,7 +10980,7 @@ impl Session {
         use crate::navigation::Scope as S;
         let Some(n) = &self.state.navigation else { return String::new() };
         // A background refresh keeps the shown rows and their count: only an empty list waits on "Searching…".
-        let mut parts = vec![if n.pending && n.rows.is_empty() { "Searching…".into() } else if n.rows.is_empty() { "No matches".into() } else if n.matched > crate::navigation::LIMIT { format!("Best {} results — type to narrow", n.rows.len()) } else { format!("{} results", n.rows.len()) }];
+        let mut parts = vec![if n.pending && n.rows.is_empty() { "Searching…".into() } else if n.rows.is_empty() { "No matches".into() } else if n.scope == S::Actions { results_header::count(n.rows.len(), "action") } else if n.matched > crate::navigation::LIMIT { format!("Best {} results — type to narrow", n.rows.len()) } else { results_header::count(n.rows.len(), "result") }];
         if matches!(n.scope, S::All | S::Files | S::Symbols) {
             match &self.state.project {
                 None => parts.push("Open a folder to search project files and symbols".into()),
@@ -10909,7 +11001,7 @@ impl Session {
         }
         if n.scope == S::Symbols && n.query.is_empty() { parts.push("Type a symbol name".into()); }
         if let Some(message) = &n.message { parts.push(message.clone()); }
-        if n.scope == S::Recent { parts.push("Recent files · F6 forgets".into()); }
+        if n.scope == S::Recent { parts.push("F6 forgets".into()); }
         parts.join(" · ")
     }
 
@@ -10934,8 +11026,8 @@ impl Session {
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
         };
-        // Recent files are bounded to fifty entries; populate immediately for Ctrl-E followed by Enter.
-        if scope == navigation::Scope::Recent {
+        // Recent files and actions are few: listed at once, so that a name typed and Enter right after it runs.
+        if matches!(scope, navigation::Scope::Recent | navigation::Scope::Actions) {
             let found = navigation::rank(snapshot, scope, &query, || true);
             self.complete(Completion::Navigation {request,files,indexed,found});
             return;

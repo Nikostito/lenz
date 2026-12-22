@@ -4,6 +4,56 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## The desktop apps' new frame and interface font — 2026-12-22
+
+The three desktop apps draw their bars, lists and dialogs in an embedded sans font and code in the user's monospace
+font. Release builds against 0.0.33 on one Linux machine, private X display, software rendering; medians.
+
+| Workload | 0.0.33 | Now |
+| --- | ---: | ---: |
+| Lenz Diff, launch to first paint | 107 ms | 100 ms |
+| Lenz Diff, memory after it | 212.2 MiB | 212.5 MiB |
+| Lenz Code, warm launch to readable (24 launches) | 184.5 ms | 155.8 ms |
+| Lenz Code, fresh launch to readable (24 launches) | 181.9 ms | 154.5 ms |
+| Lenz Code, ten tabs and an inventory, settled | 239.0 MiB | 217.0 MiB |
+| the same, peak | 278.9 MiB | 249.8 MiB |
+| Lenz SQL, launch to code on screen (8 launches) | 241.7 ms | 145.3 ms |
+| Lenz SQL, memory after it | 242.6 MiB | 244.0 MiB |
+| Lenz SQL, CPU for a run and 150 rows of cursor movement | 17.1 s | 15.3 s |
+
+- **Finding the fonts is the launch's cost on Linux.** The first text drawn in a family makes the text system look the family
+  up, and each fallback family again. `lenz_gpui::ui::prewarm` asks for the two fonts before the window opens, and interface
+  labels use only letters the embedded font has (other signs come from the icon font), so no fallback is looked up.
+- **Undo, redo and save in Lenz Code** moved between frames from run to run in both builds (undo 2.2–10.6 ms, save
+  4.9–13.6 ms over three runs each), so the runs show no difference. Edits took 14.0–15.9 ms in both.
+- **After the interface font became Inter**, with icons in the menus and a status bar of fixed widths, Lenz Code was measured
+  once more against 0.0.33 (12 launches each, medians): warm launch 186.8 ms before and 139.8 ms now, fresh launch 191.7 and
+  140.0 ms, ten tabs and an inventory 246.3 and 217.7 MiB settled, 277.3 and 249.0 MiB at the peak. Editing latency was not
+  measured again.
+- Not measured: GPU rendering and macOS.
+
+## The terminal apps' new frame — 2026-12-22
+
+The three terminal apps got one top bar, headings without boxes, one status bar and one look for dialogs. Release builds against the commit
+before the change, on one Linux machine in an owned PTY, times to the PTY's bytes; medians.
+
+| Workload | Before | Now |
+| --- | ---: | ---: |
+| Lenz Diff, a repository, launch to first comparison text (4 launches) | 8.5 ms | 9.2 ms |
+| the same, memory | 12.8 MiB | 13.0 MiB |
+| Lenz Diff, two texts of 100,000 lines all different, peak | 398.7 MiB | 397.3 MiB |
+| Lenz Code, launch to first text (3 and 5 launches) | 13.1 ms | 14.2 ms |
+| Lenz Code, key to first byte | 0.61 ms | 0.65 ms |
+| Lenz Code, peak | 65.3 MiB | 62.3 MiB |
+| Lenz SQL, launch to first text (5 launches) | 6.2 ms | 6.8 ms |
+| Lenz SQL, key to first byte, editor and grid | 0.76, 0.72 ms | 0.92, 0.78 ms |
+| Lenz SQL, memory after a run | 42.9 MiB | 43.7 MiB |
+
+- The differences are at most about a millisecond and a mebibyte, and the ranges of the runs overlap for every time.
+- **Memory a few seconds after the 100,000-line comparison** was about 52 MiB in two of the old build's four runs and about 400 MiB in the
+  other two, and 51–55 MiB in the new build's four. Four runs are too few to call that an improvement; the peaks agree.
+- Not measured: a long stress of Lenz SQL's new frame, a terminal's own painting, macOS and Windows.
+
 ## Now and After, the map and the way between them — 2026-12-20
 
 Lenz Code at `08abf8b8` against `b5792d12`, the commit before a canvas had states, maps and a key to its signs. Release test builds on one

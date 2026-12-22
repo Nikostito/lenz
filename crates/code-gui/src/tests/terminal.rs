@@ -37,7 +37,7 @@ fn gui_terminal_rename_menu_edits_only_the_captured_tab(cx: &mut TestAppContext)
         r.dispatch(Command::Terminal(code_core::terminal::Command::Rename { id, label: "界界".into() }),cx);
         let layout = r.terminal_layout(Panel::Shells).unwrap();
         let (bounds,_,label,_) = layout.tabs.iter().find(|(_,tab,_,_)| *tab == id).unwrap();
-        assert!(f32::from(bounds.size.width) >= (lenz_content::wrap::width(label) + 2) as f32 * r.char_w, "wide names fit in their tab without clipping");
+        assert!(f32::from(bounds.size.width) >= r.ui.width(label, ui_size(), false) + ui_scale(20.0) - 0.01, "wide names fit in their tab without clipping");
     });
     assert_eq!(f.view.read_with(&v, |r,_| source_text(r)), "keep\n");
     assert_eq!(std::fs::read(f.dir.path().join("keep.txt")).unwrap(), b"keep\n");
@@ -203,9 +203,9 @@ fn gui_terminal_tab_and_explorer_drags_quote_saved_paths_without_execution(cx: &
         let (from,to) = f.view.read_with(&v,|r,_| {
             let from = if tree {
                 let index = r.session.state().tree_rows().position(|row| &*row.path == "a ' quoted.txt").unwrap();
-                (80.0,toolbar_h()+line_h()*(index.saturating_sub(r.tree_scroll) as f32+1.5))
+                (80.0,body_top() + tree_h() * (index.saturating_sub(r.tree_scroll) as f32 + 0.5))
             } else {
-                let (a,b,_) = r.tab_hits[0]; ((a+b)*0.5,toolbar_h()+line_h()*0.5)
+                let (a,b,_) = r.tab_hits[0]; ((a+b)*0.5,toolbar_h() + tabs_h() * 0.5)
             };
             let to = r.terminal_layout(Panel::Shells).unwrap().grid.center();
             (from,(f32::from(to.x),f32::from(to.y)))
@@ -545,6 +545,12 @@ fn gui_terminal_close_and_stop_ask_their_own_question_and_a_newer_one_replaces_i
         Some(Modal::StatusDetails { title, kind: kind @ Details::Terminal { ticket }, .. }) => (title.to_string(), r.details_labels(*kind), *ticket),
         _ => panic!("terminal confirmation expected"),
     });
+    // The shown terminal's tab ends in its own ×; the heading's × hides the panel and leaves the terminal running.
+    let (tab, close) = (f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Shells).unwrap().tabs[0].0), button(&v, CommandId::CloseTerminal));
+    assert!(tab.contains(&close) && close.x > tab.center().x && !tab.contains(&button(&v, CommandId::ShowTerminal)));
+    v.simulate_click(button(&v, CommandId::ShowTerminal), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Shells).is_none() && r.modal.is_none() && r.session.state().terminal().tabs()[0].running()));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Terminal(code_core::terminal::Command::Show(Panel::Shells)), cx)); draw(&mut v);
     // Closing a running tab asks about closing it, not stopping it.
     v.simulate_click(button(&v,CommandId::CloseTerminal),Modifiers::default());
     let (title, labels, first) = dialog(&v);
@@ -614,7 +620,7 @@ fn gui_terminal_top_edge_drags_its_height_and_menu_steps_it(cx: &mut TestAppCont
     f.view.read_with(&v, |r, _| {
         let (_, available) = r.terminal_room();
         assert!(r.terminal_height() <= available - 3.0 * line_h() + 0.5);
-        assert!(r.body_bottom() - (toolbar_h() + line_h()) >= 3.0 * line_h() - 0.5);
+        assert!(r.body_bottom() - body_top() >= 3.0 * line_h() - 0.5);
     });
     let top = f.view.read_with(&v, |r, _| f32::from(r.terminal_layout(Panel::Shells).unwrap().bounds.top()));
     drag(&mut v, (x, top + 1.0), (x, 599.0)); draw(&mut v);

@@ -37,7 +37,6 @@ pub(crate) enum Focus {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
-    Commands,
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
     Menu(Option<CommandGroup>),
     LanguageServer,
@@ -62,10 +61,10 @@ pub(crate) enum Prompt {
     /// New File / New Folder: the name to create in the explorer's folder (`dir`, project-relative).
     Create { kind: code_core::create::Kind, dir: String },
     /// Rename / Move: the new name or folder for explorer entry `from` (project-relative).
-    Relocate { kind: code_core::relocate::Kind, from: String },
+    Relocate { kind: code_core::relocate::Kind, from: code_core::relocate::Entries },
     PasteEntry(code_core::session::PasteEntry),
     /// Delete: confirm removing explorer entry `from` (project-relative), into the trash or permanently.
-    ConfirmDelete { removal: code_core::trash::Removal, from: String },
+    ConfirmDelete { removal: code_core::trash::Removal, from: code_core::relocate::Entries },
     /// Compare With: the other file or folder for this one.
     Compare(PathBuf),
     WorkspaceRoot,
@@ -156,6 +155,8 @@ pub(crate) struct Choice {
 #[derive(Clone)]
 pub(crate) enum ChoiceTarget {
     Action(CommandId),
+    /// A context menu's submenu, or back from one.
+    Context(MenuEntry),
     Information,
     ServerRuntime(Option<PathBuf>),
     Path(PathBuf),
@@ -249,6 +250,8 @@ pub(crate) struct App {
     pub project_request: Option<code_core::projects::Action>,
     /// Where this view draws while it shares the terminal with other projects (see [`crate::projects`]).
     pub(crate) offscreen: Option<ratatui::Terminal<ratatui::backend::TestBackend>>,
+    /// What a host puts into this view, empty in Lenz Code itself.
+    pub(crate) host: crate::host::Parts,
     /// The Open Folder prompt's suggestions for the input last typed.
     folder_suggestions: std::cell::RefCell<Option<(String, Vec<PathBuf>)>>,
     pub copy: Option<String>,
@@ -341,6 +344,7 @@ impl App {
             new_view_root: None,
             project_request: None,
             offscreen: None,
+            host: Default::default(),
             folder_suggestions: Default::default(),
             copy: None,
             copy_ticket: None,
@@ -749,7 +753,7 @@ impl App {
         self.run_command(id);
     }
 
-    fn run_command(&mut self, id: CommandId) {
+    pub(crate) fn run_command(&mut self, id: CommandId) {
         if id == CommandId::PasteTerminalPath && let Some(command) = self.terminal_path_target.take() {
             if let Some(why) = self.session.disabled(id) { return self.dispatch(Command::Notice(why.into())); }
             match command {
@@ -982,6 +986,7 @@ impl App {
                 None => return self.dispatch(Command::Notice("No folder is open".into())),
             },
             InterfaceAction::PasteExplorerEntry => match self.session.paste_entry_request() {
+                Ok(request) if request.several() => return self.dispatch(Command::PasteExplorerEntry { request, name: String::new() }),
                 Ok(request) => Prompt::PasteEntry(request),
                 Err(why) => return self.dispatch(Command::Notice(why.into())),
             },
@@ -992,11 +997,11 @@ impl App {
                 }
                 return;
             }
-            InterfaceAction::Relocate(kind) => match self.session.relocate_target() {
+            InterfaceAction::Relocate(kind) => match Some(self.session.explorer_targets()).filter(|from| !from.is_empty()) {
                 Some(from) => Prompt::Relocate { kind, from },
                 None => return self.dispatch(Command::Notice("Highlight a file or folder in the explorer".into())),
             },
-            InterfaceAction::ConfirmDelete(removal) => match self.session.relocate_target() {
+            InterfaceAction::ConfirmDelete(removal) => match Some(self.session.explorer_targets()).filter(|from| !from.is_empty()) {
                 Some(from) => Prompt::ConfirmDelete { removal, from },
                 None => return self.dispatch(Command::Notice("Highlight a file or folder in the explorer".into())),
             },
@@ -1278,7 +1283,7 @@ impl App {
             modal.at = at;
         }
     }
-    fn open_navigation(&mut self, scope: Scope) {
+    pub(crate) fn open_navigation(&mut self, scope: Scope) {
         self.close_modal();
         self.prompt(Prompt::Navigation);
         self.dispatch(Command::SearchEverywhere {
@@ -1297,17 +1302,7 @@ impl App {
         self.dispatch(Command::SearchEverywhere { scope, query });
     }
     fn modal_visible_rows(&self) -> usize {
-        let height = self.layout.modal_rows.height as usize;
-        if self
-            .modal
-            .as_ref()
-            .is_some_and(|m| m.kind == Prompt::Navigation)
-            && height >= 4
-        {
-            height / 2
-        } else {
-            height.max(1)
-        }
+        (self.layout.modal_rows.height as usize).max(1)
     }
     fn modal_len(&self) -> usize {
         if self
@@ -1324,6 +1319,8 @@ impl App {
         }
     }
     fn accept_navigation(&mut self, revision: u64, index: usize) {
+        // a heading names no row
+        let Some(&index) = self.navigation_order().get(index) else { return };
         let Some(chosen) = self.session.navigation_choice(revision, index) else {
             return;
         };
@@ -1436,6 +1433,7 @@ impl App {
                         disabled: self.session.disabled(*id),
                         target: ChoiceTarget::Action(*id),
                     }),
+                    MenuEntry::Submenu(_) | MenuEntry::Back(_) => entry.label().map(|label| simple(label.into(), ChoiceTarget::Context(*entry))),
                     MenuEntry::Separator => None,
                 })
                 .collect(),
@@ -1484,23 +1482,6 @@ impl App {
                         MenuTarget::Run(id) => ChoiceTarget::Action(id),
                         _ => ChoiceTarget::Information,
                     },
-                })
-                .collect(),
-            Prompt::Commands => self
-                .session
-                .command_menu()
-                .into_iter()
-                .map(|a| Choice {
-                    label: format!(
-                        "{}: {}{}",
-                        a.id.group().label(),
-                        code_core::chrome::toggle_mark(a.on),
-                        a.label
-                    ),
-                    detail: a.disabled.map(str::to_owned),
-                    section: None,
-                    disabled: a.disabled,
-                    target: ChoiceTarget::Action(a.id),
                 })
                 .collect(),
             Prompt::Keymap => self
@@ -1619,7 +1600,6 @@ impl App {
         self.modal.as_ref().map_or_else(String::new, |m| {
             match &m.kind {
                 Prompt::LanguageServer => "Language server status · ↑↓ scroll · Enter runs action",
-                Prompt::Commands => "Commands · type to filter",
                 Prompt::Context { .. } | Prompt::Menu(_) => "",
                 Prompt::Open => "Open file · enter path",
                 Prompt::WorkspaceInput { rename: true } => "Rename symbol · new name · Enter previews · Esc cancels",
@@ -1672,7 +1652,7 @@ impl App {
                     );
                 }
                 Prompt::Siblings { .. } => "Breadcrumb entries",
-                Prompt::Help => "Reader help",
+                Prompt::Help => "Help",
                 Prompt::Details { title, .. } => title,
                 Prompt::Branches => {
                     let Some(b) = self.session.state().branches() else { return String::new() };
@@ -2038,6 +2018,11 @@ impl App {
         }
         // As in the GUI: Left or Escape goes back from a group to the groups, Right opens a group.
         match (&kind, key.code) {
+            (Prompt::Context { x, y, entries }, KeyCode::Left | KeyCode::Esc) if matches!(entries.first(), Some(MenuEntry::Back(_))) => return self.step_context(entries[0], *x, *y),
+            (Prompt::Context { .. }, KeyCode::Right) => {
+                if self.modal.as_ref().and_then(|m| self.choices().get(m.at).map(|c| c.target.clone())).is_some_and(|t| matches!(t, ChoiceTarget::Context(MenuEntry::Submenu(_)))) { self.accept(); }
+                return;
+            }
             (Prompt::Menu(Some(group)), KeyCode::Left | KeyCode::Esc) => {
                 let parent = group.menu_parent();
                 let at = self.session.menu(parent).iter().position(|row| row.target == MenuTarget::Group(*group)).unwrap_or(0);
@@ -2123,7 +2108,7 @@ impl App {
             }
         }
         if alt && matches!(key.code, KeyCode::Home | KeyCode::End)
-            && matches!(kind, Prompt::Navigation | Prompt::Commands | Prompt::Branches | Prompt::Declarations | Prompt::Symbols | Prompt::Places(_) | Prompt::Keymap | Prompt::ScratchFiles(_) | Prompt::ServerRuntime | Prompt::Siblings { .. } | Prompt::Themes | Prompt::RecentRoots | Prompt::LanguageServer | Prompt::Menu(_) | Prompt::Context { .. } | Prompt::BranchMenu { .. })
+            && matches!(kind, Prompt::Navigation | Prompt::Branches | Prompt::Declarations | Prompt::Symbols | Prompt::Places(_) | Prompt::Keymap | Prompt::ScratchFiles(_) | Prompt::ServerRuntime | Prompt::Siblings { .. } | Prompt::Themes | Prompt::RecentRoots | Prompt::LanguageServer | Prompt::Menu(_) | Prompt::Context { .. } | Prompt::BranchMenu { .. })
         {
             let count = self.modal_len();
             if let Some(modal) = self.modal.as_mut() {
@@ -2243,8 +2228,6 @@ impl App {
                 let height = self.layout.modal_rows.height;
                 let page = if kind == Prompt::Themes {
                     8
-                } else if kind == Prompt::Navigation && height >= 4 {
-                    height / 2
                 } else {
                     height
                 };
@@ -2354,7 +2337,7 @@ impl App {
     }
     fn accept(&mut self) {
         let Some(m) = self.modal.as_ref() else { return };
-        if matches!(m.kind, Prompt::Commands | Prompt::Menu(_) | Prompt::LanguageServer) && self.choices().get(m.at).is_some_and(|c| c.disabled.is_some()) { return; }
+        if matches!(m.kind, Prompt::Menu(_) | Prompt::LanguageServer) && self.choices().get(m.at).is_some_and(|c| c.disabled.is_some()) { return; }
         let (kind, input, secondary, at) =
             (m.kind.clone(), m.input.clone(), m.secondary.clone(), m.at);
         match kind {
@@ -2377,8 +2360,9 @@ impl App {
                 Some(MenuTarget::AllCommands) => self.open_navigation(Scope::Actions),
                 Some(MenuTarget::Separator) | None => {}
             },
-            Prompt::Context { .. } => {
+            Prompt::Context { x, y, .. } => {
                 let choice = self.choices().get(at).cloned();
+                if let Some(Choice { target: ChoiceTarget::Context(entry), .. }) = choice { return self.step_context(entry, x, y); }
                 let terminal_path = self.terminal_path_target.take();
                 self.close_modal();
                 if let Some(Choice {
@@ -2441,7 +2425,7 @@ impl App {
                 }
                 None => {
                     self.close_modal();
-                    self.dispatch(Command::DeleteEntry { removal, from: from.into() });
+                    self.dispatch(Command::DeleteEntry { removal, from });
                 }
             },
             Prompt::PasteEntry(request) => match self.session.paste_entry_refusal(&request, input.trim()) {
@@ -2454,7 +2438,7 @@ impl App {
                 }
                 None => {
                     self.close_modal();
-                    self.dispatch(Command::RelocateEntry { kind, from: from.into(), input });
+                    self.dispatch(Command::RelocateEntry { kind, from, input });
                 }
             },
             Prompt::Create { kind, dir } => {
@@ -2651,7 +2635,7 @@ impl App {
                 };
                 self.close_modal();
                 match choice.target {
-                    ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
+                    ChoiceTarget::Context(_) | ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
                     ChoiceTarget::Action(id) => self.run(id),
                     // Asks where when this tab already has a project open.
                     ChoiceTarget::Path(path) if kind == Prompt::RecentRoots => self.dispatch(Command::OpenProject(path)),
@@ -3016,7 +3000,7 @@ impl App {
         }
         let action = match (key.code, ctrl, shift, alt) {
             (KeyCode::F(10), _, _, _) | (KeyCode::Char(':'), false, _, _) => {
-                self.prompt(Prompt::Commands);
+                self.open_navigation(Scope::Actions);
                 return;
             }
             (KeyCode::F(1), _, _, _) | (KeyCode::Char('?'), false, _, _) => {
@@ -3139,7 +3123,7 @@ impl App {
         }
         match self.focus {
             Focus::Tree => {
-                // Space marks the entry for Compare Selected (Ctrl+D); Esc forgets the marks.
+                // Space selects the entry with the others, or takes it out; Shift+arrows select a range; Esc ends it.
                 if key.code == KeyCode::Char(' ') {
                     let path = self.session.state().tree_rows().nth(self.tree_at).map(|r| r.path.clone());
                     if let Some(path) = path {
@@ -3147,7 +3131,7 @@ impl App {
                     }
                 // j/k step too (plain letters go to speed search; held with Alt they reach here)
                 } else if let Some(key) = lenz_terminal_ui::tree::key(match key.code { KeyCode::Char('j') => KeyCode::Down, KeyCode::Char('k') => KeyCode::Up, code => code }) {
-                    self.tree_key(key);
+                    self.tree_key(key, shift);
                 }
             }
             Focus::Results => {
@@ -3266,7 +3250,7 @@ impl App {
     }
     /// A tree key: moves, folds and opens as the shared tree has them, an archive's virtual rows climbing to their
     /// listing.
-    fn tree_key(&mut self, key: lenz_content::tree::Key) {
+    fn tree_key(&mut self, key: lenz_content::tree::Key, extend: bool) {
         use lenz_content::tree::{Action, Key};
         let state = self.session.state();
         let row = state.tree_rows().nth(self.tree_at).cloned();
@@ -3278,6 +3262,7 @@ impl App {
         let page = self.layout.tree.height.max(1) as usize;
         let path = |state: &code_core::session::State, i: usize| state.tree_rows().nth(i).map(|r| r.path.clone());
         match lenz_content::tree::action(state.tree_rows(), self.tree_at, key, page) {
+            Action::Select(i) if extend => self.tree_extend(i),
             Action::Select(i) => self.tree_at = i,
             Action::Toggle(i) => if let Some(path) = path(state, i) { self.dispatch(Command::ToggleDir(path.to_string())) },
             // a file or a closed folder: its enclosing folder closes and takes the selection
@@ -3290,6 +3275,13 @@ impl App {
             Action::Nothing if key == Key::Right && row.as_ref().is_some_and(|row| row.dir.is_none()) => self.tree_open(row, virtual_row),
             Action::Nothing => {}
         }
+    }
+    /// Selects the rows from the highlighted one (or where the last range began) to row `to`, which takes the highlight.
+    fn tree_extend(&mut self, to: usize) {
+        let path = |i: usize| self.session.state().tree_rows().nth(i).map(|r| r.path.clone());
+        let (selected, Some(end)) = (path(self.tree_at), path(to)) else { return };
+        self.dispatch(Command::MarkTreeRange { selected, to: end });
+        self.tree_at = to;
     }
     fn tree_open(&mut self, row: Option<code_core::project::TreeRow>, virtual_row: bool) {
         let Some(row) = row else { return };
@@ -3959,10 +3951,14 @@ impl App {
             self.open_menu(None, 0);
             return;
         }
+        if event.kind == MouseEventKind::Down(MouseButton::Left) && self.layout.help.contains(point) {
+            self.prompt(Prompt::Help);
+            return;
+        }
         if event.kind == MouseEventKind::Down(MouseButton::Left)
             && self.layout.command_menus.iter().any(|rect| rect.contains(point))
         {
-            self.prompt(Prompt::Commands);
+            self.open_navigation(Scope::Actions);
             return;
         }
         if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) {
@@ -4026,7 +4022,9 @@ impl App {
                 {
                     let path = self.session.state().tree_rows().nth(row).map(|r| r.path.clone());
                     self.focus = Focus::Tree;
-                    // Ctrl+click marks it for Compare Selected (with the highlighted entry); a plain click forgets.
+                    // Shift+click (where the terminal passes it on) selects the rows up to it, Ctrl+click this one with
+                    // the others; a plain click ends the selection.
+                    if event.modifiers.contains(KeyModifiers::SHIFT) { return self.tree_extend(row); }
                     if event.modifiers.contains(KeyModifiers::CONTROL) && let Some(path) = path {
                         let selected = self.session.state().tree_rows().nth(self.tree_at).map(|r| r.path.clone());
                         self.dispatch(Command::MarkTreeRow { path, selected });
@@ -4043,7 +4041,7 @@ impl App {
                     let now = Instant::now();
                     let double = tree_click.is_some_and(|(when, prior)| path.as_ref() == Some(&prior) && now.duration_since(when) < Duration::from_millis(400));
                     if entry.dir.is_none() || x == arrow || double {
-                        self.tree_key(lenz_content::tree::Key::Enter);
+                        self.tree_key(lenz_content::tree::Key::Enter, false);
                         // As in the desktop, a clicked file opens and the explorer keeps the keys (Enter moves them).
                         self.focus = Focus::Tree;
                     } else if let Some(path) = path { self.tree_click = Some((now, path)); }
@@ -4376,6 +4374,14 @@ impl App {
         self.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: u32::try_from(line + 1).unwrap_or(u32::MAX), column: None }));
     }
 
+    /// Puts the submenu `entry` opens, or the menu it goes back to, in the open menu's place.
+    fn step_context(&mut self, entry: MenuEntry, x: u16, y: u16) {
+        let Some((entries, row)) = self.session.context_step(entry) else { return };
+        let at = entries.iter().take(row).filter(|e| **e != MenuEntry::Separator).count();
+        self.prompt(Prompt::Context { x, y, entries });
+        if let Some(modal) = &mut self.modal { modal.at = at; }
+    }
+
     fn context_menu(&mut self, x: u16, y: u16) {
         if let Some((pane, tab)) = self.layout.panes.iter().find_map(|p| p.tabs.iter().find(|(_, r)| r.contains((x, y).into())).map(|(id, _)| (p.pane, *id))) {
             self.dispatch(Command::FocusPane(pane));
@@ -4391,7 +4397,10 @@ impl App {
         if self.session.state().shows_explorer() && self.layout.tree.contains((x, y).into()) {
             let row = self.tree_top + y.saturating_sub(self.layout.tree.y) as usize;
             self.focus = Focus::Tree;
-            if row < self.session.state().tree_rows().count() {
+            let path = self.session.state().tree_rows().nth(row).map(|r| r.path.clone());
+            if let Some(path) = path {
+                // The menu is for the selection when it opens on one of its rows, else for this row alone.
+                if !self.session.state().tree_marks().contains(&path) { self.dispatch(Command::ClearTreeMarks); }
                 self.tree_at = row;
             }
             self.remember_explorer();

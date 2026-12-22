@@ -8,11 +8,11 @@ fn text(v: &VisualTestContext, f: &Fixture) -> String {
 fn tree_row(v: &mut VisualTestContext, f: &Fixture, name: &str) -> gpui::Point<gpui::Pixels> {
     f.view.read_with(v, |r, _| {
         let i = r.session().state().tree_rows().position(|row| &*row.path == name).unwrap() - r.tree_scroll;
-        point(px(20.0), px(toolbar_h() + line_h() * (i as f32 + 1.5)))
+        point(px(20.0), px(body_top() + tree_h() * (i as f32 + 0.5)))
     })
 }
 
-fn right_click(v: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+pub(super) fn right_click(v: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
     v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Right, position: at, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
 }
 
@@ -266,7 +266,7 @@ fn gui_explorer_delete_key_confirms_selected_entry_and_cancel_preserves_bytes(cx
         right_click(&mut v, at);
         v.simulate_keystrokes("escape delete");
         assert!(f.view.read_with(&v, |r, _| matches!(&r.modal,
-            Some(Modal::ConfirmDelete { removal: code_core::trash::Removal::Trash, from, .. }) if from == path)));
+            Some(Modal::ConfirmDelete { removal: code_core::trash::Removal::Trash, from, .. }) if **from == [path.to_string()])));
         v.simulate_keystrokes("delete");
         assert_eq!(text(&v, &f), "keep\n", "confirmation consumes repeated Delete");
         v.simulate_keystrokes("escape");

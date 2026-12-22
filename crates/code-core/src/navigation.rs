@@ -11,6 +11,16 @@ pub enum Scope { #[default] All, Files, Symbols, Actions, Recent }
 impl Scope {
     pub const ALL: [Self; 4] = [Self::All, Self::Files, Self::Symbols, Self::Actions];
     pub fn label(self) -> &'static str { match self { Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files" } }
+    /// What its empty field asks for.
+    pub fn ask(self) -> &'static str {
+        match self {
+            Self::Actions => "Type an action's name",
+            Self::Files => "Type a file's name or path",
+            Self::Symbols => "Type a symbol's name",
+            Self::Recent => "Filter recent files",
+            Self::All => "Type to search files, symbols and actions",
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind { File, Symbol, Action }
@@ -151,7 +161,10 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
         }
     }
     if !current() { return None; }
-    ranked.sort_by(|a,b| b.0.cmp(&a.0).then(a.1.kind.cmp(&b.1.kind)).then(a.1.label.cmp(&b.1.label)).then(a.1.detail.cmp(&b.1.detail)));
+    // The whole list of actions has those that cannot run here last. A query's best match keeps its place even so: Enter
+    // must not run a lesser one instead.
+    let off = |row: &Row| scope == Scope::Actions && query.trim().is_empty() && row.disabled.is_some();
+    ranked.sort_by(|a,b| off(&a.1).cmp(&off(&b.1)).then(b.0.cmp(&a.0)).then(a.1.kind.cmp(&b.1.kind)).then(a.1.label.cmp(&b.1.label)).then(a.1.detail.cmp(&b.1.detail)));
     // Commands are few and every one must stay reachable by scrolling; files and symbols are capped.
     if scope != Scope::Actions { ranked.truncate(LIMIT); }
     Some((ranked.into_iter().map(|(_,row)| row).collect(), matched))

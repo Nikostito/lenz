@@ -101,9 +101,9 @@ inside Lenz Code's whole view:
   `'text'`, `NULL`) and offered again next time; the statement runs with them in its text, as its tab and history
   show it. Statements that may write on a **Production** connection allowing writes ask before they run. **Run File** (Ctrl+Shift+Enter, Shift+F9) runs
   every statement top to bottom and stops at the first error; **Stop** (Ctrl+F2) ends the running statement and
-  skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
-  the statement and time while one runs, and the running statement is marked in the editor until it ends or the
-  file is edited.
+  skips the rest, or ends a Fetch More (the pages before it stay). The status bar shows the statement and time while
+  one runs; the connection and its access are in the GUI's top bar and the terminal's status bar. The running statement
+  is marked in the editor until it ends or the file is edited.
 - The run gutter, in Lenz Code's test-run column of each open `.sql` file, puts a control on each statement's first
   line: ▶ until it ran, then its last run's outcome as the results tabs show it (● running, ✓ done, ✗ failed, ○
   stopped or skipped; pointing at it in the GUI says which). Clicking ▶ runs that statement alone without moving the
@@ -113,14 +113,16 @@ inside Lenz Code's whole view:
   one marked (the GUI lights it in the window's background with an accent bar; each tab names its outcome and its
   table for a table's rows, else its statement cut short, the statement in full under the pointer; a failed one in
   the error colour). **Close Result** drops a tab, closing its cursor: its × (on the shown tab, and in the GUI on
-  another under the pointer). With no connection yet, the empty pane offers an **Add Connection…** button. And a
-  toolbar (GUI: raised buttons with icons from the embedded Lenz Icons font,
-  so no Nerd Font is needed, words dropped in a narrow pane, each naming its command, key or reason under the pointer;
-  terminal: the heading's marks and words): Run, Run File, Stop, Table | Chart, Filter, Export, Apply (while the
-  result's connection is read-only, **Allow Writes…** in its place), Preview and Discard while edits wait, then
-  Maximize, the Panel and the command menu. **Maximize / Restore Results** (F7, or the toolbar's button) gives the
+  another under the pointer). With no connection yet, the GUI opens on a start screen that lists
+  the kinds of database to connect and offers to open a file; the terminal's empty pane offers an **Add Connection…** button.
+  And its controls: Table | Chart, Filter, Export and Maximize, then Apply (while the result's connection is read-only,
+  **Allow Writes…** in its place), Preview and Discard while edits wait. The GUI draws them as icons from the embedded
+  Lenz Icons font, so no Nerd Font is needed, with words where the pane has room, each naming its command, key or reason
+  under the pointer; Run, Run File and Stop are at the end of the console's tabs, the filter being typed, Fetch More and the
+  waiting edits' buttons have a row under the grid, the Panel's switch starts the status bar and the commands' field is in
+  the top bar. The terminal keeps them all in the heading, as marks and words. **Maximize / Restore Results** (F7, or its button) gives the
   pane all the room Lenz Code's view leaves it and back; a drag, a step or a reset ends it. Each result is a table (names with
-  dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
+  dimmed types, row numbers; lines between columns in the terminal, under rows in the GUI; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a header marks a primary-key column (a key in the
   GUI, `PK` in the terminal), a reference (a link, `FK`; its table under the pointer in the GUI), a column filter (a
   funnel, `▿`) and a computed column (its name in italics); a value viewer (`v`, Enter on a result that
@@ -135,8 +137,9 @@ inside Lenz Code's whole view:
   The height is a share of the room, kept per window for the session (not saved), and clamped at every size so the
   pane keeps three lines and Lenz Code's view its tabs, status and a few lines, as far as the room allows. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
-  values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
-  when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
+  values' shown text, never NULL. **Query History** keeps 1,000 runs per connection and lists each statement once, the
+  newest run first, with when, how long, rows, outcome and how often it ran (under the statement in the GUI, after it in
+  the terminal), and no result values; typing filters it, and choosing one inserts it at the
   caret. **Save as Snippet…** keeps the selection or the statement at the caret under a name, for every connection,
   in `$XDG_CONFIG_HOME/lenz-sql/snippets.json`; **Snippets…** lists them (typing narrows by name or text), Enter
   inserts one at the caret and Delete removes the selected one while the filter is empty. **Format SQL** rewrites the
@@ -163,7 +166,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   Referenced Row and Export Result…, each with its key in the grid, a row that cannot run dimmed with its reason.
 - Charts: the results heading's **Table | Chart** toggle (**Show Chart** and **Show Table** in F7, `c` in the grid)
   draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
-  kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
+  kind, X and Y columns guessed from them (a key, a reference or a column named as an id is Y only when there is no other
+  number), after that as it was left; the table returns scrolled as it was. A result
   without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
   it in a narrow pane; none in a tiny one) changes it; its left edge drags its width (a double click on it in the GUI
   resets it), clamped so the bar keeps 20 columns and the chart 36, and **Show / Hide Chart Side Bar** (F7) gives the
@@ -179,7 +183,7 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
   64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
   as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
-- Export: **Export Result…** (F7, `e` in the grid, or the toolbar's **Export** button; CSV and its path chosen, so
+- Export: **Export Result…** (F7, `e` in the grid, or the results heading's **Export** button; CSV and its path chosen, so
   Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers, booleans and NULL typed; exact numbers as
   strings, so no digit is lost), JSON
   Lines, Markdown (a pipe table), HTML (a standalone page), SQL INSERT statements (named for the file) or Excel
@@ -204,7 +208,7 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   edited and deleted meanwhile), and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
   the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
   Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
-  open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
+  open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the word Production in the top bar show in the error
   colour, the status says "Production", and Allow Writes on it asks for the connection's name: a wrong name or Esc
   leaves it read-only; then statements that may write, Apply and an import ask before they run.
 - Table views: **Open Table** (F4 in the panel, a double click on a table or view row in the GUI, a second click in
@@ -224,9 +228,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   replaces when it reads as one; in a NULL cell, or a new row's, the kind of the column's values, else of its
   declared type. Staged values show tinted (GUI) or underlined in the strings' colour (terminal), rows to delete
   struck through in the error colour, rows to insert in the added files' colour, and the summary counts edited rows
-  and rows to insert. **Preview Pending Changes** (`P`, or the toolbar's Preview) shows the statements Apply would
+  and rows to insert. **Preview Pending Changes** (`P`, or the heading's Preview) shows the statements Apply would
   send, highlighted. **Apply Edits** (Ctrl+S in the grid; the run key, Ctrl+Enter or F9, while edits wait; the
-  toolbar's Apply) needs writes allowed and sends each changed row's UPDATE, then each deleted row's DELETE, by the
+  heading's Apply) needs writes allowed and sends each changed row's UPDATE, then each deleted row's DELETE, by the
   primary key's fetched values, then each new row's INSERT, in the connection's transaction: Commit or Rollback ends
   it (or auto-commit does). A row the table no longer has as fetched changes nothing; its edits stay staged and the
   notice counts it. Applied values replace the fetched ones; deleted rows leave the result.
@@ -243,8 +247,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   table's SELECT, INSERT, UPDATE (by its key), DELETE or DDL, its values as `:column` parameters, at the caret of the
   active console when it runs on that connection, else onto the clipboard.
 - **Schema Diagram** (F7) reads the target connection's tables (those its panel shows, up to 60) and draws each with
-  its columns, a key's marked (⚷ in the terminal) and a reference's with an arrow: the GUI as boxes laid out in rows
-  on a canvas with a curve per foreign key to the column it references, the selected table's lit, the wheel
+  its columns, a key's marked (⚷ in the terminal) and a reference's with an arrow: the GUI as boxes in a grid
+  on a canvas with a line per foreign key to the column it references, run between the boxes, the selected table's lit, the wheel
   scrolling (Shift sideways); the terminal as the tables one under another, each reference followed by what it
   references. The arrows select a table, Enter (or a double click; a single click selects) opens it as a table view.
 - **Sessions…** (F7, PostgreSQL) lists the server's client sessions: user, database, state and what it waits on,
@@ -280,6 +284,11 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
   Redshift's constraints, distribution and sort keys, encodings and function bodies. A folder side must use the same layout. A side with a write transaction open is refused
   until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
+- The terminal's frame: the top row has Lenz Code's menu, Back and Forward, the console's connection with its kind,
+  Production and access (a click on the access allows or ends writes), and a field that opens the command menu; the
+  editor's tab row ends with Stop while something runs, Run File and Run; the bottom row has the Database panel's
+  switch, the last message, the keys of what has the keyboard, and the caret's place. Without connections and files
+  a start screen lists the database kinds: Up, Down and Enter, or a click, open the form for one.
 - Keys: F7 opens Lenz SQL's command menu: a filter field (every word typed must be in a command's name; Page Up/Down
   reach the list's ends while Home and End move the caret), then the commands under their groups' headings (Run,
   Results, Edit Rows, Database, Connections, Library, Lenz SQL), each with its key at the right, a disabled one with
@@ -307,6 +316,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   from there selects), a click on another row focuses it, a click on the focused Kind or choice row takes its next
   value, and a click on Test, Save or Cancel presses it. A terminal box too narrow for the 15-column labels narrows
   them, then leaves them out, so the focused field keeps at least its value's cells.
+- Lenz SQL's connection form is the same form in both: the GUI shows a field's fixed choices side by side, folds the consoles
+  folder until it is chosen, and has **Browse…** beside a file field, which opens the desktop's file dialog; the terminal
+  steps choices with Left and Right and takes a path by typing or pasting.
 - Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
   CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
   settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.
@@ -316,7 +328,7 @@ closes: meanwhile later statements on that connection read the same snapshot, an
 mode (not WAL) makes writers in other programs wait.
 
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions (Object
-Details shows a table's); a result edits only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
+Details shows a table's); a result edits only by a primary key it shows (SQLite's rowid is not used); the panel cannot rename or delete a console; below 60 columns the terminal's top bar leaves out what does not fit (F7 and F10 have it all); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
 connection's name, so a rename starts a new one; the terminal's list dialogs other than Find, Snippets, Copy As, the command menu and the menus, and the connection form, take the pointer only in
 the text field taking the keys, so a click cannot choose one of their rows; the terminal shows no tooltips; Ctrl+Enter reaches the terminal app only where the terminal
@@ -428,7 +440,7 @@ permissions; Lenz changes none of them. The same in both adapters:
   where they are, with your next prompt, and its footer says so (`Lenz: src/cart.ts, lines 4-9`). Both get, with each prompt, the
   names of files with unsaved edits, and the errors Lenz finds in a file: Claude when it asks for them, pi those that are new
   after one of its edits. **Ask Agent About This** (the selection, else the caret's line) and **Ask Agent About This File or
-  Folder** (the explorer) put a reference into the prompt of the agent you used last and go there; you write the question and
+  Folder** (the explorer, one reference for each selected entry) put a reference into the prompt of the agent you used last and go there; you write the question and
   send it.
 - **Which model pi uses.** pi can use a model in the cloud or one on this machine. Lenz names it when pi connects and when you
   change it: `pi uses <model> on this machine`, else `from <provider>`. It is on this machine when its address is: a program
@@ -694,13 +706,15 @@ cargo build --locked --release -p lenz-tui
 
 ## Keyboard and mouse basics
 
-- **Command palette:** `:` or F10 opens it (the toolbar's `⋯` too). It lists every command from the shared catalog, filtered as you type, with its group and shortcut in right-aligned columns and, when the command cannot run, the reason (a reason too long for the row takes the columns' place). Enter or a click runs a row, Esc closes, F2 explains the selected row. In the Files, Sources and History lists `:` is search text, so use F10 there.
-- **Toolbar:** click a control, or press Alt-F10 and use the arrows, Home/End and Enter. `?` sits at the right end, as in the GUI. On a terminal too narrow for every button, the ones that do not fit fold into `⋯`, whose last row opens the palette; otherwise there is no `⋯`, and clicking **F10 commands** in the bottom bar opens the palette (the GUI's **Commands**). Ordinary comparisons hide the Undo/Redo/Save controls even with a dirty draft; they stay in the palette and keep their shortcuts.
-- **Help and details:** `?` or F1 opens a wrapped, scrollable shortcut table for the current view. F2 opens the full status message, or the explanation of the selected command, in a scrollable Details dialog; Esc, Enter or F2 closes it and returns to the menu it came from. Merge and Version Picker recovery questions are explained there too.
+- **Command palette:** `:` or F10 opens it (a click on the **Search or run a command** field too). It lists every command from the shared catalog, under its group's name, with its shortcut in a right-aligned column. Typing filters the list, and each row then names its own group. A command that cannot run is dimmed with the reason (one too long for the row takes the columns' place). Enter or a click runs a row, Esc closes, F2 explains the selected row. In the Files, Sources and History lists `:` is search text, so use F10 there.
+- **Top bar:** one row. ☰, Back and Forward, the repository and what is compared, the command field, **Overview | Focus**, **View ▾** and `?`. Click a control, or press Alt-F10 and use the arrows, Home/End and Enter. On a narrow terminal the command field gives way first, then the last controls fold into `⋯`, whose last row opens the palette.
+- **Headings:** the row above each pane names its file, folder and version. `↑ 1 of 7 ↓` walks the changes. `‹ ›` walks the files, from the Changes list or, while that is hidden, from the left heading.
+- **Status bar:** the bottom row holds the panel switches, then the current message (without one, how many changes of each kind the file has), then the keys that work now. A click on **F10 commands** opens the palette. Find and Go to line are typed there. Ordinary comparisons hide the Undo/Redo/Save controls even with a dirty draft; they stay in the palette and keep their shortcuts.
+- **Help and details:** `?` or F1 opens a wrapped, scrollable shortcut table for the current view. F2 opens the full status message (the status bar offers it when the message is cut), or the explanation of the selected command, in a scrollable Details dialog; Esc, Enter or F2 closes it and returns to the menu it came from. Merge and Version Picker recovery questions are explained there too.
 - **Panes:** Tab/Shift-Tab (or F6) cycle through the visible sources, log, files, comparison sides and search results; hidden panes are skipped. Clicking a pane focuses it. Arrows and Page/Home/End act on the focused pane, and the mouse wheel on the pane under the pointer. Pane dividers drag with the left button; **Reset pane sizes** in the palette restores the default layout.
 - **Horizontal scrolling:** in Shared, Aligned and Padded, both Sides of a comparison move sideways together (to the end of the wider one); in Independent each keeps its own position, as do the three Merge View panes. Use the horizontal wheel, Shift-wheel or Ctrl-Alt-Left/Right. Emulators differ in how they deliver horizontal wheel events, so the keys are the reliable route.
 - **Context actions:** right click, or Shift-F10 for the focused pane, opens actions for the text, file or commit under the pointer: a right click opens the menu at the pointer, Shift-F10 in the middle of the terminal. Text menus list only what applies there (Copy, Fold/Unfold, Move change, Open in editor, blame, and in the Markdown Preview Show in source); **All commands…** opens the palette.
-- **Modals:** menus, dialogs and prompts consume all input before the panes below them. Quit (Ctrl-Q) and F8/Shift-F8 are the global exceptions.
+- **Modals:** menus, dialogs and prompts consume all input before the panes below them. A dialog darkens the page behind it, and its buttons, each shown with its key, take clicks; the theme list leaves the page as it is, which is the preview. Quit (Ctrl-Q) and F8/Shift-F8 are the global exceptions.
 - **Lists:** in Files and Commits, typing or Ctrl-F starts a literal, case-insensitive search of that list (file paths; commit subject, author, email and hash in the loaded history). Every row stays visible, matches are highlighted, and Up/Down or F3/Shift-F3 step the candidate without changing the comparison. Enter opens the candidate and keeps the query; Esc clears the search and restores the earlier position; Ctrl-A clears the query; Ctrl-C copies the candidate's path or hash. Plain letters, including `q`, `j`, `k` and `g`, are search text in these lists.
 - **Quitting:** Ctrl-Q quits; `q` closes the current view in a comparison or merge.
 
@@ -720,7 +734,7 @@ Up/Down and PageUp/PageDown still navigate picker results; Tab switches fields o
 | --- | --- |
 | Command palette / focus toolbar | `:` or F10 / Alt-F10 |
 | Files / Branches / History / Focus | Alt-1 / Alt-2 / Alt-3 / Alt-0; Esc leaves Focus |
-| Back / Forward (repository views) | Alt-Left / Alt-Right, ◀ ▶ |
+| Back / Forward (repository views) | Alt-Left / Alt-Right, `‹` `›` in the top bar |
 | Changes / files | n/p or F7/Shift-F7; [ / ] |
 | Scroll / focused pane | Arrows, j/k, PageUp/PageDown, Home/End; Tab/Shift-Tab |
 | Context / fold / unfold | z / x / X; click a folded row |
@@ -775,7 +789,7 @@ The terminal shares the GUI's themes and the [theme IDs, file format and precede
 
 **Nerd Font icons** decorate files, folders, comparison and merge headers, repository headings and panel switches by default. `LENZ_ICONS=plain|nerd` or `[tools] icons = "plain"` in the settings file chooses at launch, and the ☰ toggle lasts for the current view. Both TUIs use the same glyph set. Configure a [Nerd Font Mono](https://www.nerdfonts.com/) in your terminal for single-cell glyphs, such as JetBrainsMono Nerd Font Mono. Lenz installs no fonts. Command menus keep full action names.
 
-Pane borders use quiet theme colors and rounded corners, with accent headings for keyboard focus. Active toolbar controls and comparison headers use bold and underline as well as color. Existing theme choices apply to this styling in both light and dark appearances.
+Panes are separated by one quiet line, and the pane with the keyboard has its name in the accent color. A switch that is on is filled; without color (`NO_COLOR`) it is underlined, and so is the current file. Existing theme choices apply to this styling in both light and dark appearances.
 
 File icons share the GUI reader's file-type mapping and colors; names and Git status badges retain their existing colors. `NO_COLOR` disables all terminal colors, including syntax and diff highlighting. For a colored launch, use `env -u NO_COLOR lenz-tui` (or the staged `lenz diff --tui`).
 
@@ -797,8 +811,8 @@ Selecting or refreshing a PR in the repository view shows a persistent **Loading
 
 Both frontends share the **Overview** (Branches, History, Files and the diff) and **Focus** (Files and the diff) through the shared layout. Focus hides Branches and History; Alt-2 and Alt-3 are refused there with their reason. A window without a repository has no Overview, and Alt-0 there says why. Enter or a double click on a file in Files enters Focus.
 
-- **Toolbar:** it starts with ☰, then **Focus** in the Overview or **Overview** in Focus, then ◀ ▶. Both views share **⚙** (Layout Split | Unified, whitespace, highlighting, scrolling, context, case, blame); Focus adds **≡ Unchanged** and **?**. A PR's **Conversation | Commits | Files changed** tabs sit in the middle and give way to the Markdown modes when the header is too narrow. The pane header carries **Source | Inline | Side by side** for Markdown and **2-up | Swipe | Onion skin | Difference** for images, plus **Source** for an SVG.
-- **Selection Title:** the name of what is compared (`main ~ feature/x`, `v0.1.0 (a1b2c3d)`) leads the diff title line and the History header. The terminal has no window title to carry it.
+- **Top bar:** it is the same in both views, with the current one of **Overview | Focus** filled. **View ▾** holds the diff options (Layout Split | Unified, whitespace, highlighting, scrolling, context, case, blame). A PR's **Conversation | Commits | Files changed** tabs sit in the middle and give way to the Markdown modes when the header is too narrow. The pane header carries **Source | Inline | Side by side** for Markdown and **2-up | Swipe | Onion skin | Difference** for images, plus **Source** for an SVG.
+- **Selection Title:** the name of what is compared (`main ~ feature/x`, `v0.1.0 (a1b2c3d)`) is in the top bar and the History header. The terminal has no window title to carry it.
 - **Unified:** one full-width column (deleted rows, then inserted, unchanged once). Selection and copy work on the Side of the row under the pointer, one horizontal scroll covers both Sides, and editing is refused with "Switch to Split to edit". Images and the Preview keep their own layouts.
 - **Commit message:** in Focus, the file tree and diff sit above a full-width bottom panel showing the commit's subject, author, date, hash and body. A range lists its newest 200 commits, each opening on a click. The panel takes at most a third of the available height. **Commit** in the bottom bar or **Show / hide commit message** in the palette hides or restores the whole panel; clicking its first line also hides it. It stays available when Files is hidden. Down on the last file gives the panel the keyboard: Up/Down walk a range or scroll one message, Enter or Space opens the commit, Esc or moving past an end returns to Files (or the diff if Files is hidden), Ctrl-C copies the message. The GUI also selects text by dragging; the terminal leaves text selection to the emulator. Working tree, index and pull requests show none. Very small terminals omit the panel until there is room.
 
@@ -806,7 +820,7 @@ Both frontends share the **Overview** (Branches, History, Files and the diff) an
 
 ![The terminal Diff's Merge View with Ours, Result and Theirs panes](images/tui-merge.png)
 
-The Merge View's toolbar matches the GUI's: ☰, ↑ ↓ changes, ⇡ ⇣ unresolved conflicts, ↶ Undo, ↷ Redo, ⤓ Save, Done/Cancel and `⋯`. The Version Picker uses the same icons plus Mark resolved and its **Take ‹version›** buttons. The Conflict List adds **File actions ▾** and **Copy command ▾** (continuation and submodule commands; a submodule path is quoted for POSIX shells and fish, and one with control characters gets no command to copy). The GUI shows those buttons in the page rather than the toolbar.
+The Merge View's top bar matches the GUI's: ☰, ↑ ↓ changes, ⇡ ⇣ unresolved conflicts, ↶ Undo, ↷ Redo, the file with how many conflicts are left and how many changes there are, the command field, and Cancel, Save and Done as buttons. Below 80 columns the arrows, Cancel and Done are in the command palette only. Each pane's heading names its version and the digit that takes it (`1` Ours, `2` Theirs, `3` both, `4` Base); the digit takes clicks too. A bar at the left edge marks the current change, and the status bar says which one it is, or in a Conflict List what is being merged. The Version Picker has the same buttons plus Mark resolved and its **Take ‹version›** buttons. The Conflict List adds **File actions ▾** and **Copy command ▾** (continuation and submodule commands; a submodule path is quoted for POSIX shells and fish, and one with control characters gets no command to copy). The GUI shows those buttons in the page rather than the toolbar.
 
 | Operation | Terminal control |
 | --- | --- |
@@ -830,7 +844,7 @@ In the Version Picker the digit keys take a complete version, including a deleti
 Both adapters build their menus, labels, availability and disabled reasons from the shared catalog (`crates/app/src/catalog.rs`). Equivalent operations and outcomes are available in both; layouts and shortcuts differ.
 
 - The command palette opens with `:` or F10 instead of Ctrl/Cmd+Shift+P; `f` opens the file finder and Alt-0 is Focus.
-- **Diff options…** opens the ⚙ menu, or the palette's Diff group when the button has folded into `⋯`.
+- **Diff options…** opens the **View ▾** menu, or the palette's Diff group when the button has folded into `⋯`.
 - Alt-Left/Right outside a repository only says that Back and Forward work in repository views.
 - Lenz Code on macOS with macOS Word Motion on: Option+Left/Right move by word in the text when the emulator sends Option as Alt (Esc-prefixed
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the

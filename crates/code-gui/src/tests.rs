@@ -40,6 +40,7 @@ mod walk;
 mod canvas_bench;
 #[cfg(target_os = "linux")]
 mod composition_probe;
+use super::frame::body_top;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
 use code_core::session::Config;
 use std::path::Path;
@@ -217,6 +218,9 @@ fn draw(v: &mut VisualTestContext) {
 }
 
 /// The pointer is an I-beam over a pane's text, not over its gutter, and the default while a dialog is open.
+/// One status bar item: where it is drawn and what it says; empty when the bar has no room or no use for it.
+fn item(r: &ReaderView, slot: frame::Slot) -> StatusCell { r.status_item(slot).unwrap_or_default() }
+
 #[gpui::test]
 fn the_pointer_is_an_i_beam_over_text_only(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("pointer.txt", b"some text\nmore\n")));
@@ -823,13 +827,12 @@ fn opted_in_draft_input_replaces_unicode_and_replays_shared_undo_without_saving(
     assert_eq!(f.view.read_with(&v, |view, _| view.session().state().selection().unwrap()), Selection { anchor: 4, head: 4 });
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |view, _| view.visible_rows()[0].text.clone()), "éλ");
-    let char_w = f.view.read_with(&v, |view, _| view.char_w);
-    assert!((tab_width(&v, id) - clean_width - 2.0 * char_w).abs() < 0.01, "dirty tab indicator has its own measured cells");
+    assert!((tab_width(&v, id) - clean_width - ui_scale(13.0)).abs() < 0.01, "dirty tab indicator has its own measured room");
     assert!(f.view.read_with(&v, |view, _| { let state = view.session().state(); state.view(state.active().unwrap().id()).unwrap().dirty() }));
     for theme in ["github-light", "darcula"] {
         f.view.update(&mut v, |view, cx| view.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
         draw(&mut v);
-        assert!((tab_width(&v, id) - clean_width - 2.0 * char_w).abs() < 0.01, "dirty indicator remains laid out in {theme}");
+        assert!((tab_width(&v, id) - clean_width - ui_scale(13.0)).abs() < 0.01, "dirty indicator remains laid out in {theme}");
     }
     v.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("👩🏽‍💻".into())));
     v.simulate_keystrokes("ctrl-v");
@@ -852,7 +855,7 @@ fn opted_in_draft_input_replaces_unicode_and_replays_shared_undo_without_saving(
     settle(cx, &f, |view| view.session().state().current_source().is_some_and(|source| source.source() == other));
     draw(&mut v);
     assert!(f.view.read_with(&v, |view, _| view.session().state().view(id).is_none() && view.session().state().tab_dirty(id)));
-    assert!((tab_width(&v, id) - clean_width - 2.0 * char_w).abs() < 0.01, "inactive dirty tab retains its indicator");
+    assert!((tab_width(&v, id) - clean_width - ui_scale(13.0)).abs() < 0.01, "inactive dirty tab retains its indicator");
     v.simulate_keystrokes("ctrl-shift-tab");
     settle(cx, &f, |view| view.session().state().active().is_some_and(|tab| tab.id() == id && tab.loaded()));
     draw(&mut v);
@@ -972,17 +975,17 @@ fn server_status_click_shows_setup_and_shared_recovery_actions(cx: &mut TestAppC
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(800.0), px(400.0)));
     draw(&mut v);
-    assert!(f.view.read_with(&v, |r, _| r.status_segments().0.1).starts_with("Install rust-analyzer"));
+    assert!(f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).1).starts_with("Install rust-analyzer"));
     v.simulate_keystrokes("ctrl-a");
     let selected = f.view.read_with(&v, |r, _| r.session().state().selection());
-    let server = f.view.read_with(&v, |r, _| r.status_segments().0.0.center());
+    let server = f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).0.center());
     v.simulate_click(server, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { kind: Details::Install, .. }))));
     assert!(f.view.read_with(&v, |r, _| !r.session().state().server_install().unwrap().running));
     v.simulate_keystrokes("escape f2 home");
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::LanguageServer { .. }))));
     assert!(f.view.read_with(&v, |r, _| r.server_rows().len() == 11 && r.server_rows().iter().all(|(_, id)| id.is_some())));
-    let button = f.view.read_with(&v, |r, _| { let l = r.modal_layout().unwrap(); l.bounds.origin + point(px(20.0), px(l.body_top + line_h() / 2.0)) });
+    let button = f.view.read_with(&v, |r, _| { let l = r.modal_layout().unwrap(); l.bounds.origin + point(px(20.0), px(l.body_top + l.row_h / 2.0)) });
     v.simulate_click(button, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { title: "Server details", .. }))));
     let text = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|r| r.0).collect::<Vec<_>>().join(""));
@@ -1709,13 +1712,14 @@ fn narrow_windows_cut_the_status_bar_and_wrap_menu_reasons_and_shift_keys_select
     v.simulate_resize(size(px(160.0), px(300.0)));
     draw(&mut v);
     // The server and message use separate cells; long notices end with an ellipsis.
-    let (line, cols, toolbar, text) = f.view.read_with(&v, |v, _| (v.status_line(), v.columns(f32::from(v.status_segments().1.0.size.width)), v.panes[0].bar.2, v.text_bounds.unwrap()));
-    assert!(f.view.read_with(&v, |r, _| r.status_segments().0.1).starts_with("LSP"));
-    assert!(line.ends_with('…') && line.chars().count() == cols, "{line:?} in {cols} columns");
+    let (line, toolbar, text) = f.view.read_with(&v, |v, _| (v.status_line(), v.panes[0].bar.2, v.text_bounds.unwrap()));
+    assert!(f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).1).starts_with("LSP"));
+    assert!(line.is_empty() || line.ends_with('…'), "{line:?}");
     assert_eq!(toolbar, toolbar_h(), "tabs sit below the dedicated toolbar");
     assert!(f32::from(text.origin.y + text.size.height) <= 300.0 - status_h(), "the text ends above the status bar: {text:?}");
     // The status control opens details without selecting text; right-click does not open a context menu.
-    v.simulate_click(point(px(20.0), px(300.0 - status_h() / 2.0)), Modifiers::shift());
+    let server = f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).0.center());
+    v.simulate_click(server, Modifiers::shift());
     assert_eq!(f.view.read_with(&v, |v, _| v.session().state().selection()), None);
     assert!(f.view.read_with(&v, |v, _| matches!(v.modal, Some(Modal::LanguageServer { .. }))));
     v.simulate_keystrokes("escape");
@@ -2016,7 +2020,7 @@ fn tabs_open_reuse_keep_and_close_through_real_input(cx: &mut TestAppContext) {
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
     // Tree rows as drawn: from below the explorer's title row, whatever the tab bar and breadcrumbs take.
-    let row = |i: f32| point(px(20.0), px(toolbar_h() + line_h() + i * line_h() + line_h() / 2.0));
+    let row = |i: f32| point(px(20.0), px(body_top() + (i + 0.5) * tree_h()));
     // Single clicks in the tree reuse the preview tab; a double-click keeps one.
     v.simulate_click(row(0.0), Modifiers::default());
     drop(v);
@@ -2054,7 +2058,7 @@ fn tabs_open_reuse_keep_and_close_through_real_input(cx: &mut TestAppContext) {
     // The tab bar: click b's label to activate it, double-click a's to keep it, its × to close it.
     let mut v = visual(cx, &f);
     draw(&mut v);
-    let (hits, bar_y) = f.view.read_with(&v, |v, _| (v.tab_hits.clone(), toolbar_h() + line_h() / 2.0));
+    let (hits, bar_y) = f.view.read_with(&v, |v, _| (v.tab_hits.clone(), toolbar_h() + tabs_h() / 2.0));
     v.simulate_click(point(px(hits[0].0 + 10.0), px(bar_y)), Modifiers::default());
     drop(v);
     settle(cx, &f, active_is("b.rs"));
@@ -2604,13 +2608,13 @@ fn indexing_percentage_is_visible_in_the_footer_and_status_dialog(cx: &mut TestA
         session: 1,
         message: serde_json::json!({"jsonrpc":"2.0", "method":"$/progress", "params":{"token":"ruby-index", "value":{"kind":"begin", "title":"Indexing Ruby files", "percentage":42}}}),
     }), cx));
-    assert_eq!(f.view.read_with(cx, |r, _| r.status_segments().0.1), "LSP ready", "a ready server's indexing is quiet at first");
+    assert_eq!(f.view.read_with(cx, |r, _| item(r, frame::Slot::Server).1), "LSP ready", "a ready server's indexing is quiet at first");
     std::thread::sleep(code_core::semantics::REINDEX_QUIET);
     let mut v = visual(cx, &f);
     for (w, h) in [(900.0, 500.0), (480.0, 300.0)] {
         v.simulate_resize(size(px(w), px(h)));
         draw(&mut v);
-        let label = f.view.read_with(&v, |r, _| r.status_segments().0.1);
+        let label = f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).1);
         assert!(label.contains("42%"), "width {w}: {label:?}");
         v.simulate_keystrokes("f2 enter");
         assert!(f.view.read_with(&v, |r, _| r.modal_lines().iter().any(|(_, text, _)| text.contains("42%"))));
@@ -2624,7 +2628,7 @@ fn indexing_percentage_is_visible_in_the_footer_and_status_dialog(cx: &mut TestA
     for (w, h) in [(900.0, 500.0), (480.0, 300.0)] {
         v.simulate_resize(size(px(w), px(h)));
         draw(&mut v);
-        let label = f.view.read_with(&v, |r, _| r.status_segments().0.1);
+        let label = f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).1);
         assert!(label.starts_with("LSP ") && !label.contains("error"), "{label}");
         v.simulate_keystrokes("f2 enter");
         assert!(f.view.read_with(&v, |r, _| r.modal_lines().iter().any(|(_, text, _)| text.contains("Server error: Error processing"))));
@@ -3142,7 +3146,7 @@ fn markdown_reads_as_a_preview_and_switches_to_source_at_the_same_place(cx: &mut
     // Opened as source; the file header offers the preview.
     settle(cx, &f, |v| matches!(v.session().state().rendering(), Some(Rendering::Source)));
     let mut v = visual(cx, &f);
-    v.simulate_resize(size(px(700.0), px(400.0)));
+    v.simulate_resize(size(px(700.0), px(440.0)));
     show(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.visible_rows()).first().is_some_and(|r| r.text == "# Title"));
     assert_eq!(click_preview(&mut v, &f, 0), "Preview");
@@ -3684,11 +3688,13 @@ fn click_preview(v: &mut VisualTestContext, f: &Fixture, pane: u8) -> &'static s
 
 /// Click the toolbar button for `id` (it must be shown) and return its label before the click.
 fn click_toolbar(v: &mut VisualTestContext, f: &Fixture, id: CommandId) -> String {
-    let (x0, x1, label) = f.view.read_with(v, |r, _| {
-        let b = r.nav_buttons().into_iter().find(|b| b.2 == id).unwrap_or_else(|| panic!("no {id:?} button"));
-        (b.0, b.1, b.4)
+    let (at, label) = f.view.read_with(v, |r, _| {
+        // The explorer's switch is in the status bar.
+        let bar = r.nav_buttons().into_iter().map(|b| (b.2, point(px((b.0 + b.1) / 2.0), px(toolbar_h() / 2.0)), b.4));
+        let (_, at, label) = bar.chain(r.status_items().into_iter().filter_map(|i| Some((i.action?, i.bounds.center(), i.label)))).find(|b| b.0 == id).unwrap_or_else(|| panic!("no {id:?} button"));
+        (at, label)
     });
-    v.simulate_click(point(px((x0 + x1) / 2.0), px(line_h() / 2.0)), Modifiers::default());
+    v.simulate_click(at, Modifiers::default());
     label
 }
 
@@ -3759,7 +3765,7 @@ fn the_explorer_hides_by_its_button_and_selects_the_opened_file_by_its_target(cx
     // The target: the file's folders open and its row is selected.
     let (x0, x1, enabled) = f.view.read_with(&v, |r, _| r.explorer_buttons().into_iter().find(|b| b.2 == CommandId::LocateFile).map(|b| (b.0, b.1, b.3)).unwrap());
     assert!(enabled && x1 <= sidebar);
-    let y = toolbar_h() + line_h() / 2.0;
+    let y = toolbar_h() + tabs_h() / 2.0;
     v.simulate_click(point(px((x0 + x1) / 2.0), px(y)), Modifiers::default());
     draw(&mut v);
     let (rows, sel) = f.view.read_with(&v, |r, _| (r.session().state().project().unwrap().rows().iter().map(|r| r.path.to_string()).collect::<Vec<_>>(), r.tree_sel.clone()));
@@ -3771,7 +3777,7 @@ fn the_explorer_hides_by_its_button_and_selects_the_opened_file_by_its_target(cx
     draw(&mut v);
     let (sidebar, first) = f.view.read_with(&v, |r, _| (r.sidebar_w, r.nav_buttons()[0].0));
     assert_eq!(sidebar, 0.0);
-    assert_eq!(first, f.view.read_with(&v, |r, _| f32::from(r.app_menu_button().right()) + 6.0));
+    assert_eq!(first, f.view.read_with(&v, |r, _| f32::from(r.app_menu_button().right()) + ui_scale(2.0)));
     assert!(f.view.read_with(&v, |r, _| r.explorer_buttons().is_empty()));
     click_toolbar(&mut v, &f, CommandId::ToggleExplorer);
     draw(&mut v);
@@ -3923,22 +3929,30 @@ fn right_click_opens_the_context_menu_at_the_pointer_and_runs_entries(cx: &mut T
     assert_eq!(f.view.read_with(&v, |r, _| r.modal.clone()), None);
     right(&mut v, at(6.5, 1.0));
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().selection().unwrap().head), "fn main() {\n    he".len());
-    let index = rows.iter().position(|r| r.0 == "Copy Path:Line").unwrap();
+    let index = rows.iter().position(|r| r.0 == "Copy As ›").unwrap();
     let downs = index - rows[..index].iter().filter(|r| r.0 == "—").count();
     for _ in 0..downs {
         v.simulate_keystrokes("down");
     }
-    v.simulate_keystrokes("enter");
+    // Right or Enter opens a submenu, Left or Escape goes back to its row, and only the menu's own Escape closes it.
+    let shown = |v: &VisualTestContext| f.view.read_with(v, |r, _| (r.modal_rows().iter().map(|r| r.0.clone()).collect::<Vec<_>>(), r.modal.as_ref().map(Modal::at)));
+    for (open, back) in [("right", "left"), ("enter", "escape")] {
+        v.simulate_keystrokes(open);
+        assert_eq!(shown(&v), (vec!["‹ Back".into(), "Copy Path".into(), "Copy Path:Line".into(), "Copy Reference".into()], Some(1)));
+        v.simulate_keystrokes(back);
+        assert_eq!(shown(&v), (rows.iter().map(|r| r.0.clone()).collect(), Some(index)));
+    }
+    v.simulate_keystrokes("right down enter");
     assert_eq!(f.view.read_with(&v, |r, _| r.modal.clone()), None);
     assert!(v.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| t.ends_with("main.rs:2")), "{:?}", v.read_from_clipboard());
     // A click on an entry runs it; a click outside the menu closes it without running anything.
     right(&mut v, at(6.5, 1.0));
-    // Rename Symbol adds a row: Copy Path can now be below this short window. Reveal it
-    // with real menu navigation before clicking, also exercising a scrolled menu's hit test.
-    let rows = f.view.read_with(&v, |r, _| r.modal_rows());
-    let index = rows.iter().position(|r| r.0 == "Copy Path").unwrap();
-    let downs = index - rows[..index].iter().filter(|r| r.0 == "—").count();
+    // Copy As can be below this short window. Reveal it with real menu navigation before clicking, also exercising a
+    // scrolled menu's hit test; the click opens its submenu.
     for _ in 0..downs { v.simulate_keystrokes("down"); }
+    draw(&mut v);
+    let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy As ›").unwrap()));
+    v.simulate_click(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), Modifiers::default());
     draw(&mut v);
     let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy Path").unwrap()));
     v.simulate_click(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), Modifiers::default());
@@ -4391,10 +4405,9 @@ fn a_window_too_short_for_the_status_bar_keeps_its_toolbar(cx: &mut TestAppConte
     v.simulate_resize(size(px(600.0), px(40.0)));
     draw(&mut v);
     // Too short for the toolbar and the bar: the bar goes, the toolbar's buttons still take clicks.
-    let b = f.view.read_with(&v, |r, _| r.nav_buttons().into_iter().find(|b| b.2 == CommandId::ToggleExplorer).unwrap());
-    assert!(f.view.read_with(&v, |r, _| r.tree_shown));
-    v.simulate_click(point(px((b.0 + b.1) / 2.0), px(line_h() - 2.0)), Modifiers::default());
-    assert!(!f.view.read_with(&v, |r, _| r.tree_shown), "the click on the toolbar's lower edge reached the button");
+    let b = f.view.read_with(&v, |r, _| r.commands_button().unwrap());
+    v.simulate_click(point(b.center().x, b.bottom() - px(1.0)), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Navigation { .. }))), "the click on the toolbar's lower edge reached the search field");
     draw(&mut v);
 }
 
@@ -4450,7 +4463,7 @@ fn the_find_box_fits_narrow_panes_and_keys_go_back_to_the_text_on_click(cx: &mut
     let f = fixture(cx, Some(("a.rs", b"foo\nfoo\n")));
     settle(cx, &f, |v| v.session().state().current_source().is_some());
     let mut v = visual(cx, &f);
-    v.simulate_resize(size(px(180.0), px(200.0)));
+    v.simulate_resize(size(px(180.0), px(260.0)));
     v.simulate_keystrokes("ctrl-f f o o");
     draw(&mut v);
     let b = f.view.read_with(&v, |r, _| r.find_box(&r.panes[0]).unwrap());
@@ -4598,7 +4611,7 @@ fn alt_z_wraps_long_lines_into_unnumbered_indented_rows(cx: &mut TestAppContext)
     let f = fixture(cx, Some(("a.txt", text.as_bytes())));
     settle(cx, &f, |v| v.session().state().current_source().is_some());
     let mut v = visual(cx, &f);
-    v.simulate_resize(size(px(400.0), px(300.0)));
+    v.simulate_resize(size(px(400.0), px(400.0)));
     draw(&mut v);
     v.simulate_keystrokes("alt-z");
     draw(&mut v);
@@ -4798,7 +4811,7 @@ fn breadcrumbs_off_give_their_row_back_to_the_text(cx: &mut TestAppContext) {
     f.view.update(&mut v, |v, cx| v.dispatch(Command::SetBreadcrumbs(false), cx));
     draw(&mut v);
     let off = f.view.read_with(&v, |v, _| v.text_bounds.unwrap().origin.y);
-    assert_eq!(on - off, px(line_h()));
+    assert_eq!(on - off, px(crumb_h()));
     assert!(f.view.read_with(&v, |v, _| v.crumb_hits.is_empty()));
 }
 
@@ -5219,7 +5232,7 @@ fn click_modal_row(f: &Fixture, v: &mut VisualTestContext, row: usize) {
         let l = r.modal_layout().unwrap();
         let j = l.lines.iter().position(|(i, ..)| *i == row).unwrap();
         assert!((l.first..l.first + l.visible).contains(&j), "row {row} is drawn: first {}, visible {}, line {j}", l.first, l.visible);
-        point(l.bounds.center().x, l.bounds.origin.y + px(l.body_top + (j - l.first) as f32 * line_h() + line_h() / 2.0))
+        point(l.bounds.center().x, l.bounds.origin.y + px(l.body_top + ((j - l.first) as f32 + 0.5) * l.row_h))
     });
     v.simulate_click(p, Modifiers::default());
     draw(v);
@@ -5328,7 +5341,7 @@ fn clicks_pick_places_and_found_files_and_their_header_rows_do_nothing(cx: &mut 
     settle(cx, &f, |v| v.session().state().navigation().is_some_and(|f| !f.pending && f.query == "b" && !f.rows.is_empty()));
     let mut v = visual(cx, &f);
     draw(&mut v);
-    let input = f.view.read_with(&v, |r, _| { let b = r.navigation_bounds(); point(b.center().x, b.origin.y + px(4.0 + line_h() * 1.5)) });
+    let input = f.view.read_with(&v, |r, _| r.navigation_field().center());
     v.simulate_click(input, Modifiers::default());
     assert!(matches!(f.view.read_with(&v, |v, _| v.modal.clone()), Some(Modal::Navigation { .. })), "the query row does nothing");
     click_navigation_row(&f, &mut v, 0);
@@ -5356,13 +5369,13 @@ fn a_click_on_a_crumbs_entry_goes_there(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn search_dialog_is_centered_and_its_fields_and_toggles_take_clicks(cx: &mut TestAppContext) {
+fn search_dialog_opens_near_the_top_and_its_fields_and_toggles_take_clicks(cx: &mut TestAppContext) {
     let (f, mut v, root) = bookmarks_fixture(cx);
     v.simulate_resize(size(px(900.0), px(600.0)));
     v.simulate_keystrokes("ctrl-shift-f x");
     draw(&mut v);
-    let (l, w, h) = f.view.read_with(&v, |r, _| (r.search_layout().unwrap(), r.width, r.height));
-    assert!((f32::from(l.bounds.center().x) - w / 2.0).abs() < 1.0 && (f32::from(l.bounds.center().y) - h / 2.0).abs() < 1.0, "centered: {:?}", l.bounds);
+    let (l, w, top) = f.view.read_with(&v, |r, _| (r.search_layout().unwrap(), r.width, r.navigation_bounds().origin.y));
+    assert!((f32::from(l.bounds.center().x) - w / 2.0).abs() < 1.0 && l.bounds.origin.y == top, "where Search Everywhere opens: {:?}", l.bounds);
     let click = |v: &mut VisualTestContext, b: Bounds<Pixels>| { v.simulate_click(b.center(), Modifiers::default()); draw(v); };
     click(&mut v, l.fields[1]);
     v.simulate_keystrokes("y");
@@ -5655,12 +5668,12 @@ fn a_tree_click_selects_the_row_drawn_there(cx: &mut TestAppContext) {
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
     // The tree is drawn below its title row: row i from y = (1 + i) * line_h().
-    v.simulate_click(point(px(20.0), px(toolbar_h() + 1.5 * line_h())), Modifiers::default());
+    v.simulate_click(point(px(20.0), px(body_top() + 0.5 * tree_h())), Modifiers::default());
     drop(v);
     settle(cx, &f, active_is("a.rs"));
     let mut v = visual(cx, &f);
     draw(&mut v);
-    v.simulate_click(point(px(20.0), px(toolbar_h() + 2.5 * line_h())), Modifiers::default());
+    v.simulate_click(point(px(20.0), px(body_top() + 1.5 * tree_h())), Modifiers::default());
     drop(v);
     assert!(wait_until(cx, &f, active_is("b.rs")), "b.rs, drawn on row 1, opens; tabs {:?}", f.view.read_with(cx, |v, _| tab_titles(v)));
 }
@@ -5766,10 +5779,17 @@ fn hovering_a_context_menu_entry_highlights_it(cx: &mut TestAppContext) {
     draw(&mut v);
     let rows = f.view.read_with(&v, |r, _| r.modal_rows());
     let at = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| match &r.modal { Some(Modal::Context { at, .. }) => *at, other => panic!("{other:?}") });
-    let (menu, entry_y) = f.view.read_with(&v, |r, _| (r.context_bounds().unwrap(), r.context_row_y("Copy Path").unwrap()));
-    v.simulate_mouse_move(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), None, Modifiers::default());
-    let copy_path = rows.iter().position(|r| r.0 == "Copy Path").unwrap();
-    assert_eq!(at(&mut v), copy_path);
+    let hover = |v: &mut VisualTestContext, label: &str| {
+        let (menu, entry_y) = f.view.read_with(v, |r, _| (r.context_bounds().unwrap(), r.context_row_y(label).unwrap()));
+        v.simulate_mouse_move(point(menu.origin.x + px(10.0), px(entry_y + line_h() / 2.0)), None, Modifiers::default());
+    };
+    hover(&mut v, "Copy As ›");
+    assert_eq!(at(&mut v), rows.iter().position(|r| r.0 == "Copy As ›").unwrap());
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    hover(&mut v, "‹ Back");
+    assert_eq!(at(&mut v), 0);
+    hover(&mut v, "Copy Path");
     v.simulate_keystrokes("enter");
     assert!(v.read_from_clipboard().and_then(|c| c.text()).is_some_and(|t| t.ends_with("main.rs")), "{:?}", v.read_from_clipboard());
 }
@@ -6008,12 +6028,13 @@ fn footer_commands_opens_catalog_while_server_status_keeps_details(cx: &mut Test
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(500.0)));
     draw(&mut v);
-    v.simulate_click(point(px(860.0), px(490.0)), Modifiers::default());
+    let field = f.view.read_with(&v, |r, _| r.commands_button().unwrap().center());
+    v.simulate_click(field, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Navigation { .. }))));
     settle(cx, &f, |r| r.session.state().navigation().is_some_and(|s| !s.pending));
     assert_eq!(f.view.read_with(&v, |r, _| r.session.state().navigation().unwrap().scope), code_core::navigation::Scope::Actions);
     v.simulate_keystrokes("escape");
-    let server = f.view.read_with(&v, |r, _| r.status_segments().0.0.center());
+    let server = f.view.read_with(&v, |r, _| item(r, frame::Slot::Server).0.center());
     v.simulate_click(server, Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::LanguageServer { .. }))));
 }
@@ -6027,7 +6048,7 @@ fn menu_groups_support_pointer_back_disabled_actions_and_tiny_appearances(cx: &m
         let point = f.view.read_with(v, |r, _| {
             let l = r.modal_layout().unwrap();
             let n = l.lines.iter().enumerate().skip(l.first).take(l.visible).find(|(_, (_, text, _))| text.starts_with(label)).unwrap().0;
-            point(l.bounds.origin.x + px(16.0), l.bounds.origin.y + px(4.0 + (n - l.first) as f32 * line_h() + line_h() / 2.0))
+            point(l.bounds.origin.x + px(16.0), l.bounds.origin.y + px(l.body_top + ((n - l.first) as f32 + 0.5) * l.row_h))
         });
         v.simulate_click(point, Modifiers::default());
     };
@@ -6096,8 +6117,7 @@ fn click_navigation_row(f: &Fixture, v: &mut VisualTestContext, row: usize) {
     let p = f.view.read_with(v, |r, _| {
         let (_, first, visible) = r.navigation_drawn.unwrap();
         assert!((first..first + visible).contains(&row));
-        let b = r.navigation_bounds();
-        point(b.center().x, b.origin.y + px(4.0 + (3.0 + (row - first) as f32 * 2.0 + 0.5) * line_h()))
+        r.navigation_row_center(row - first)
     });
     v.simulate_click(p, Modifiers::default());
 }
@@ -6271,15 +6291,15 @@ fn unified_search_caret_starts_at_the_shaped_query_end(cx: &mut TestAppContext) 
                 v.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(query.clone())));
                 v.simulate_keystrokes("ctrl-v");
                 draw(&mut v);
-                let (bounds, char_w, font, caret) = f.view.read_with(&v, |r, _| (r.navigation_bounds(), r.char_w, r.font.clone(), r.session.state().palette().caret));
-                let shown = code_core::line_edit::visible(&query, query.len(), ((f32::from(bounds.size.width) - 36.0 - 2.0*char_w) / char_w).max(0.0) as usize).prefix.to_owned();
+                let (bounds, char_w, font, caret) = f.view.read_with(&v, |r, _| (r.navigation_field(), r.char_w, r.ui.font.clone(), r.session.state().palette().caret));
+                let shown = code_core::line_edit::visible(&query, query.len(), (f32::from(bounds.size.width) / char_w).max(0.0) as usize).prefix.to_owned();
                 let shown = lenz_content::display::show_bidi(&lenz_content::display::cap_marks(&shown)).into_owned();
                 v.update(|window, _| {
                     let run = gpui::TextRun { len: shown.len(), font, color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
                     let end = window.text_system().shape_line(shown.into(), px(font_size()), &[run], None).width;
                     let scale = window.scale_factor();
-                    let x = (f32::from(bounds.origin.x + end) + 12.0 + 2.0*char_w).min(f32::from(bounds.right()) - 26.0) * scale;
-                    let y = (f32::from(bounds.origin.y) + 4.0 + line_h() + 1.0) * scale;
+                    let x = f32::from(bounds.origin.x + end).min(f32::from(bounds.right()) - 2.0) * scale;
+                    let y = (f32::from(bounds.origin.y) + 1.0) * scale;
                     assert!(window.painted_quads().iter().any(|q|
                         (q.bounds.origin.x.0 - x).abs() <= 0.5
                             && (q.bounds.origin.y.0 - y).abs() <= 0.5
@@ -6320,7 +6340,7 @@ fn unified_search_empty_constructor_paste_tabs_resize_and_appearances(cx: &mut T
     v.simulate_keystrokes("ctrl-shift-p ctrl-v");
     draw(&mut v);
     let b = f.view.read_with(&v, |r, _| r.navigation_bounds());
-    v.simulate_click(point(b.origin.x + b.size.width / 8.0, b.origin.y + px(10.0)), Modifiers::default());
+    v.simulate_click(point(b.origin.x + px(20.0), b.origin.y + px(16.0)), Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| { let n = r.session.state().navigation().unwrap(); (n.scope, n.query.clone()) }), (Scope::All, "Soft Wrap".to_string()));
     v.simulate_keystrokes("ctrl-a backspace");
     assert!(f.view.read_with(&v, |r, _| r.session.state().navigation().unwrap().query.is_empty()));
@@ -6347,8 +6367,7 @@ fn unified_search_rejects_stale_mouse_rows_and_disabled_actions(cx: &mut TestApp
     let mut v = visual(cx, &f);
     draw(&mut v);
     let (revision, p) = f.view.read_with(&v, |r, _| {
-        let b = r.navigation_bounds();
-        (r.navigation_drawn.unwrap().0, point(b.center().x, b.origin.y + px(4.0 + line_h() * 3.5)))
+        (r.navigation_drawn.unwrap().0, r.navigation_row_center(0))
     });
     // A replacement snapshot arrives between paint and mouse-down. Its row zero is not the row drawn there.
     f.view.update(&mut v, |r, cx| r.dispatch(Command::SearchEverywhere { scope: Scope::Actions, query: "Sticky Scroll".into() }, cx));
@@ -6523,7 +6542,7 @@ fn status_bar_blank_space_is_no_control_and_the_position_goes_to_a_line(cx: &mut
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
-    let (message, position) = f.view.read_with(&v, |r, _| { let s = r.status_segments(); (s.1, s.2) });
+    let (message, position) = f.view.read_with(&v, |r, _| { (item(r, frame::Slot::Message), item(r, frame::Slot::Position)) });
     assert!(message.1.is_empty(), "nothing to say: {:?}", message.1);
     v.simulate_click(message.0.center(), Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none()), "blank space opens nothing");
@@ -6531,11 +6550,31 @@ fn status_bar_blank_space_is_no_control_and_the_position_goes_to_a_line(cx: &mut
     v.simulate_click(position.0.center(), Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::GoTo { .. }))));
     v.simulate_keystrokes("escape");
-    // Status Details has a labelled item of its own.
-    let (details, label) = f.view.read_with(&v, |r, _| r.details_button()).unwrap();
-    assert_eq!(label, "Details");
+    // The encoding opens Status Details, which says more of it.
+    let (details, label) = f.view.read_with(&v, |r, _| r.status_item(frame::Slot::Encoding)).unwrap();
+    assert_eq!(label, "UTF-8");
     v.simulate_click(details.center(), Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { .. }))));
+}
+
+/// The status bar's items stay where they are while the caret moves and the file changes.
+#[gpui::test]
+fn status_bar_items_keep_their_places(cx: &mut TestAppContext) {
+    let text = format!("{}\n", "x".repeat(300)).repeat(1200);
+    let f = fixture(cx, Some(("Main.java", text.as_bytes())));
+    settle(cx, &f, active_is("Main.java"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(400.0)));
+    draw(&mut v);
+    let places = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.status_items().into_iter().filter(|i| i.slot != frame::Slot::Message).map(|i| (i.slot, i.bounds)).collect::<Vec<_>>());
+    let first = places(&v);
+    assert!(first.iter().any(|(slot, _)| *slot == frame::Slot::Position));
+    for (line, keys) in [(6, "end"), (888, "home"), (1111, "end")] {
+        caret_to(&f, &mut v, line);
+        v.simulate_keystrokes(keys);
+        draw(&mut v);
+        assert_eq!(places(&v), first, "at line {line}: {:?}", f.view.read_with(&v, |r, _| r.status_position().1));
+    }
 }
 
 #[gpui::test]
@@ -6619,7 +6658,8 @@ fn status_message_click_opens_full_snapshot_and_keeps_document_input_modal(cx: &
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
     // The message has its own target, separate from the position and server recovery cells.
-    v.simulate_click(point(px(350.0), px(400.0 - status_h() / 2.0)), Modifiers::default());
+    let message = f.view.read_with(&v, |r, _| item(r, frame::Slot::Message).0.center());
+    v.simulate_click(message, Modifiers::default());
     let rows = f.view.read_with(&v, |r, _| r.modal_rows());
     assert!(rows.iter().any(|(s, _)| s.contains("Status details")), "{rows:?}");
     assert!(rows.iter().any(|(s, _)| s.contains("windows-1252")), "{rows:?}");
@@ -6642,13 +6682,17 @@ fn chrome_segments_fit_and_details_scroll_copy_and_dismiss_in_both_appearances(c
             v.simulate_resize(size(px(w), px(h)));
             draw(&mut v);
             f.view.read_with(&v, |r, _| {
-                let (a, b, c, sql, _) = r.status_segments();
-                assert_eq!(c.0.left(), px(STATUS_PAD.min(w / 2.0)));
-                assert!(c.0.right() <= a.0.left() && a.0.right() <= sql.0.left() && sql.0.right() <= b.0.left());
-                assert!(b.0.right() <= px(w));
-                for (bounds, text) in [a, b, c, sql] {
-                    assert!(lenz_content::wrap::width(&text) as f32 * r.char_w <= f32::from(bounds.size.width) + 0.01);
+                // The items follow one another, each label inside its own bounds, all inside the window.
+                let items = r.status_items();
+                let mut end = px(0.0);
+                for i in items.iter().filter(|i| i.slot != frame::Slot::Message) {
+                    assert!(i.bounds.left() >= end - px(0.01), "{:?} at {w} px", i.slot);
+                    end = i.bounds.right();
+                    assert!(r.ui.width(&i.label, ui_scale(12.0), false) <= f32::from(i.bounds.size.width) + 0.01, "{:?} at {w} px", i.slot);
                 }
+                assert!(end <= px(w) + px(0.01), "{end:?} at {w} px");
+                let bar = r.top_bar();
+                if let Some((field, _)) = bar.field { assert!(field.right() <= px(w) && bar.buttons.iter().all(|b| b.1 <= f32::from(field.left()) || b.0 >= f32::from(field.right()))); }
                 assert!(r.nav_buttons().iter().all(|b| b.0 >= 0.0 && b.1 <= w));
                 assert!(r.panes.iter().all(|p| p.bar.2 >= toolbar_h()));
             });
@@ -6665,8 +6709,8 @@ fn chrome_segments_fit_and_details_scroll_copy_and_dismiss_in_both_appearances(c
                 assert!(l.bounds.left() >= px(0.0) && l.bounds.right() <= px(w));
                 assert!(l.bounds.top() >= px(0.0) && l.bounds.bottom() <= px(h));
                 assert!(l.first <= l.lines.len().saturating_sub(l.visible));
-                let cols = r.columns(r.modal_width() - 24.0);
-                assert!(l.lines.iter().all(|(_, line, _)| lenz_content::wrap::width(line) <= cols.max(2)));
+                let room = (r.modal_width() - 32.0).max(2.0 * r.char_w);
+                assert!(l.lines.iter().all(|(_, line, _)| r.ui.width(line.trim_end(), popup_metrics(&r.ui).font_size, false) <= room + 0.01));
             });
             v.simulate_keystrokes("ctrl-c");
             assert_eq!(v.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())), Some(text));
@@ -6691,7 +6735,7 @@ fn file_icons_toggle_from_the_menu_and_tabs_keep_their_targets(cx: &mut TestAppC
     draw(&mut v);
     assert!(!f.view.read_with(&v, |r, _| r.session().state().file_icons()));
     assert_eq!(with - width(&mut v), crate::icons::SIZE + 6.0, "the icon and its gap are gone");
-    let (hit, y) = f.view.read_with(&v, |r, _| (r.tab_hits[0], toolbar_h() + line_h() / 2.0));
+    let (hit, y) = f.view.read_with(&v, |r, _| (r.tab_hits[0], toolbar_h() + tabs_h() / 2.0));
     v.simulate_click(point(px(hit.0 + 10.0), px(y)), Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().active().map(|t| t.id())), Some(hit.2));
     f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::FileIcons, w, cx));
@@ -7042,7 +7086,7 @@ fn gui_the_toolbar_branch_opens_the_popup_and_enter_checks_out(cx: &mut TestAppC
     v.simulate_resize(size(px(900.0), px(400.0)));
     draw(&mut v);
     let (left, right, text) = f.view.read_with(&v, |r, _| r.toolbar_branch().unwrap());
-    assert_eq!(text, "⎇ main");
+    assert_eq!(text, "main");
     v.simulate_click(point(px((left + right) / 2.0), px(toolbar_h() / 2.0)), Modifiers::default());
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     draw(&mut v);
@@ -7333,7 +7377,7 @@ fn gui_ctrl_click_marks_two_entries_and_ctrl_d_compares_them(cx: &mut TestAppCon
     draw(&mut v);
     let row_at = |v: &mut VisualTestContext, name: &str| f.view.read_with(v, |r, _| {
         let i = r.session().state().tree_rows().position(|row| &*row.path == name).unwrap() - r.tree_scroll;
-        point(px(20.0), px(toolbar_h() + line_h() * (i as f32 + 1.5)))
+        point(px(20.0), px(body_top() + tree_h() * (i as f32 + 0.5)))
     });
     let a = row_at(&mut v, "a.txt");
     let b = row_at(&mut v, "b.txt");
@@ -7361,10 +7405,28 @@ fn gui_ctrl_click_marks_two_entries_and_ctrl_d_compares_them(cx: &mut TestAppCon
     v.simulate_keystrokes("space down space");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().tree_marks().len()), 2);
     v.simulate_keystrokes("escape");
+    // Shift+click and Shift+arrows select a range; a right-click on it keeps it, on another row it does not; Delete
+    // asks about all of it.
+    let marks = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().tree_marks().iter().map(ToString::to_string).collect::<Vec<_>>());
+    v.simulate_click(a, Modifiers::default());
+    v.simulate_click(b, Modifiers { shift: true, ..Default::default() });
+    assert_eq!(marks(&v), ["a.txt", "b.txt"]);
+    v.simulate_keystrokes("shift-up");
+    assert_eq!(marks(&v), ["a.txt"]);
+    v.simulate_keystrokes("shift-down");
+    assert_eq!(marks(&v), ["a.txt", "b.txt"]);
+    create::right_click(&mut v, a);
+    v.simulate_keystrokes("escape delete");
+    assert!(f.view.read_with(&v, |r, _| matches!(&r.modal, Some(Modal::ConfirmDelete { from, .. }) if **from == ["a.txt".to_string(), "b.txt".into()])));
+    v.simulate_keystrokes("escape escape");
+    v.simulate_click(a, Modifiers { control: true, ..Default::default() });
+    create::right_click(&mut v, b);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    v.simulate_keystrokes("escape");
     // Ctrl+D with nothing marked starts nothing (its menu entry says why).
     v.simulate_keystrokes("ctrl-d");
     assert_eq!(f.view.read_with(&v, |r, _| r.launched.len()), 1);
-    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::CompareSelected)), Some("Mark two files or folders in the explorer (Ctrl+click, or Space)"));
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::CompareSelected)), Some("Select two files or folders in the explorer (Ctrl+click, or Space)"));
 }
 
 
@@ -7596,18 +7658,17 @@ fn explorer_and_tabs_paint_git_letters_apart_from_the_dirty_mark(cx: &mut TestAp
     let clean_width = width(&v);
     v.simulate_keystrokes("x");
     draw(&mut v);
-    let char_w = f.view.read_with(&v, |view, _| view.char_w);
     assert_eq!(f.view.read_with(&v, |view, _| marks(view)), [
         ("clean.txt".to_string(), None, true),
         ("edited.txt".to_string(), Some(FileStatus::Modified), false),
         ("new.txt".to_string(), Some(FileStatus::Untracked), false),
     ], "a dirty draft over a Git-clean file has the mark and no letter");
-    assert!((width(&v) - clean_width - 2.0 * char_w).abs() < 0.01, "only the dirty mark's cells");
+    assert!((width(&v) - clean_width - ui_scale(13.0)).abs() < 0.01, "only the dirty mark's room");
     assert_eq!(f.view.read_with(&v, |view, _| view.painted_badges.clone()), ["●", "●", "M", "U"], "tab mark, then the explorer's");
     v.simulate_keystrokes("ctrl-s");
     settle(cx, &f, |view| { let s = view.session().state(); !s.tab_dirty(id) && s.tab_status(id) == Some(FileStatus::Modified) });
     draw(&mut v);
-    assert!((width(&v) - clean_width - 2.0 * char_w).abs() < 0.01, "only the letter's cells");
+    assert!((width(&v) - clean_width - ui_scale(7.0) - f.view.read_with(&v, |r, _| r.ui.width("M", ui_scale(12.0), true))).abs() < 0.01, "only the letter's room");
     assert_eq!(f.view.read_with(&v, |view, _| view.painted_badges.clone()), ["M", "M", "M", "U"]);
     assert_eq!(std::fs::read_to_string(r.path().join("clean.txt")).unwrap(), "xclean\n");
 }
@@ -8029,7 +8090,7 @@ fn gutter_paints_change_letters_in_their_own_colours_against_head(cx: &mut TestA
     assert_eq!(kind, Some(BaselineKind::Head));
     assert_eq!(summary.as_deref().map(|s| s.starts_with("vs HEAD (main · ")), Some(true), "{summary:?}");
     // The status bar has no baseline cell; Status Details names it.
-    let footer = f.view.read_with(&v, |view, _| { let (a, b, c, sql, _) = view.status_segments(); [a.1, b.1, c.1, sql.1].concat() });
+    let footer = f.view.read_with(&v, |view, _| { view.status_items().into_iter().map(|i| i.label).collect::<String>() });
     assert!(!footer.contains("vs HEAD"), "{footer}");
     v.simulate_keystrokes("shift-f2");
     assert!(f.view.read_with(&v, |view, _| view.modal_rows()).iter().any(|(row, _)| row.contains("vs HEAD (main · ")), "Status Details names the baseline");
@@ -8142,7 +8203,7 @@ fn a_snippet_completion_expands_in_order_and_tab_visits_its_placeholders(cx: &mu
     let current = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| { let s = r.session.state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
     let selected = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| { let s = r.session.state(); let doc = s.current_source().unwrap(); s.selection().map(|sel| doc.copy_range(sel.range()).unwrap()).unwrap_or_default() });
     let status = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().status_message());
-    let hint_painted = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.status_segments().1.1.clone());
+    let hint_painted = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| item(r, frame::Slot::Message).1.clone());
     let at = text.find("{  }").unwrap() + 2;
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Select(Selection { anchor: at, head: at }), cx));
     type_text(&mut v, "snippet");
@@ -8261,7 +8322,7 @@ printf '%s\n' '[{"catalog":{"relations":[{"name":"main.users","columns":[{"name"
     let connect = f.view.read_with(&v, |r, _| {
         let row = r.modal_rows().iter().position(|r| r.0 == CommandId::ConnectSqlMetadata.label()).expect("Connect is visible after choosing a database");
         let l = r.modal_layout().unwrap();
-        point(l.bounds.center().x, l.bounds.origin.y + px(l.body_top + (row - l.first) as f32 * line_h() + line_h() / 2.0))
+        point(l.bounds.center().x, l.bounds.origin.y + px(l.body_top + ((row - l.first) as f32 + 0.5) * l.row_h))
     });
     v.simulate_click(connect, Modifiers::default());
     settle(cx, &f, |r| r.session().sql_metadata_details().contains("snapshot loaded"));
@@ -8324,11 +8385,11 @@ fn results_panel_hides_on_escape_and_shows_again_with_its_selection(cx: &mut Tes
     assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_none() && !v.results_focus && v.panel_top == f32::MAX));
     assert!(f.view.read_with(&v, |v, _| v.session().disabled(CommandId::ToggleResults).is_none()));
     // The status bar says they are waiting; a click there shows them again.
-    let (button, label) = f.view.read_with(&v, |v, _| v.results_button()).unwrap();
+    let (button, label) = f.view.read_with(&v, |v, _| v.status_item(frame::Slot::Results)).unwrap();
     assert_eq!(label, "Results (2)");
     v.simulate_click(button.center(), Modifiers::default());
     draw(&mut v);
-    assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_some() && v.results_button().is_none()));
+    assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_some() && item(v, frame::Slot::Results).1 == "Results"));
     v.simulate_keystrokes("escape");
     // Ctrl+J (and IntelliJ's Ctrl+Shift+F12) shows them again with their selection, and they take the keys.
     v.simulate_keystrokes("ctrl-j");
@@ -8359,7 +8420,7 @@ fn escape_stops_a_running_search_before_it_hides_the_panel(cx: &mut TestAppConte
     assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_some_and(|r| r.done()) && v.session().disabled(CommandId::StopSearch).is_some()));
     assert!(f.view.read_with(&v, |v, _| v.results_status().unwrap().contains("stopped after")));
     v.simulate_keystrokes("escape");
-    assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_none() && v.results_button().is_some()));
+    assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_none() && item(v, frame::Slot::Results).1.starts_with("Results (")));
 }
 
 #[gpui::test]
@@ -8387,7 +8448,7 @@ fn wide_results_preview_beside_the_list_and_heading_buttons_run(cx: &mut TestApp
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |v, _| (v.panel_list_w, v.session().state().layout().results_list_permille)), (800.0, Some(667)));
     assert_eq!(f.view.read_with(&v, |v, _| v.session().state().results().unwrap().selected()), Some(0), "the drag selects no row");
-    // The heading's buttons: Collapse folds the tree, Expand unfolds it, × closes.
+    // The heading's buttons: Collapse folds the tree, Expand unfolds it, × hides the panel.
     let button = |v: &mut VisualTestContext, label: &str| f.view.read_with(v, |v, _| v.results_buttons().into_iter().find(|(_, _, l)| *l == label).unwrap().0.center());
     let at = button(&mut v, "Collapse");
     v.simulate_click(at, Modifiers::default());
@@ -8399,7 +8460,7 @@ fn wide_results_preview_beside_the_list_and_heading_buttons_run(cx: &mut TestApp
     assert_eq!(f.view.update(&mut v, |v, _| v.panel_contents(10, 0).0.len()), 5);
     let at = button(&mut v, "×");
     v.simulate_click(at, Modifiers::default());
-    assert!(f.view.read_with(&v, |v, _| v.session().disabled(CommandId::ToggleResults).is_some()), "closed, not hidden");
+    assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_none() && v.session().hidden_results_label().is_some()), "hidden, not lost");
     // Narrow: the preview goes below the list again.
     f.view.update(&mut v, |v, cx| v.dispatch(Command::Search { query: "needle".into(), scope: SearchIn::Project }, cx));
     drop(v);
@@ -8509,7 +8570,7 @@ fn a_clicked_explorer_file_opens_and_keeps_the_explorers_keys(cx: &mut TestAppCo
     let mut v = visual(cx, &f);
     draw(&mut v);
     let row = f.view.read_with(&v, |r, _| r.session().state().tree_rows().position(|row| &*row.path == "b.rs").unwrap() - r.tree_scroll);
-    let y = toolbar_h() + line_h() * (row as f32 + 1.5);
+    let y = body_top() + tree_h() * (row as f32 + 0.5);
     v.simulate_click(point(px(40.0), px(y)), Modifiers::default());
     drop(v);
     settle(cx, &f, active_is("b.rs"));
@@ -8544,15 +8605,15 @@ fn results_heading_stop_rerun_hide_and_back_buttons_run(cx: &mut TestAppContext)
     // Rerun asks again and finishes.
     press(cx, "Rerun");
     settle(cx, &f, |v| v.session().state().results().is_some_and(|r| r.done() && r.hits().len() == 2000));
-    // Another search, then ‹ goes back to this one; Hide leaves "Results (N)" in the status bar.
+    // Another search, then ‹ goes back to this one; × leaves "Results (N)" in the status bar.
     for q in ["absent", "needle", "need"] {
         search(cx, q);
         settle(cx, &f, |v| v.session().state().results().is_some_and(|r| r.done() && r.query() == q));
     }
     press(cx, "‹");
     assert_eq!(f.view.read_with(cx, |v, _| v.session().state().results().unwrap().query().to_owned()), "needle");
-    press(cx, "Hide");
-    assert!(f.view.read_with(cx, |v, _| v.session().state().results().is_none() && v.results_button().is_some()));
+    press(cx, "×");
+    assert!(f.view.read_with(cx, |v, _| v.session().state().results().is_none() && item(v, frame::Slot::Results).1.starts_with("Results (")));
 }
 
 /// Project tabs through real input: a second project from the menu, Ctrl+Alt+[ / ] between them, the strip's layout
@@ -8886,7 +8947,7 @@ fn gui_the_folder_trust_dialog_takes_input_first_and_enter_or_escape_stay_restri
     // The Restricted status item opens it again; Escape stays restricted.
     let mut v = visual(cx, &f);
     draw(&mut v);
-    let (button, label) = f.view.read_with(&v, |r, _| r.restricted_button()).expect("the Restricted status item");
+    let (button, label) = f.view.read_with(&v, |r, _| r.status_item(frame::Slot::Restricted)).expect("the Restricted status item");
     assert_eq!(label, "Restricted");
     v.simulate_click(button.center(), Modifiers::default());
     assert!(f.view.read_with(&v, |r, _| trust_open(r)), "the status item opens the dialog");
@@ -8904,7 +8965,7 @@ fn gui_the_folder_trust_dialog_takes_input_first_and_enter_or_escape_stay_restri
     assert!(f.view.read_with(&v, |r, _| !trust_open(r) && r.session().folder_trust() == Some(Trust::Trusted)));
     drop(v);
     settle(cx, &f, |r| marker.exists() && r.session().state().provider().is_some_and(|p| matches!(p.status, code_core::semantics::Status::Ready | code_core::semantics::Status::Indexing(_))));
-    assert!(f.view.read_with(cx, |r, _| r.restricted_button().is_none()), "no Restricted item in a trusted folder");
+    assert!(f.view.read_with(cx, |r, _| r.status_item(frame::Slot::Restricted).is_none()), "no Restricted item in a trusted folder");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn main() {}\n");
 }
 
