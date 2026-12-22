@@ -45,7 +45,7 @@ fn launch(cx: &mut TestAppContext, setup: Option<&str>, file: Option<(&str, &str
         std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Numbers\"\nkind = \"sqlite\"\npath = {:?}\n", db.display().to_string())).unwrap();
     }
     let base = dir.path().to_owned();
-    let window = cx.update(|cx| open_window(cx, move |dark| config(&base, dark), Default::default(), path)).unwrap();
+    let window = lenz_gpui::testing::opened(cx, |cx| open_window(cx, move |dark| config(&base, dark), Default::default(), path));
     let v = VisualTestContext::from_window(window.into(), cx);
     let mut f = Fixture { _dir: dir, window, v };
     f.v.simulate_resize(size(px(900.0), px(700.0)));
@@ -1337,4 +1337,31 @@ fn a_heading_button_names_its_key_in_its_tooltip(cx: &mut TestAppContext) {
     f.v.executor().advance_clock(std::time::Duration::from_secs(2));
     draw(&mut f.v);
     assert!(f.v.debug_bounds("tip").is_some(), "the key on hover");
+}
+
+/// A connection that did not open: a click on the reason under its row shows it in full, and its row menu's Connect
+/// opens it once fixed; Disconnect closes it again.
+#[gpui::test]
+fn a_failed_connections_reason_connect_and_disconnect_by_clicks(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let (db, aside) = (f._dir.path().join("a.db"), f._dir.path().join("aside"));
+    std::fs::rename(&db, &aside).unwrap();
+    console(&mut f, "select 1;", 0);
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().rows()[1].item.clone()), sql_core::panel::Item::Problem, "under the connection's row");
+    let at = row_point(&mut f, 1, 0.5);
+    f.v.simulate_click(at, Modifiers::none());
+    draw(&mut f.v);
+    assert!(matches!(dialog(&mut f), Some(Dialog::Value { title, .. }) if title == "Numbers is not connected"));
+    f.v.simulate_keystrokes("escape");
+    std::fs::rename(&aside, &db).unwrap();
+    for (command, open) in [(Command::Connect, true), (Command::Disconnect, false)] {
+        let at = row_point(&mut f, 0, 0.5);
+        f.v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        f.v.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        let n = sql_core::PANEL_MENU.iter().position(|c| *c == command).unwrap();
+        f.v.simulate_keystrokes(&format!("{}enter", "down ".repeat(n)));
+        settle(&mut f, |_, _| true);
+        assert_eq!(read(&mut f, |w, cx| w.sql.place(w.session(cx)).unwrap().waits), if open { None } else { Some("Not connected") });
+        assert!(read(&mut f, |w, _| w.sql.panel().rows().iter().all(|r| r.item != sql_core::panel::Item::Problem)));
+    }
 }
