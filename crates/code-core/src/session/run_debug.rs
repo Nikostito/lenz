@@ -430,7 +430,7 @@ impl State {
         }).collect();
         if !rows.is_empty() { return rows }
         vec![PaneRow::Note(match d.debugger.status() {
-            debug_core::Status::Stopped => "Enter evaluates the code in the selected frame; Shift+Enter starts a new line",
+            debug_core::Status::Stopped => "Nothing evaluated yet: Enter evaluates the code in the selected frame",
             debug_core::Status::Ended => "The program ended",
             _ => "The program runs: the code is evaluated outside any frame",
         }.into())]

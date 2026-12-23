@@ -8063,7 +8063,7 @@ impl Render for ReaderView {
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: pane }), |window| for row in &preview {
                                     lenz_gpui::paint_row(window, cx, m, &palette, pane, prev_x, prev_w, 0.0, row, palette.num_fg);
                                 });
-                                if let Some(d) = &debug_pane { d.paint(window, cx, m, &palette); }
+                                if let Some(d) = &debug_pane { d.paint(window, cx, ui, m, &palette); }
                             });
                         }
                         for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos, &bars_paint); }
@@ -8080,9 +8080,9 @@ impl Render for ReaderView {
                         }
                         // A dialog that must be answered shades the window behind it.
                         if form.is_some() || run_dialog.is_some() || evaluate.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, full); }
-                        if let Some(e) = &evaluate { e.paint(window, cx, m, &palette, x0, y0); }
+                        if let Some(e) = &evaluate { e.paint(window, cx, ui, m, &palette, x0, y0); }
                         if let Some(form) = &form { form.paint(window, cx, ui, &palette, x0, y0); }
-                        if let Some(d) = &run_dialog { d.paint(window, cx, m, &palette, x0, y0); }
+                        if let Some(d) = &run_dialog { d.paint(window, cx, ui, m, &palette, x0, y0); }
                         if let Some(l) = &modal {
                             let (mx, my) = (x0 + f32::from(l.bounds.origin.x), y0 + f32::from(l.bounds.origin.y));
                             let (mw, mh) = (f32::from(l.bounds.size.width), f32::from(l.bounds.size.height));

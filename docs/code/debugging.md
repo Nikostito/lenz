@@ -23,7 +23,7 @@ Alt+Down or its ▾, or any name typed), Environment variables, Ruby arguments a
 task and task arguments; RSpec and Minitest a spec or test file or folder (all of them when empty) and one example or
 test by name. Arguments are typed as in a shell (`--pid 'tmp/my pid'`), environment variables as `NAME=value` pairs,
 and Ruby arguments go to Ruby through `RUBYOPT`. A field that cannot take what is typed turns red and says why, and
-the dialog then cannot apply. Below the fields, **Runs:** shows the command line as typed. Tab moves between the tree
+the dialog then cannot apply. Below the fields, **Command** shows the command line as typed. Tab moves between the tree
 and the fields.
 
 Nothing is written until **Apply**, **OK** (Enter), **Run** or **Debug**, which write every changed, added and removed

@@ -3,7 +3,6 @@ use super::*;
 use crate::app::Modal;
 use crate::evaluate_window::EvaluateGeometry;
 use code_core::chrome::multiline;
-use code_core::session::PaneRow;
 use lenz_content::field_edit::Cursor;
 
 impl App {
@@ -20,7 +19,8 @@ impl App {
         lenz_terminal_ui::frame::dialog(frame.buffer_mut(), area, "Evaluate", p);
         let content = inner(area);
         if content.height < 3 || content.width < 4 { geometry.evaluate = g; return }
-        line(frame.buffer_mut(), Rect::new(content.x, content.y, content.width, 1), "Code fragment: Enter evaluates · Ctrl+O or Alt+Enter new line · Tab the result · Esc closes", style(p.dim, p.status_bg));
+        // The keys, as the app's popups show them: the key, then what it does dim.
+        lenz_terminal_ui::frame::hints(frame.buffer_mut(), Rect::new(content.x + 1, content.y, content.width.saturating_sub(1), 1), &[("Enter", "evaluates"), ("Ctrl+O", "adds a line"), ("Tab", "the result"), ("Esc", "closes")], p);
         let body = content.height.saturating_sub(3);
         let code_h = (body * 2 / 5).clamp(1, 10).min(body.max(1));
         let code = Rect::new(content.x, content.y + 1, content.width, code_h);
@@ -49,7 +49,7 @@ impl App {
         g.first_line = first_line;
         let result_y = code.bottom();
         if result_y < content.bottom() {
-            line(frame.buffer_mut(), Rect::new(content.x, result_y, content.width, 1), "Result:", style(p.dim, p.status_bg));
+            lenz_terminal_ui::frame::section(frame.buffer_mut(), Rect::new(content.x, result_y, content.width, 1), "Result", p);
         }
         let footer_y = content.bottom().saturating_sub(1);
         let rows_area = Rect::new(content.x, result_y + 1, content.width, footer_y.saturating_sub(result_y + 1));
@@ -59,39 +59,14 @@ impl App {
         let first = match at { Some(a) if fits > 0 && a >= fits => a + 1 - fits, _ => 0 };
         for (i, row) in rows.iter().enumerate().skip(first).take(fits) {
             let r = Rect::new(rows_area.x, rows_area.y + (i - first) as u16, rows_area.width, 1);
-            let bg = if Some(i) == at { if result_focus { p.selected_bg } else { p.fold_bg } } else { p.status_bg };
-            fill(frame.buffer_mut(), r, style(p.fg, bg));
-            let mut depth = 0;
-            match row {
-                PaneRow::Variable { depth: d, name, value, kind, fold, .. } => {
-                    depth = *d;
-                    let chevron = match fold { code_core::debug::Fold::Closed => "▸", code_core::debug::Fold::Open => "▾", code_core::debug::Fold::Loading => "…", code_core::debug::Fold::Leaf => " " };
-                    let error = kind.as_deref() == Some("error");
-                    let k = kind.as_deref().filter(|k| !error && !k.is_empty()).map(|k| format!("{{{k}}} ")).unwrap_or_default();
-                    let head = format!(" {}{chevron} ", "  ".repeat(*d as usize));
-                    let buf = frame.buffer_mut();
-                    line(buf, r, &head, style(p.dim, bg));
-                    let mut x = r.x + unicode_width::UnicodeWidthStr::width(head.as_str()) as u16;
-                    for (s, st) in [(name.clone(), style(p.accent, bg)), (" = ".into(), style(p.dim, bg)), (k, style(p.dim, bg)), (value.clone(), style(if error { p.readable_on(p.error, bg) } else { p.fg }, bg))] {
-                        if x >= r.right() { break }
-                        line(buf, Rect::new(x, r.y, r.right() - x, 1), &s, st);
-                        x = x.saturating_add(unicode_width::UnicodeWidthStr::width(s.as_str()) as u16);
-                    }
-                }
-                PaneRow::Note(t) | PaneRow::Console { text: t, .. } | PaneRow::Breakpoint { text: t, .. } => line(frame.buffer_mut(), r, &format!(" {t}"), style(p.dim, bg)),
-            }
+            let selected = (Some(i) == at).then_some(result_focus);
+            let depth = super::debug_pane::draw_pane_row(frame.buffer_mut(), r, row, selected, p.status_bg, p);
             g.rows.push((r, i, depth));
         }
-        let mut x = content.right();
-        for (label, close) in [("[Close Esc]", true), ("[Evaluate Enter]", false)] {
-            let w = label.chars().count() as u16;
-            if x < content.x + w { break }
-            x -= w;
-            let r = Rect::new(x, footer_y, w, 1);
-            line(frame.buffer_mut(), r, label, if close { style(p.fg, p.status_bg) } else { style(p.fg, p.selected_bg).add_modifier(Modifier::BOLD) });
-            g.buttons.push((r, close));
-            x = x.saturating_sub(1);
-        }
+        // Close and Evaluate, as the app's dialog buttons with their keys; Evaluate the main one.
+        use lenz_terminal_ui::frame::Button;
+        let cells = lenz_terminal_ui::frame::buttons(frame.buffer_mut(), Rect::new(content.x + 1, footer_y, content.width.saturating_sub(2), 1), &[("Close", "Esc", Button::Plain), ("Evaluate", "Enter", Button::Main)], p);
+        for (cell, close) in cells.into_iter().zip([true, false]) { if cell.width > 0 { g.buttons.push((cell, close)) } }
         geometry.evaluate = g;
     }
 }

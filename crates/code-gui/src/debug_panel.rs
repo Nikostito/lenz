@@ -26,11 +26,92 @@ pub(super) struct DebugPaneLayout {
     pub first: usize,
     pub fits: usize,
     pub at: Option<usize>,
+    /// Rows below the shown ones.
+    pub below: usize,
     text: String,
     cursor: Cursor,
     focus: DebugFocus,
     focused: bool,
     char_w: f32,
+}
+
+/// The tabs' row, in the interface's size.
+fn tab_row_h() -> f32 { ui_scale(30.0).max(pop_h() + 8.0) }
+/// A variables row: a code line and a little air.
+pub(super) fn pane_row_h() -> f32 { line_h() + ui_scale(4.0) }
+/// Where a variables row's chevron is, from the row's left: its depth's indent, then the chevron's 16.
+pub(super) fn chevron_span(depth: usize) -> (f32, f32) {
+    let k = ui_scale(1.0);
+    (6.0 * k + depth as f32 * 16.0 * k, 16.0 * k)
+}
+
+/// One row of a variables tree (the debug view's, the Evaluate window's), drawn the same in both: the chevron and a
+/// watch's eye as icons, the name, type and value in the code's font (they are data), headings in the interface's.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, code: Metrics, cw: f32, p: &lenz_content::theme::Palette, (x, y, w, h): (f32, f32, f32, f32), row: &PaneRow, selected: Option<bool>) {
+    use lenz_gpui::icons as glyphs;
+    let k = ui_scale(1.0);
+    let ground = p.bg;
+    let ink = p.ink(ground);
+    if let Some(focused) = selected {
+        lenz_gpui::popup::row(window, x, y, w, h, if focused { p.menu_selected(ground) } else { lenz_content::theme::mix(ground, p.fg, 0.08) });
+    }
+    let text_y = y + (h - code.line_h) / 2.0;
+    let fit = |s: &str, room: f32| code_core::chrome::ellipsize(s, (room / cw).max(0.0) as usize);
+    let icon = 14.0 * k;
+    match row {
+        PaneRow::Variable { depth, name, value, kind, fold, source, .. } => {
+            let (cx0, cwid) = chevron_span(*depth as usize);
+            let glyph = match fold { code_core::debug::Fold::Closed => Some(glyphs::CHEVRON_RIGHT), code_core::debug::Fold::Open => Some(glyphs::CHEVRON_DOWN), code_core::debug::Fold::Loading => Some(glyphs::LOADING), code_core::debug::Fold::Leaf => None };
+            if let Some(g) = glyph { ui.icon(window, cx, x + cx0 + (cwid - icon) / 2.0, y, h, g, icon, ink.secondary) }
+            let mut tx = x + cx0 + cwid + 4.0 * k;
+            // A watch: an eye; an evaluation: the arrow of a prompt.
+            let lead = match source { VarSource::Watch(_) if *depth == 0 => Some(glyphs::EYE), VarSource::Evaluated if *depth == 0 => Some(glyphs::ARROW_RIGHT), _ => None };
+            if let Some(g) = lead { ui.icon(window, cx, tx, y, h, g, icon, ink.secondary); tx += icon + 6.0 * k; }
+            // A scope's heading has no value: its name alone, as a heading.
+            if value.is_empty() && kind.is_none() {
+                ui.text(window, cx, tx, y, h, &ui.fit(name, ui_size(), true, x + w - tx), ui_size(), true, ink.strong);
+                return;
+            }
+            let error = kind.as_deref() == Some("error");
+            let name_shown = fit(name, (w * 0.4).max(cw));
+            lenz_gpui::text(window, cx, code, tx, text_y, &name_shown, ink.strong);
+            tx += (name_shown.chars().count() as f32 + 1.0) * cw;
+            lenz_gpui::text(window, cx, code, tx, text_y, "=", ink.secondary);
+            tx += 2.0 * cw;
+            if let Some(kd) = kind.as_deref().filter(|kd| !error && !kd.is_empty()) {
+                let shown = format!("{{{kd}}}");
+                lenz_gpui::text(window, cx, code, tx, text_y, &shown, ink.secondary);
+                tx += (shown.chars().count() as f32 + 1.0) * cw;
+            }
+            lenz_gpui::text(window, cx, code, tx, text_y, &fit(value, x + w - tx - 4.0 * k), if error { p.readable_on(p.error, ground) } else { ink.normal });
+        }
+        PaneRow::Console { kind, text } => {
+            let tx = x + 6.0 * k;
+            let (glyph, color, text_color) = match kind {
+                code_core::debug::ConsoleKind::Input => (Some(glyphs::ARROW_RIGHT), ink.secondary, ink.strong),
+                code_core::debug::ConsoleKind::Error => (Some(glyphs::ERROR), p.readable_on(p.error, ground), p.readable_on(p.error, ground)),
+                code_core::debug::ConsoleKind::Info => (Some(glyphs::INFO), ink.secondary, ink.secondary),
+                _ => (None, ink.normal, ink.normal),
+            };
+            if let Some(g) = glyph { ui.icon(window, cx, tx, y, h, g, icon, color) }
+            let at = tx + icon + 6.0 * k;
+            lenz_gpui::text(window, cx, code, at, text_y, &fit(text, x + w - at), text_color);
+        }
+        PaneRow::Breakpoint { place, code: line, text, enabled, .. } => {
+            // The gutter's own mark, then where, its code, and what it does besides stopping.
+            let mark = code_core::session::DebugMark::Breakpoint { verified: None, conditional: !text.is_empty(), enabled: *enabled };
+            paint_debug_mark(window, x + 6.0 * k + icon / 2.0, y + h / 2.0, code.line_h, mark, mark.color(p), p.error);
+            let mut tx = x + 6.0 * k + icon + 8.0 * k;
+            for (part, color) in [(place.as_str(), if *enabled { ink.strong } else { ink.secondary }), (line.as_str(), ink.secondary), (text.as_str(), ink.normal)] {
+                if part.is_empty() || tx >= x + w { continue }
+                let shown = fit(part, x + w - tx);
+                lenz_gpui::text(window, cx, code, tx, text_y, &shown, color);
+                tx += (shown.chars().count() as f32 + 3.0) * cw;
+            }
+        }
+        PaneRow::Note(text) => { ui.text(window, cx, x + 8.0 * k, y, h, &ui.fit(text, ui_size(), false, w - 16.0 * k), ui_size(), false, ink.secondary); }
+    }
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -52,20 +133,22 @@ impl ReaderView {
     pub(super) fn debug_pane_layout(&self, area: Bounds<Pixels>, two_columns: bool) -> Option<DebugPaneLayout> {
         if !self.debug_panel_shown() { return None }
         let state = self.session.state();
-        let lh = line_h();
         let cw = self.char_w.max(1.0);
         let (x, y, w, h) = (f32::from(area.origin.x), f32::from(area.origin.y), f32::from(area.size.width), f32::from(area.size.height));
         let current = state.debug().map_or(DebugTab::Breakpoints, |d| d.tab);
-        let mut tx = x + 6.0;
+        let k = ui_scale(1.0);
+        let tab_h = tab_row_h();
+        let mut tx = x + 6.0 * k;
         let tabs = tabs(two_columns).into_iter().map(|t| {
-            let tw = (t.label().chars().count() as f32 + 2.0) * cw;
-            let b = rect(tx, y, tw, lh);
-            tx += tw + 2.0;
+            let tw = self.ui.width(t.label(), ui_size(), false) + 24.0 * k;
+            let b = rect(tx, y, tw, tab_h);
+            tx += tw;
             (b, t, t == current || (current == DebugTab::Frames && two_columns && t == DebugTab::Variables))
         }).collect();
-        let mut top = y + lh + 2.0;
+        let mut top = y + tab_h + 6.0 * k;
+        let lh = pane_row_h();
         let shows_variables = state.debug().is_some() && matches!(current, DebugTab::Variables) || current == DebugTab::Frames && two_columns && state.debug().is_some();
-        let evaluate = shows_variables.then(|| { let b = rect(x + 6.0, top, (w - 12.0).max(0.0), lh + 4.0); top += lh + 8.0; b });
+        let evaluate = shows_variables.then(|| { let b = rect(x + 8.0 * k, top, (w - 16.0 * k).max(0.0), line_h() + 10.0 * k); top += line_h() + 16.0 * k; b });
         let pane = state.debug_pane();
         let at = state.debug().and_then(|d| d.pane_at);
         let fits = (((y + h - top) / lh).floor().max(0.0)) as usize;
@@ -76,11 +159,13 @@ impl ReaderView {
             Some(a) if fits > 0 && a >= first + fits => a + 1 - fits,
             _ => first,
         };
-        let rows = pane.into_iter().enumerate().skip(first).take(fits).map(|(i, row)| {
-            (rect(x, top + (i - first) as f32 * lh, w, lh), i, row, Some(i) == at)
+        let total = pane.len();
+        let rows: Vec<_> = pane.into_iter().enumerate().skip(first).take(fits).map(|(i, row)| {
+            (rect(x + 4.0 * k, top + (i - first) as f32 * lh, (w - 8.0 * k).max(0.0), lh), i, row, Some(i) == at)
         }).collect();
+        let below = total.saturating_sub(first + rows.len());
         let text = state.debug().map(|d| d.evaluate.clone()).unwrap_or_default();
-        Some(DebugPaneLayout { tabs, evaluate, rows, area, first, fits, at, cursor: self.debug_eval_cursor, text, focus: self.debug_focus, focused: self.results_focus, char_w: cw })
+        Some(DebugPaneLayout { tabs, evaluate, rows, area, first, fits, at, below, cursor: self.debug_eval_cursor, text, focus: self.debug_focus, focused: self.results_focus, char_w: cw })
     }
 
     /// The wheel over the variables (and the console, the breakpoints): they scroll, a line at a time from a
@@ -214,7 +299,8 @@ impl ReaderView {
             if let Some((_, t, _)) = l.tabs.iter().find(|(b, _, _)| b.contains(&point)) { self.debug(DebugCommand::Tab(*t), cx); return true }
             if let Some(b) = l.evaluate.filter(|b| b.contains(&point)) {
                 self.debug_focus = DebugFocus::Evaluate;
-                let view = lenz_gpui::field::View { text: &l.text, cursor: Cursor::at(None, false, &l.text), bounds: rect(f32::from(b.origin.x) + 6.0, f32::from(b.origin.y) + 2.0, (f32::from(b.size.width) - 12.0).max(0.0), line_h()), char_w: l.char_w, active: true };
+                let k = ui_scale(1.0);
+                let view = lenz_gpui::field::View { text: &l.text, cursor: Cursor::at(None, false, &l.text), bounds: rect(f32::from(b.origin.x) + 30.0 * k, f32::from(b.origin.y) + 5.0 * k, (f32::from(b.size.width) - 38.0 * k).max(0.0), line_h()), char_w: l.char_w, active: true };
                 let at = lenz_gpui::field::hit_test(view, point, window, self.metrics());
                 self.debug_eval_cursor = Cursor { caret: Some(at), anchor: None };
                 cx.notify();
@@ -224,8 +310,9 @@ impl ReaderView {
                 self.debug_focus = DebugFocus::Pane;
                 // The chevron opens or closes; a double-click does too, or opens a breakpoint's line.
                 let on_chevron = match row { PaneRow::Variable { depth, .. } => {
-                    let col = ((f32::from(point.x) - f32::from(b.origin.x) - 8.0) / l.char_w).floor() as i32;
-                    col == 2 * *depth as i32 || col == 2 * *depth as i32 + 1
+                    let (from, width) = chevron_span(*depth as usize);
+                    let dx = f32::from(point.x) - f32::from(b.origin.x);
+                    dx >= from - 2.0 && dx < from + width + 2.0
                 } _ => false };
                 if on_chevron || ev.click_count >= 2 { self.debug(DebugCommand::PaneActivate(*i), cx) } else { self.debug(DebugCommand::PaneSelect(*i), cx) }
                 return true;
@@ -239,86 +326,48 @@ impl ReaderView {
 }
 
 impl DebugPaneLayout {
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics, p: &lenz_content::theme::Palette) {
-        let lh = line_h();
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metrics, p: &lenz_content::theme::Palette) {
+        use lenz_gpui::icons as glyphs;
         let cw = self.char_w;
+        let k = ui_scale(1.0);
+        let ink = p.ink(p.bg);
         let (ax, ay, aw, ah) = (f32::from(self.area.origin.x), f32::from(self.area.origin.y), f32::from(self.area.size.width), f32::from(self.area.size.height));
         window.with_content_mask(Some(gpui::ContentMask { bounds: rect(ax, ay, aw, ah) }), |window| {
-            let bold = Font { weight: gpui::FontWeight::BOLD, ..m.font.clone() };
+            // The tabs: the interface's font, the shown one strong over an accent line, the pointer's on a hover fill.
+            let mouse = window.mouse_position();
             for (b, tab, current) in &self.tabs {
-                let (x, y, w, _) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), 0.0);
-                if *current {
-                    lenz_gpui::fill(window, x, y + lh - 2.0, w, 2.0, p.accent);
-                }
-                let font = if *current { Metrics { font: &bold, ..m } } else { m };
-                lenz_gpui::text(window, cx, font, x + cw, y, tab.label(), if *current { p.fg } else { p.dim });
+                let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+                if !*current && b.contains(&mouse) { lenz_gpui::ui::round(window, x + 2.0 * k, y + 3.0 * k, w - 4.0 * k, h - 6.0 * k, 5.0, lenz_content::theme::mix(p.bg, p.fg, 0.08)) }
+                if *current { lenz_gpui::fill(window, x + 8.0 * k, y + h - 2.0, w - 16.0 * k, 2.0, p.accent) }
+                ui.text(window, cx, x + 12.0 * k, y, h, tab.label(), ui_size(), *current, if *current { ink.strong } else { ink.secondary });
             }
-            lenz_gpui::fill(window, ax, ay + lh, aw, 1.0, p.border);
+            if let Some((b, _, _)) = self.tabs.first() {
+                lenz_gpui::fill(window, ax, f32::from(b.origin.y) + f32::from(b.size.height), aw, 1.0, p.border);
+            }
+            // The evaluate line: a field as the app's others, a search icon, the expression in the code's font.
             if let Some(b) = self.evaluate {
                 let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                 let active = self.focused && self.focus == DebugFocus::Evaluate;
                 lenz_gpui::popup::field(window, x, y, w, h, if active { p.accent } else { p.border }, p.bg);
-                let inner = rect(x + 6.0, y + 2.0, (w - 12.0).max(0.0), lh);
+                ui.icon(window, cx, x + 9.0 * k, y, h, glyphs::ARROW_RIGHT, 14.0 * k, ink.secondary);
+                let inner = rect(x + 30.0 * k, y + (h - m.line_h) / 2.0, (w - 38.0 * k).max(0.0), m.line_h);
                 if self.text.is_empty() && !active {
-                    lenz_gpui::text(window, cx, m, x + 6.0, y + 2.0, &code_core::chrome::ellipsize("Evaluate expression (Enter) or add a watch (Shift+Enter)", ((w - 12.0) / cw).max(0.0) as usize), p.dim);
+                    let hint = "Evaluate an expression · Shift+Enter adds a watch";
+                    ui.text(window, cx, x + 30.0 * k, y, h, &ui.fit(hint, ui_size(), false, w - 40.0 * k), ui_size(), false, ink.disabled);
                 } else {
                     lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.text, cursor: if active { self.cursor } else { Cursor::at(Some(0), false, &self.text) }, bounds: inner, char_w: cw, active }, window, cx, m, p);
                 }
             }
+            let focused = self.focused && self.focus == DebugFocus::Pane;
             for (b, _, row, selected) in &self.rows {
-                let (x, y, w, _) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), 0.0);
-                if *selected { lenz_gpui::fill(window, x, y, w, lh, if self.focused && self.focus == DebugFocus::Pane { p.selected_bg } else { p.fold_bg }) }
-                let mut tx = x + 8.0;
-                match row {
-                    PaneRow::Variable { depth, name, value, kind, fold, source, .. } => {
-                        tx += *depth as f32 * 2.0 * cw;
-                        let chevron = match fold { code_core::debug::Fold::Closed => "▸", code_core::debug::Fold::Open => "▾", code_core::debug::Fold::Loading => "…", code_core::debug::Fold::Leaf => " " };
-                        lenz_gpui::text(window, cx, m, tx, y, chevron, p.dim);
-                        tx += 2.0 * cw;
-                        let lead = match source { VarSource::Evaluated if *depth == 0 => "› ", VarSource::Watch(_) if *depth == 0 => "◉ ", _ => "" };
-                        if !lead.is_empty() { lenz_gpui::text(window, cx, m, tx, y, lead, p.accent); tx += 2.0 * cw; }
-                        let error = kind.as_deref() == Some("error");
-                        // A scope's heading has no value: its name alone.
-                        if value.is_empty() && kind.is_none() {
-                            lenz_gpui::text(window, cx, m, tx, y, name, p.fg);
-                            continue;
-                        }
-                        lenz_gpui::text(window, cx, m, tx, y, name, p.accent);
-                        tx += (name.chars().count() as f32 + 1.0) * cw;
-                        lenz_gpui::text(window, cx, m, tx, y, "=", p.dim);
-                        tx += 2.0 * cw;
-                        if let Some(k) = kind.as_deref().filter(|k| !error && !k.is_empty()) {
-                            let shown = format!("{{{k}}}");
-                            lenz_gpui::text(window, cx, m, tx, y, &shown, p.dim);
-                            tx += (shown.chars().count() as f32 + 1.0) * cw;
-                        }
-                        let room = ((x + w - tx) / cw).max(0.0) as usize;
-                        lenz_gpui::text(window, cx, m, tx, y, &code_core::chrome::ellipsize(value, room), if error { p.readable_on(p.error, p.bg) } else { p.fg });
-                    }
-                    PaneRow::Console { kind, text } => {
-                        let (lead, color) = match kind {
-                            code_core::debug::ConsoleKind::Input => ("› ", p.accent),
-                            code_core::debug::ConsoleKind::Error => ("! ", p.readable_on(p.error, p.bg)),
-                            code_core::debug::ConsoleKind::Info => ("· ", p.dim),
-                            _ => ("  ", p.fg),
-                        };
-                        lenz_gpui::text(window, cx, m, tx, y, &code_core::chrome::ellipsize(&format!("{lead}{text}"), ((w - 16.0) / cw).max(0.0) as usize), color);
-                    }
-                    PaneRow::Breakpoint { place, code, text, enabled, .. } => {
-                        // ● where, then its code dimmed, then what it does besides stopping.
-                        lenz_gpui::text(window, cx, m, tx, y, if *enabled { "●" } else { "○" }, if *enabled { p.error } else { p.dim });
-                        let room = ((w - 16.0) / cw - 2.0).max(0.0) as usize;
-                        let mut x = tx + 2.0 * cw;
-                        for (part, color) in [(place.as_str(), if *enabled { p.fg } else { p.dim }), (code.as_str(), p.dim), (text.as_str(), p.accent)] {
-                            if part.is_empty() { continue }
-                            let used = ((x - tx) / cw) as usize;
-                            let shown = code_core::chrome::ellipsize(part, room.saturating_sub(used));
-                            lenz_gpui::text(window, cx, m, x, y, &shown, color);
-                            x += (shown.chars().count() as f32 + 3.0) * cw;
-                        }
-                    }
-                    PaneRow::Note(text) => lenz_gpui::text(window, cx, m, tx, y, &code_core::chrome::ellipsize(text, ((w - 16.0) / cw).max(0.0) as usize), p.dim),
-                }
+                let bounds = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+                paint_pane_row(window, cx, ui, m, cw, p, bounds, row, selected.then_some(focused));
+            }
+            // More rows than shown: a scrollbar as the app's lists have.
+            if let Some((first, _)) = self.rows.first().map(|(b, i, ..)| (*i, b)) {
+                let top = f32::from(self.rows[0].0.origin.y);
+                let total = self.first + self.rows.len() + self.below;
+                lenz_gpui::popup::scrollbar(window, ax, top, aw, ay + ah - top, lenz_gpui::popup::Scrolled { total, first, visible: self.rows.len() }, p);
             }
         });
     }

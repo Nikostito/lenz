@@ -168,7 +168,7 @@ fn the_debug_view_and_execution_point_show_after_a_stop() {
     a.handle(Event::Paste("twice(a)".into()));
     assert_eq!(a.session.state().evaluate_window().unwrap().text, "def twice(x)\n  x * 2\nend\ntwice(a)");
     let screen = draw_screen(&mut a, 100, 30);
-    assert!(screen.contains(" Evaluate ") && screen.contains("  x * 2") && screen.contains("[Evaluate Enter]"), "{screen}");
+    assert!(screen.contains(" Evaluate ") && screen.contains("  x * 2") && screen.contains("Evaluate  Enter") && screen.contains(" Result "), "{screen}");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(matches!(a.session.state().evaluate_rows().first(), Some(code_core::session::PaneRow::Variable { name, .. }) if name == "def twice(x) …"));
     key(&mut a, KeyCode::Up, KeyModifiers::NONE);
@@ -299,7 +299,7 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     let before = std::fs::read_to_string(&file).unwrap();
     a.run(CommandId::EditRunConfigurations);
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(screen.contains("Run/Debug Configurations") && screen.contains("Rake") && screen.contains("Seed") && screen.contains("Task:") && screen.contains("Environment variables:"), "{screen}");
+    assert!(screen.contains("Run/Debug Configurations") && screen.contains("Rake") && screen.contains("Seed") && screen.contains("Task ") && screen.contains("Environment variables ") && screen.contains("Command") && screen.contains("OK  Enter"), "{screen}");
     let value = |a: &App, id| a.session.state().run_dialog().unwrap().value(id).to_owned();
     // The Name field has the keys, its text selected: a paste replaces it.
     a.handle(Event::Paste("Seed all".into()));
@@ -322,7 +322,7 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     a.handle(Event::Paste("spec/models".into()));
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(screen.contains("RSpec configuration") && screen.contains("Spec file or folder:") && screen.contains("Runs: bundle exec rspec spec/models") || screen.contains("Runs: rspec spec/models"), "{screen}");
+    assert!(screen.contains("RSpec configuration") && screen.contains("Spec file or folder ") && screen.contains("Command") && (screen.contains("bundle exec rspec spec/models") || screen.contains("rspec spec/models")), "{screen}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "nothing written before OK");
     // A click on OK.
     let ok = a.layout.run_dialog.buttons.iter().find(|(_, b)| *b == DialogButton::Ok).unwrap().0;
