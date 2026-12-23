@@ -334,20 +334,32 @@ impl ReaderView {
 
     /// A panel heading's buttons, packed to the right end of `left..left + width` at `top`, in their given order.
     pub(super) fn heading_buttons(&self, left: f32, width: f32, top: f32, labels: Vec<(CommandId, &'static str)>) -> Vec<(Bounds<Pixels>, CommandId, &'static str)> {
-        self.heading_buttons_keyed(left, width, top, labels.into_iter().map(|(id, label)| (id, label, None)).collect())
-    }
-
-    /// [`Self::heading_buttons`], some of them outlined buttons that name their keys after the label (the debugger's
-    /// Step Over F6), a little apart from each other.
-    pub(super) fn heading_buttons_keyed(&self, left: f32, width: f32, top: f32, labels: Vec<(CommandId, &'static str, Option<String>)>) -> Vec<(Bounds<Pixels>, CommandId, &'static str)> {
         let (icon, edge) = if width < ui_scale(360.0) { (19.0, 2.0) } else { (24.0, 6.0) };
         let (mut right, icon) = (left + width - ui_scale(edge), ui_scale(icon));
-        let mut buttons: Vec<_> = labels.into_iter().rev().map(|(id, label, key)| {
-            let key_w = key.as_deref().map_or(0.0, |k| self.ui.width(k, small(), false) + ui_scale(8.0));
-            if key.is_some() { right -= ui_scale(4.0); }
-            let w = heading_icon(label).map_or_else(|| self.ui.width(label, small(), false) + key_w + ui_scale(16.0), |_| icon).min((right - left).max(0.0));
+        let mut buttons: Vec<_> = labels.into_iter().rev().map(|(id, label)| {
+            let w = heading_icon(label).map_or_else(|| self.ui.width(label, small(), false) + ui_scale(16.0), |_| icon).min((right - left).max(0.0));
             right -= w;
             (rect(right, top, w, tabs_h()), id, label)
+        }).collect();
+        buttons.reverse();
+        buttons
+    }
+
+    /// The debug toolbar, right-aligned in the panel's heading: its icons in RubyMine's groups (Rerun and Stop; Resume
+    /// and Pause; the steps; Evaluate and Watch; the breakpoints), then Hide (–) and ×.
+    pub(super) fn debug_toolbar_buttons(&self) -> Vec<(Bounds<Pixels>, CommandId, &'static str)> {
+        use code_core::session::DebugTool as T;
+        let (top, side, gap) = (self.panel_top, icon_button(), ui_scale(10.0));
+        let mut right = self.width - ui_scale(6.0);
+        let mut buttons: Vec<_> = self.session.results_controls().into_iter().rev().map(|(id, label)| {
+            let label = if id == CommandId::ToggleResults { "–" } else { label };
+            let w = if T::of(id).is_some() { side } else { ui_scale(24.0) };
+            right -= w;
+            let b = (rect(right.max(0.0), top, if right < 0.0 { 0.0 } else { w }, tabs_h()), id, label);
+            // A little room before each group, and between the toolbar and Hide.
+            if matches!(T::of(id), Some(T::Rerun | T::Resume | T::StepOver | T::Evaluate | T::Breakpoints)) { right -= gap; }
+            if id == CommandId::ToggleResults { right -= gap; }
+            b
         }).collect();
         buttons.reverse();
         buttons
@@ -360,6 +372,10 @@ impl ReaderView {
         if (0.0..toolbar_h()).contains(&y) { return over(self.nav_buttons()); }
         if (self.bar_h()..self.body_y()).contains(&y) {
             return over(self.explorer_buttons()).or_else(|| self.tab_button_at(x, y).map(|b| b.map_or_else(|_| "Tab actions".into(), |id| self.session.find_tooltip(id))));
+        }
+        // The debug toolbar's icons: their names and keys, or why they cannot run now.
+        if self.debug_panel_shown() && let Some((_, id, _)) = self.results_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
+            return Some(self.session.find_tooltip(id));
         }
         // A switch cut to its icon keeps its name here.
         self.status_items().into_iter().find(|i| i.label.is_empty() && i.bounds.contains(&at)).and_then(|i| i.action).map(|id| self.session.find_tooltip(id))
@@ -444,24 +460,30 @@ impl Bars {
         }
     }
 
-    /// One of [`ReaderView::heading_buttons_keyed`] with a key: outlined on `ground`, its label in `fg`, then its key in
-    /// the secondary ink, cut to the button's width.
+    /// One of the debug toolbar's icons, as RubyMine's: Rerun and Resume green, Stop and the breakpoints red, the rest
+    /// in the bar's ink; dimmed when it cannot run now; Mute Breakpoints filled while on.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn paint_keyed_button(&self, window: &mut Window, cx: &mut App, x0: f32, y0: f32, b: Bounds<Pixels>, id: CommandId, label: &str, key: Option<&str>, ground: u32, fg: u32) {
+    pub(super) fn paint_debug_tool(&self, window: &mut Window, cx: &mut App, x0: f32, y0: f32, b: Bounds<Pixels>, id: CommandId, tool: code_core::session::DebugTool, enabled: bool, on: bool, p: &lenz_content::theme::Palette) {
+        use code_core::session::DebugTool as T;
         let (x, y, w, h) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
         if w <= 0.0 { return; }
-        let side = ui_scale(ui::SMALL_BUTTON_H).min(h);
-        let top = y + (h - side) / 2.0;
-        ui::round(window, x, top, w, side, 5.0, self.chrome.line);
-        ui::round(window, x + 1.0, top + 1.0, (w - 2.0).max(0.0), (side - 2.0).max(0.0), 4.0, if self.hover == Some(id) { self.chrome.hover } else { ground });
-        let pad = ui_scale(8.0);
-        let shown = self.ui.fit(label, small(), false, (w - 2.0 * pad).max(0.0));
-        self.ui.text(window, cx, x + pad, y, h, &shown, small(), false, fg);
-        if let Some(key) = key {
-            let at = x + pad + self.ui.width(&shown, small(), false) + ui_scale(8.0);
-            let room = x + w - pad - at;
-            if room > 0.0 { self.ui.text(window, cx, at, y, h, &self.ui.fit(key, small(), false, room), small(), false, self.chrome.ink.secondary); }
-        }
+        let (side, icon) = (icon_button().min(w), ui_scale(16.0).min(w));
+        if on || enabled && self.hover == Some(id) { ui::round(window, x + (w - side) / 2.0, y + (h - side) / 2.0, side, side, 5.0, if on { self.chrome.on } else { self.chrome.hover }); }
+        let (glyph, tone) = match tool {
+            T::Rerun => (glyphs::DEBUG_RESTART, Some(p.status[0])),
+            T::Stop => (glyphs::STOP, Some(p.error)),
+            T::Resume => (glyphs::DEBUG_CONTINUE, Some(p.status[0])),
+            T::Pause => (glyphs::DEBUG_PAUSE, None),
+            T::StepOver => (glyphs::DEBUG_STEP_OVER, Some(p.accent)),
+            T::StepInto => (glyphs::DEBUG_STEP_INTO, Some(p.accent)),
+            T::StepOut => (glyphs::DEBUG_STEP_OUT, Some(p.accent)),
+            T::Evaluate => (glyphs::SYMBOL_OPERATOR, None),
+            T::Watch => (glyphs::EYE, None),
+            T::Breakpoints => (glyphs::CIRCLE_LARGE_FILLED, Some(p.error)),
+            T::Mute => (glyphs::CIRCLE_SLASH, on.then_some(p.error)),
+        };
+        let color = match (enabled, tone) { (false, _) => self.chrome.ink.disabled, (true, Some(t)) => p.readable_on(t, p.sidebar_bg), (true, None) => self.chrome.ink.normal };
+        self.ui.icon(window, cx, x + (w - icon) / 2.0, y, h, glyph, icon, color);
     }
 
     /// A 26 px button at `x`, centred in the row `y..y + h`: its fill, then its icon and colour.

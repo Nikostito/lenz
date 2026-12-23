@@ -73,7 +73,7 @@ pub use test_runs::RunScope;
 #[path = "session/run_debug.rs"]
 mod run_debug;
 mod run_dialog;
-pub use run_debug::{DebugCommand, DebugMark, DebugSession, DebugTab, EvaluateWindow, PaneRow, VarSource};
+pub use run_debug::{DebugCommand, DebugMark, DebugSession, DebugTool, DebugTab, EvaluateWindow, PaneRow, VarSource};
 pub use run_dialog::{DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
@@ -725,6 +725,7 @@ pub enum Command {
     SetInlineValues(bool),
     /// A stop brings Lenz forward (the desktop window to the front; a terminal's bell and notification).
     SetFocusOnBreakpoint(bool),
+    SetBreakpointsMuted(bool),
     /// The condition (`None`: none) of the breakpoint on the active file's caret line, adding one there if needed.
     SetBreakpointCondition(Option<String>),
     /// Make the caret line's breakpoint a logpoint printing this (`None`: a breakpoint again), adding one if needed.
@@ -1244,6 +1245,9 @@ pub enum CommandId {
     RunToCursor,
     AttachToDebugger,
     RemoveWatch,
+    CopyDebugValue,
+    MuteBreakpoints,
+    ViewBreakpoints,
     SelectThread,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
@@ -1401,7 +1405,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 370] = [
+    pub const ALL: [CommandId; 373] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1557,6 +1561,9 @@ impl CommandId {
         Self::RunToCursor,
         Self::AttachToDebugger,
         Self::RemoveWatch,
+        Self::CopyDebugValue,
+        Self::MuteBreakpoints,
+        Self::ViewBreakpoints,
         Self::SelectThread,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
@@ -2069,6 +2076,9 @@ impl CommandId {
             Self::RunToCursor => "Run to Cursor",
             Self::AttachToDebugger => "Attach to Debugger…",
             Self::RemoveWatch => "Remove Watch",
+            Self::CopyDebugValue => "Copy Value",
+            Self::MuteBreakpoints => "Mute Breakpoints",
+            Self::ViewBreakpoints => "View Breakpoints",
             Self::SelectThread => "Select Thread…",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
@@ -2603,6 +2613,8 @@ pub struct State {
     /// folder opens and after the dialog or an import writes them, never while drawing).
     run_selected: Option<String>,
     run_names: Vec<String>,
+    /// Mute Breakpoints: the debugger skips every breakpoint (kept, shown dimmed) until unmuted; for this run of Lenz.
+    breakpoints_muted: bool,
     /// Stops that brought Lenz forward, counted.
     debug_attention: u64,
     /// The Evaluate window, while open.
@@ -3776,6 +3788,7 @@ impl State {
             CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
             CommandId::InlineValues => Some(self.settings.inline_values),
             CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
+            CommandId::MuteBreakpoints => Some(self.breakpoints_muted),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -4396,6 +4409,7 @@ impl Session {
                 debug: None,
                 run_dialog: None,
                 run_selected: None,
+                breakpoints_muted: false,
                 run_names: Vec::new(),
                 debug_attention: 0,
                 evaluate_window: None,
@@ -4992,8 +5006,8 @@ impl Session {
             | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
             | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
-            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
-            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::SelectThread => self.launch_disabled(id),
+            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
+            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::SelectThread => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
@@ -7433,6 +7447,7 @@ impl Session {
                 self.save_settings();
                 Effect { repaint: true, ..Effect::default() }
             }
+            Command::SetBreakpointsMuted(on) => self.set_breakpoints_muted(on),
             Command::SetFocusOnBreakpoint(on) => {
                 self.state.settings.focus_on_breakpoint = on;
                 self.save_settings();

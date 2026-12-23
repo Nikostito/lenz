@@ -910,39 +910,61 @@ impl App {
         let mut right = area.right();
         let debug = results.is_debug();
         for (id, label) in self.session.results_controls().into_iter().rev() {
-            // The debugger's are buttons: the name, its key dimmed (when the panel is wide), on a raised background.
-            let key = (debug && area.width >= 110 && !matches!(id, CommandId::ToggleResults | CommandId::CloseResults)).then(|| self.session.key_hint(id)).flatten();
-            let text = match &key { Some(k) => format!(" {label} {k} "), None => format!(" {label} ") };
+            // The debugger's are icons, as RubyMine's toolbar (the pointer over one names it and its key): Rerun and
+            // Resume green, Stop and the breakpoints red, dimmed when they cannot run now, Mute shown pressed while on.
+            if let Some(tool) = code_core::session::DebugTool::of(id) {
+                use code_core::session::DebugTool as T;
+                let (glyph, tone) = match tool {
+                    T::Rerun => ("↻", Some(p.status[0])),
+                    T::Stop => ("■", Some(p.error)),
+                    T::Resume => ("▶", Some(p.status[0])),
+                    T::Pause => ("‖", None),
+                    T::StepOver => ("↷", Some(p.accent)),
+                    T::StepInto => ("↓", Some(p.accent)),
+                    T::StepOut => ("↑", Some(p.accent)),
+                    T::Evaluate => ("=", None),
+                    T::Watch => ("◎", None),
+                    T::Breakpoints => ("●", Some(p.error)),
+                    T::Mute => ("⊘", self.session.state().breakpoints_muted().then_some(p.error)),
+                };
+                if right < area.x + 2 { break; }
+                // A space before each group.
+                if matches!(tool, T::Mute | T::Watch | T::StepOut | T::Pause | T::Stop) { right -= 1; }
+                right -= 2;
+                let rect = Rect::new(right, area.y, 2, 1);
+                let enabled = self.session.disabled(id).is_none();
+                let on = tool == T::Mute && self.session.state().breakpoints_muted();
+                let fg = if !enabled { p.dim } else { tone.unwrap_or(p.fg) };
+                let bg = if on || self.tool_hover == Some(id) && enabled { p.fold_bg } else { p.header_bg };
+                line(frame.buffer_mut(), rect, &format!(" {glyph}"), style(fg, bg));
+                geometry.controls.push((id, rect));
+                continue;
+            }
+            let label = if debug && id == CommandId::ToggleResults { "–" } else { label };
+            let text = format!(" {label} ");
             let width = (text.width() as u16).min(right.saturating_sub(area.x));
             if width == 0 { break; }
             right -= width;
             let rect = Rect::new(right, area.y, width, 1);
-            if debug && !matches!(id, CommandId::ToggleResults | CommandId::CloseResults) {
-                let fg = if id == CommandId::StopLaunch { p.error } else { p.fg };
-                line(frame.buffer_mut(), rect, &text, style(fg, p.fold_bg));
-                if let Some(k) = &key {
-                    let kx = rect.x + label.width() as u16 + 2;
-                    if kx < rect.right() { line(frame.buffer_mut(), Rect::new(kx, area.y, rect.right() - kx, 1), k, style(p.dim, p.fold_bg)); }
-                }
-                right = right.saturating_sub(1);
-            } else {
-                line(frame.buffer_mut(), rect, &text, style(p.fg, p.header_bg));
-            }
+            line(frame.buffer_mut(), rect, &text, style(p.fg, p.header_bg));
             geometry.controls.push((id, rect));
+            if debug && id == CommandId::ToggleResults { right = right.saturating_sub(1); }
         }
         // The found count and progress up to the buttons, ending in `…` when cut.
         let room = right.saturating_sub(detail_x + 1) as usize;
+        // A debug tool under the pointer: its name and key (or why it cannot run now) in place of the detail.
+        let tip = self.tool_hover.filter(|id| geometry.controls.iter().any(|(i, _)| i == id)).map(|id| self.session.find_terminal_tooltip(id));
         if room > 0 {
-            let mut detail = header.detail.clone();
+            let mut detail = tip.clone().unwrap_or_else(|| header.detail.clone());
             if detail.width() > room {
                 let mut used = 0;
                 detail = detail.chars().take_while(|c| { used += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0); used < room }).collect();
                 detail.push('…');
             }
-            line(frame.buffer_mut(), Rect::new(detail_x, area.y, room as u16, 1), &detail, style(p.dim, p.header_bg));
+            line(frame.buffer_mut(), Rect::new(detail_x, area.y, room as u16, 1), &detail, style(if tip.is_some() { p.fg } else { p.dim }, p.header_bg));
         }
         let hint_w = header.hint.width() as u16 + 1;
-        if detail_x + header.detail.width() as u16 + 3 + hint_w <= right {
+        if tip.is_none() && detail_x + header.detail.width() as u16 + 3 + hint_w <= right {
             line(frame.buffer_mut(), Rect::new(right - hint_w, area.y, hint_w, 1), &header.hint, style(p.dim, p.header_bg));
         }
         let list_width = self.results_list_width(area.width);
@@ -2659,7 +2681,7 @@ fn source_cells(
 fn tint_debug_row(buf: &mut Buffer, text: Rect, y: u16, mark: Option<code_core::session::DebugMark>, p: &Palette) {
     let tint = match mark {
         Some(code_core::session::DebugMark::Execution { .. }) => code_core::chrome::mix(p.bg, code_core::chrome::EXECUTION_LINE, 0.30),
-        Some(code_core::session::DebugMark::Breakpoint { enabled: true, .. }) => code_core::chrome::mix(p.bg, p.error, 0.14),
+        Some(code_core::session::DebugMark::Breakpoint { enabled: true, muted: false, .. }) => code_core::chrome::mix(p.bg, p.error, 0.14),
         _ => return,
     };
     let (plain, tint) = (color(p.bg), color(tint));

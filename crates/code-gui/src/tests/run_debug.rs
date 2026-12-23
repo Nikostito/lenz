@@ -492,3 +492,97 @@ fn gui_the_environment_and_working_directory_open_lists_to_choose_from(cx: &mut 
     v.simulate_keystrokes("escape");
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::RunDialog { .. })) && r.session().state().run_dialog().unwrap().picker.is_none()));
 }
+
+/// The debugger's answers for a long array: `report_views` holds forty hashes, each its whole text far wider than a row.
+fn answer_array(command: &str, args: &serde_json::Value) -> serde_json::Value {
+    use serde_json::json;
+    match command {
+        "evaluate" => json!({"result": "[{\"id\"=>0, …}]", "type": "Array", "variablesReference": 90}),
+        "variables" if args["variablesReference"] == 90 => json!({"variables": (0..40).map(|i| json!({"name": i.to_string(), "value": format!("{{\"id\"=>{i}, \"name\"=>\"{}\"}}", "x".repeat(300)), "type": "Hash", "variablesReference": 0})).collect::<Vec<_>>()}),
+        _ => json!({}),
+    }
+}
+
+#[gpui::test]
+fn gui_the_evaluate_windows_answer_scrolls_and_copies_a_selected_value_whole(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(700.0)));
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    draw(&mut v);
+    v.simulate_keystrokes("alt-f8");
+    v.simulate_keystrokes("ctrl-a");
+    v.simulate_input("report_views");
+    v.simulate_keystrokes("enter");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_answer_for_tests(answer_array); cx.notify(); });
+    draw(&mut v);
+    // Open the array: its forty rows are more than the window holds.
+    let first_row = f.view.read_with(&v, |r, _| r.evaluate_layout().unwrap().rows[0].0);
+    v.simulate_click(first_row.center(), Modifiers::default());
+    v.simulate_keystrokes("right");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_answer_for_tests(answer_array); cx.notify(); });
+    draw(&mut v);
+    let total = f.view.read_with(&v, |r, _| r.session().state().evaluate_rows().len());
+    let (shown, first) = f.view.read_with(&v, |r, _| { let l = r.evaluate_layout().unwrap(); (l.rows.len(), l.first) });
+    assert!(total > shown + 10 && first == 0, "{total} rows, {shown} shown");
+    // The wheel scrolls the answer (a notch is three rows; a trackpad's pixels add up), not past its end.
+    let over = f.view.read_with(&v, |r, _| r.evaluate_layout().unwrap().rows[1].0.center());
+    v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -1.0)), ..Default::default() });
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.evaluate_layout().unwrap().first), 3);
+    v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -100.0)), ..Default::default() });
+    draw(&mut v);
+    let (first, shown) = f.view.read_with(&v, |r, _| { let l = r.evaluate_layout().unwrap(); (l.first, l.rows.len()) });
+    assert_eq!(first + shown, total, "the last row at the bottom");
+    // A click selects a row; the platform's Copy copies its value whole, not the cut row.
+    let (row, i) = f.view.read_with(&v, |r, _| { let l = r.evaluate_layout().unwrap(); let (b, i, ..) = &l.rows[shown - 1]; (*b, *i) });
+    v.simulate_click(gpui::point(row.center().x, row.center().y), Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().evaluate_window().unwrap().at), Some(i));
+    v.simulate_keystrokes("ctrl-c");
+    let copied = v.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
+    assert_eq!(copied, format!("{{\"id\"=>39, \"name\"=>\"{}\"}}", "x".repeat(300)));
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()), "the window stays");
+}
+
+#[gpui::test]
+fn gui_the_debug_toolbar_is_icons_named_by_tooltips_and_mutes_the_breakpoints(cx: &mut TestAppContext) {
+    use code_core::session::DebugTool;
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::ToggleBreakpoint { line: Some(0) }, cx));
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    draw(&mut v);
+    // Every tool as an icon of one size, in RubyMine's order, then Hide and ×.
+    let buttons = f.view.read_with(&v, |r, _| r.results_buttons());
+    let tools: Vec<DebugTool> = buttons.iter().filter_map(|(_, id, _)| DebugTool::of(*id)).collect();
+    assert_eq!(tools, DebugTool::ALL);
+    let widths: Vec<f32> = buttons.iter().filter(|(_, id, _)| DebugTool::of(*id).is_some()).map(|(b, ..)| f32::from(b.size.width)).collect();
+    assert!(widths.windows(2).all(|w| w[0] == w[1]) && widths[0] < 40.0, "icons, not words: {widths:?}");
+    let at = |v: &mut VisualTestContext, tool: DebugTool| f.view.read_with(v, |r, _| r.results_buttons().into_iter().find(|(_, id, _)| *id == tool.command()).unwrap().0.center());
+    // The pointer over one names it and its key; over one that cannot run now, why.
+    let resume = at(&mut v, DebugTool::Resume);
+    v.simulate_mouse_move(resume, None, Modifiers::default());
+    let tip = f.view.read_with(&v, |r, _| r.button_tip(resume));
+    assert!(tip.as_deref().is_some_and(|t| t.starts_with("Resume") && t.contains("F9")), "{tip:?}");
+    let pause = at(&mut v, DebugTool::Pause);
+    assert_eq!(f.view.read_with(&v, |r, _| r.button_tip(pause)).as_deref(), Some("Pause Program — Nothing is running in the debugger"));
+    // Mute: pressed, the breakpoint dimmed in the gutter, its tooltip saying so; again turns it back.
+    let mute = at(&mut v, DebugTool::Mute);
+    v.simulate_click(mute, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().breakpoints_muted()));
+    let tab = f.view.read_with(&v, |r, _| r.session().state().active().unwrap().id());
+    assert!(f.view.read_with(&v, |r, _| matches!(r.session().state().debug_marks(tab, 0..1).first(), Some((0, code_core::session::DebugMark::Breakpoint { muted: true, .. })))));
+    assert!(f.view.read_with(&v, |r, _| r.button_tip(mute)).is_some_and(|t| t.starts_with("Mute Breakpoints")));
+    v.simulate_click(mute, Modifiers::default());
+    assert!(!f.view.read_with(&v, |r, _| r.session().state().breakpoints_muted()));
+    // View Breakpoints: the debug view's Breakpoints tab.
+    let breakpoints = at(&mut v, DebugTool::Breakpoints);
+    v.simulate_click(breakpoints, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().tab), code_core::session::DebugTab::Breakpoints);
+    // Narrow: the toolbar draws without panicking and keeps the title's start.
+    for w in [500.0, 300.0, 120.0] { v.simulate_resize(size(px(w), px(500.0))); draw(&mut v); }
+}

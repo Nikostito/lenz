@@ -209,6 +209,8 @@ pub(crate) struct App {
     pub icons_override: Option<bool>,
     /// The find prompt's mark under the pointer: the footer shows its tooltip.
     pub find_hover: Option<CommandId>,
+    /// The debug toolbar's control under the pointer: the heading names it, its key, or why it cannot run now.
+    pub(crate) tool_hover: Option<CommandId>,
     /// macOS's keys: with macOS Word Motion on, Alt (Option)+Left/Right move by word in the text.
     pub mac_keys: bool,
     /// The last Always Select Opened File ticket acted on.
@@ -311,6 +313,8 @@ pub(crate) struct App {
     pub(crate) debug_pane_top: usize,
     /// The selected variable row last brought into view (a new one is brought in; the wheel keeps its place).
     pub(crate) debug_pane_revealed: Option<usize>,
+    /// The Evaluate window's answer: its first row shown and the selection last brought into view.
+    pub(crate) evaluate_top: (usize, Option<usize>),
     /// The core's stops-that-ask-for-attention already rung for (Bring Lenz Forward on Breakpoint).
     pub(crate) attention_seen: u64,
     pub(crate) preview_scroll: HashMap<TabId, (PreviewSource, usize)>,
@@ -328,6 +332,7 @@ impl App {
             // Unit tests read plain labels unless they choose glyphs (the default has its own test).
             icons_override: if cfg!(test) { Some(false) } else { std::env::var("LENZ_ICONS").ok().map(|v| v == "nerd") },
             find_hover: None,
+            tool_hover: None,
             mac_keys: cfg!(target_os = "macos"),
             follow_seen: 0,
             session,
@@ -396,6 +401,7 @@ impl App {
             debug_eval: None,
             debug_pane_top: 0,
             debug_pane_revealed: None,
+            evaluate_top: (0, None),
             attention_seen: 0,
             preview_scroll: HashMap::new(),
         };
@@ -1791,10 +1797,10 @@ impl App {
             // The pointer ends a first tap; with Shift held (a Shift-click or drag) that Shift is not a tap.
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
-                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover);
+                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover, self.tool_hover);
                 self.mouse(mouse);
-                // A find mark's tooltip shows or goes as the pointer moves, and the faint breakpoint.
-                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover);
+                // A find mark's tooltip shows or goes as the pointer moves, and the faint breakpoint, and a debug tool's.
+                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover, self.tool_hover);
             }
             Event::Mouse(mouse) => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
@@ -3720,6 +3726,7 @@ impl App {
                 .and_then(|_| self.layout.find_marks.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id));
             self.find_hover = find_hover;
             self.breakpoint_hover = if self.modal.is_none() { self.breakpoint_target(x, y) } else { None };
+            self.tool_hover = if self.modal.is_none() { self.layout.controls.iter().find(|(id, r)| r.contains(point) && code_core::session::DebugTool::of(*id).is_some()).map(|(id, _)| *id) } else { None };
             self.hover_at(x, y);
             return;
         }
@@ -3735,6 +3742,11 @@ impl App {
             }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
+            // The wheel in the Evaluate window scrolls its answer; drawing keeps it in range.
+            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
+                self.evaluate_top.0 = if event.kind == MouseEventKind::ScrollDown { self.evaluate_top.0.saturating_add(3) } else { self.evaluate_top.0.saturating_sub(3) };
+                return;
+            }
             if self.form_text().is_some() && matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
                 if let Some(buttons) = self.layout.form_buttons {
                     if buttons[1].contains(point) || !self.layout.modal.contains(point) { self.close_modal(); }

@@ -79,22 +79,19 @@ pub fn find(root: &Path) -> Found {
 /// The run configurations' `<component>` elements of a RubyMine workspace's `text`, in a `<project>` of their own.
 fn run_components(text: &str) -> String {
     let mut out = String::from("<project>");
-    let mut rest = text;
-    while let Some(at) = rest.find("<component ") {
-        let from = &rest[at..];
-        let tag_end = from.find('>').map_or(from.len(), |i| i + 1);
-        let tag = &from[..tag_end];
+    // Components do not nest: each runs from `<component ` to its own `/>` or the first `</component>` after it.
+    for piece in text.split("<component ").skip(1) {
+        let tag = piece.split_once('>').map_or(piece, |(t, _)| t);
         let wanted = ["\"RunManager\"", "\"ProjectRunConfigurationManager\""].iter().any(|name| tag.contains(&format!("name={name}")));
-        // Components do not nest: one ends at the first `</component>` after it (or at its own `/>`).
-        let end = if tag.ends_with("/>") { tag_end } else { from.find("</component>").map_or(from.len(), |i| i + "</component>".len()) };
-        if wanted { out.push_str(&from[..end]); }
-        rest = &from[end.max(1)..];
+        if !wanted { continue }
+        let body = if tag.ends_with('/') { format!("{tag}>") } else { piece.split_once("</component>").map_or_else(|| piece.to_owned(), |(b, _)| format!("{b}</component>")) };
+        out.push_str("<component ");
+        out.push_str(&body);
     }
     out.push_str("</project>");
     out
 }
 
-/// A file's whole path (the home folder as `~`), so a message says exactly which file was read, wherever it is.
 fn shown(_root: &Path, path: &Path) -> String {
     let home = lenz_content::dirs::home().map(PathBuf::from);
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {

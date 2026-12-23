@@ -49,11 +49,8 @@ impl Session {
         let Some(r) = self.state.results() else { return Vec::new() };
         let mut controls = Vec::new();
         if r.kind == ResultsKind::Debug {
-            // The debugger's controls that apply now, as a debug toolbar.
-            for (id, label) in [(CommandId::Resume, "Resume"), (CommandId::Pause, "Pause"), (CommandId::StepOver, "Step Over"), (CommandId::StepInto, "Step Into"), (CommandId::StepOut, "Step Out"),
-                (CommandId::EvaluateExpression, "Evaluate…"), (CommandId::AddWatch, "Watch…"), (CommandId::StopLaunch, "Stop")] {
-                if self.disabled(id).is_none() { controls.push((id, label)); }
-            }
+            // The debug toolbar, as RubyMine's: every control, those that cannot run now dimmed (their tooltips say why).
+            controls.extend(crate::session::DebugTool::ALL.map(|t| (t.command(), t.label())));
             controls.extend([(CommandId::ToggleResults, "Hide"), (CommandId::CloseResults, "×")]);
             return controls;
         }

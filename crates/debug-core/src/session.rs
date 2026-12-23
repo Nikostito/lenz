@@ -258,6 +258,10 @@ pub struct Debugger {
     generation: u64,
     breakpoints: BTreeMap<PathBuf, Breakpoints>,
     exception_filters: Vec<String>,
+    /// Mute Breakpoints: none is sent (nor are exceptions stopped on) while the program runs on.
+    muted: bool,
+    /// Run to Cursor's line, still stopped at while the breakpoints are muted.
+    pass: Option<(PathBuf, u32)>,
     supported_filters: Vec<(String, String)>,
     threads: Vec<Thread>,
     stop: Option<Stop>,
@@ -318,7 +322,7 @@ impl Debugger {
     pub fn new() -> Self {
         let mut d = Self {
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
-            configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(),
+            configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened_default: false,
             console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false, capabilities: Capabilities::default(), thread: None, unreadable: None,
@@ -461,7 +465,9 @@ impl Debugger {
         let Some(b) = self.breakpoints.get(&path) else { return };
         // A breakpoint the adapter cannot honour is not sent: it would stop where it should not.
         let refused: Vec<(usize, &'static str)> = b.list.iter().enumerate().filter_map(|(i, b)| Some((i, self.unsupported(&b.spec)?))).collect();
-        let sent: Vec<usize> = (0..b.list.len()).filter(|i| !refused.iter().any(|(r, _)| r == i)).collect();
+        // Muted, only Run to Cursor's line is sent.
+        let passes = |i: usize| !self.muted || self.pass.as_ref().is_some_and(|(p, l)| *p == path && b.list[i].spec.line == *l);
+        let sent: Vec<usize> = (0..b.list.len()).filter(|i| !refused.iter().any(|(r, _)| r == i) && passes(*i)).collect();
         let list: Vec<Value> = sent.iter().map(|&i| {
             let b = &b.list[i];
             let mut v = json!({"line": b.spec.line});
@@ -484,6 +490,32 @@ impl Debugger {
         self.request("setBreakpoints", json!({"source": {"path": path, "name": name}, "breakpoints": list}), Pending::Breakpoints { path, version, sent });
     }
 
+    /// Whether the breakpoints are muted.
+    pub fn muted(&self) -> bool {
+        self.muted
+    }
+
+    /// Mute (or unmute) every breakpoint and exception stop: the adapter is told at once, and the breakpoints are
+    /// kept, to be sent again when unmuted.
+    pub fn set_muted(&mut self, muted: bool) {
+        if self.muted == muted { return }
+        self.muted = muted;
+        if self.initialized && self.status != Status::Ended {
+            let paths: Vec<PathBuf> = self.breakpoints.keys().cloned().collect();
+            for p in paths { self.send_breakpoints(p) }
+            self.send_exceptions();
+        }
+        self.changed();
+    }
+
+    /// The line Run to Cursor runs to, sent even while muted (`None` once it is reached).
+    pub fn set_pass(&mut self, pass: Option<(PathBuf, u32)>) {
+        if self.pass == pass { return }
+        let paths: Vec<PathBuf> = self.pass.iter().chain(pass.iter()).map(|(p, _)| p.clone()).collect();
+        self.pass = pass;
+        if self.muted && self.initialized && self.status != Status::Ended { for p in paths { self.send_breakpoints(p) } }
+    }
+
     /// Stop on exceptions of these filter ids (the debug gem: `any`, `RuntimeError`).
     pub fn set_exception_filters(&mut self, filters: Vec<String>) {
         if self.exception_filters == filters { return }
@@ -493,7 +525,7 @@ impl Debugger {
     }
 
     fn send_exceptions(&mut self) {
-        let filters = self.exception_filters.clone();
+        let filters = if self.muted { Vec::new() } else { self.exception_filters.clone() };
         self.request("setExceptionBreakpoints", json!({"filters": filters}), Pending::Exceptions);
     }
 

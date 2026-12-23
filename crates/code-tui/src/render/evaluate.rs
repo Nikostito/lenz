@@ -56,7 +56,13 @@ impl App {
         let rows = state.evaluate_rows();
         let at = window.at;
         let fits = rows_area.height as usize;
-        let first = match at { Some(a) if fits > 0 && a >= fits => a + 1 - fits, _ => 0 };
+        // A newly selected row comes into view; otherwise the wheel's place stays.
+        if let Some(a) = at.filter(|_| at != self.evaluate_top.1) {
+            if a < self.evaluate_top.0 { self.evaluate_top.0 = a }
+            if fits > 0 && a >= self.evaluate_top.0 + fits { self.evaluate_top.0 = a + 1 - fits }
+        }
+        self.evaluate_top = (self.evaluate_top.0.min(rows.len().saturating_sub(fits.max(1))), at);
+        let first = self.evaluate_top.0;
         for (i, row) in rows.iter().enumerate().skip(first).take(fits) {
             let r = Rect::new(rows_area.x, rows_area.y + (i - first) as u16, rows_area.width, 1);
             let selected = (Some(i) == at).then_some(result_focus);

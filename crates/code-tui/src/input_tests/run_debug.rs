@@ -48,7 +48,7 @@ fn a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint_drawn_in_its_c
     let palette = a.session.state().palette().clone();
     let x = a.layout.panes[0].debug_x.unwrap();
     let y = a.layout.panes[0].debug_rows.iter().find(|(_, l)| *l == 2).unwrap().0;
-    assert_eq!(buf[(x, y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true }.color(&palette)));
+    assert_eq!(buf[(x, y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true, muted: false }.color(&palette)));
     // The status line says what it is when the caret is on its line.
     assert!(a.session.caret_debug_tooltip().is_none());
     a.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 3, column: None }));
@@ -73,7 +73,7 @@ fn a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint_drawn_in_its_c
     click(&mut a, x, y);
     let buf = buffer(&mut a, 80, 20);
     assert_eq!(column(&a, &buf), [(1, "●".to_owned())]);
-    assert_eq!(buf[(a.layout.panes[0].debug_x.unwrap(), y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true }.color(&palette)));
+    assert_eq!(buf[(a.layout.panes[0].debug_x.unwrap(), y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true, muted: false }.color(&palette)));
     click(&mut a, x, y);
     buffer(&mut a, 80, 20);
     assert!(a.session.state().breakpoints().is_empty());
@@ -418,4 +418,87 @@ fn the_environment_and_working_directory_open_lists_to_choose_from() {
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert!(a.session.state().run_dialog().unwrap().picker.is_none() && a.modal.is_some());
     for (w, h) in [(40, 12), (20, 6)] { draw_screen(&mut a, w, h); }
+}
+
+#[test]
+fn the_evaluate_windows_answer_scrolls_and_copies_a_selected_value_whole() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    use serde_json::json;
+    let answer = |command: &str, args: &serde_json::Value| match command {
+        "evaluate" => json!({"result": "[{\"id\"=>0, …}]", "type": "Array", "variablesReference": 90}),
+        "variables" if args["variablesReference"] == 90 => json!({"variables": (0..40).map(|i| json!({"name": i.to_string(), "value": format!("{{\"id\"=>{i}, \"name\"=>\"{}\"}}", "x".repeat(300)), "type": "Hash", "variablesReference": 0})).collect::<Vec<_>>()}),
+        _ => json!({}),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.session.debug_stop_for_tests(&path, 2);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    a.run(CommandId::EvaluateExpression);
+    a.handle(Event::Paste("report_views".into()));
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    a.session.debug_answer_for_tests(answer);
+    draw_screen(&mut a, 100, 30);
+    // Open the array: forty rows, more than the window holds.
+    let (row, _, _) = a.layout.evaluate.rows[0];
+    click(&mut a, row.x + 4, row.y);
+    key(&mut a, KeyCode::Right, KeyModifiers::NONE);
+    a.session.debug_answer_for_tests(answer);
+    draw_screen(&mut a, 100, 30);
+    let total = a.session.state().evaluate_rows().len();
+    let shown = a.layout.evaluate.rows.len();
+    assert!(total > shown + 10 && a.layout.evaluate.rows[0].1 == 0, "{total} rows, {shown} shown");
+    // The wheel scrolls the answer, not past its end.
+    let wheel = |a: &mut App, kind, (x, y): (u16, u16)| a.handle(Event::Mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE }));
+    let over = (row.x + 4, row.y + 1);
+    wheel(&mut a, MouseEventKind::ScrollDown, over);
+    draw_screen(&mut a, 100, 30);
+    assert_eq!(a.layout.evaluate.rows[0].1, 3);
+    for _ in 0..30 { wheel(&mut a, MouseEventKind::ScrollDown, over); }
+    draw_screen(&mut a, 100, 30);
+    assert_eq!(a.layout.evaluate.rows.last().unwrap().1, total - 1, "the last row at the bottom");
+    // A click selects a row; Ctrl+C copies its value whole, not the cut row; the window stays.
+    let (last, i, _) = *a.layout.evaluate.rows.last().unwrap();
+    click(&mut a, last.x + 8, last.y);
+    assert_eq!(a.session.state().evaluate_window().unwrap().at, Some(i));
+    key(&mut a, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(a.copy.as_deref(), Some(format!("{{\"id\"=>39, \"name\"=>\"{}\"}}", "x".repeat(300)).as_str()));
+    assert!(a.modal.is_some());
+    for (w, h) in [(40, 12), (20, 6)] { draw_screen(&mut a, w, h); }
+}
+
+#[test]
+fn the_debug_toolbar_is_icons_named_on_hover_and_mutes_the_breakpoints() {
+    use code_core::session::DebugTool;
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.dispatch(Command::ToggleBreakpoint { line: Some(0) });
+    a.session.debug_stop_for_tests(&path, 2);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    draw_screen(&mut a, 120, 30);
+    let tool = |a: &App, t: DebugTool| a.layout.controls.iter().find(|(id, _)| *id == t.command()).map(|(_, r)| *r).expect("drawn");
+    let tools: Vec<DebugTool> = a.layout.controls.iter().filter_map(|(id, _)| DebugTool::of(*id)).collect();
+    assert_eq!(tools.len(), DebugTool::ALL.len());
+    assert!(DebugTool::ALL.iter().all(|t| tool(&a, *t).width == 2), "icons, not words");
+    // The pointer over one names it and its key in the heading.
+    let resume = tool(&a, DebugTool::Resume);
+    a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: resume.x + 1, row: resume.y, modifiers: KeyModifiers::NONE }));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Resume Program (F9)"), "{screen}");
+    // Mute: shown pressed, the breakpoint dimmed; again turns it back.
+    let mute = tool(&a, DebugTool::Mute);
+    click(&mut a, mute.x + 1, mute.y);
+    assert!(a.session.state().breakpoints_muted());
+    let tab = a.session.state().active().unwrap().id();
+    assert!(matches!(a.session.state().debug_marks(tab, 0..1).first(), Some((0, DebugMark::Breakpoint { muted: true, .. }))));
+    draw_screen(&mut a, 120, 30);
+    let mute = tool(&a, DebugTool::Mute);
+    click(&mut a, mute.x + 1, mute.y);
+    assert!(!a.session.state().breakpoints_muted());
+    // View Breakpoints: the Breakpoints tab.
+    draw_screen(&mut a, 120, 30);
+    let b = tool(&a, DebugTool::Breakpoints);
+    click(&mut a, b.x + 1, b.y);
+    assert_eq!(a.session.state().debug().unwrap().tab, code_core::session::DebugTab::Breakpoints);
+    for (w, h) in [(60, 20), (30, 10), (12, 6)] { draw_screen(&mut a, w, h); }
 }

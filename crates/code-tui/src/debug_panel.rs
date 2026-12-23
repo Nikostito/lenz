@@ -110,6 +110,7 @@ impl App {
                     KeyCode::Enter => if let Some(a) = at { self.debug(DebugCommand::PaneActivate(a)) },
                     KeyCode::Right if fold == Some(code_core::debug::Fold::Closed) => if let Some(a) = at { self.debug(DebugCommand::PaneActivate(a)) },
                     KeyCode::Left if fold == Some(code_core::debug::Fold::Open) => if let Some(a) = at { self.debug(DebugCommand::PaneActivate(a)) },
+                    KeyCode::Char('c') | KeyCode::Insert if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => self.run(code_core::session::CommandId::CopyDebugValue),
                     KeyCode::Delete | KeyCode::Backspace => if self.session.disabled(code_core::session::CommandId::RemoveWatch).is_none()
                         && let code_core::actions::CatalogAction::Command(c) = self.session.action(code_core::session::CommandId::RemoveWatch) { self.dispatch(c) },
                     KeyCode::Esc => self.debug_focus = DebugFocus::List,

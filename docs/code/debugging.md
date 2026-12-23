@@ -155,9 +155,18 @@ Lenz connects and the program runs until a breakpoint. Then:
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
   method name keeps its documentation (use Evaluate Expression… to call one). A value shows as its `inspect`, as in
   the variables view: an ActiveRecord relation runs its query to show its records;
-- the panel's heading buttons are the controls that apply now, each with its key: **Resume** F9, **Pause**,
-  **Step Over** F6, **Step Into** F7, **Step Out** Shift+F7, **Evaluate…** Alt+F8, **Watch…** and **Stop**
-  Ctrl+Shift+F2 (in red). A terminal under 110 columns leaves the keys out.
+- the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
+  and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
+  **Watch…**; **View Breakpoints** and **Mute Breakpoints**. Resting the pointer on one names it and its key, or why it
+  cannot run now, and those that cannot are dimmed (stepping while the program runs). A terminal draws them as `↻ ■
+  ▶ ‖ ↷ ↓ ↑ = ◎ ● ⊘` and names the one under the pointer in the heading;
+- **Mute Breakpoints** (the toolbar's ⊘, or the Debug menu) lets the program run past every breakpoint and exception
+  stop, to go on using the app without removing them: they stay, dimmed in the gutter, and come back when it is
+  turned off. It holds for the next debug session too, until Lenz quits; **Run to Cursor** still stops at the caret's
+  line;
+- a variable's row, in the variables view or the Evaluate window, is selected with a click; Ctrl+C (Cmd+C on macOS)
+  or **Copy Value** copies its whole value, which the row cuts to its width. The Evaluate window's answer scrolls
+  with the wheel.
 
 | Command | IntelliJ preset | VS Code preset |
 | --- | --- | --- |

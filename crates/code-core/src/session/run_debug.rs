@@ -101,6 +101,8 @@ pub(super) struct DebugHover {
 /// A debugger command from a menu, a key or the debug view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugCommand {
+    /// The debug view on its Breakpoints tab (the toolbar's View Breakpoints).
+    ViewBreakpoints,
     Resume,
     Pause,
     Step(Step),
@@ -168,6 +170,66 @@ pub struct DebugSession {
     pub pane_at: Option<usize>,
 }
 
+/// The debug toolbar's controls, as RubyMine's, in their order: every one shown, those that cannot run now dimmed.
+/// Each adapter draws its own icon for each, by an exhaustive match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebugTool {
+    Rerun,
+    Stop,
+    Resume,
+    Pause,
+    StepOver,
+    StepInto,
+    StepOut,
+    Evaluate,
+    Watch,
+    Breakpoints,
+    Mute,
+}
+
+impl DebugTool {
+    pub const ALL: [Self; 11] = [Self::Rerun, Self::Stop, Self::Resume, Self::Pause, Self::StepOver, Self::StepInto, Self::StepOut, Self::Evaluate, Self::Watch, Self::Breakpoints, Self::Mute];
+
+    /// The command it runs: its name, keys, availability and why not come from it.
+    pub fn command(self) -> CommandId {
+        match self {
+            Self::Rerun => CommandId::Relaunch,
+            Self::Stop => CommandId::StopLaunch,
+            Self::Resume => CommandId::Resume,
+            Self::Pause => CommandId::Pause,
+            Self::StepOver => CommandId::StepOver,
+            Self::StepInto => CommandId::StepInto,
+            Self::StepOut => CommandId::StepOut,
+            Self::Evaluate => CommandId::EvaluateExpression,
+            Self::Watch => CommandId::AddWatch,
+            Self::Breakpoints => CommandId::ViewBreakpoints,
+            Self::Mute => CommandId::MuteBreakpoints,
+        }
+    }
+
+    /// The tool that runs `id`, if one does.
+    pub fn of(id: CommandId) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.command() == id)
+    }
+
+    /// A short name, where words are drawn (the controls' list in a terminal too narrow for its icons' tooltips).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rerun => "Rerun",
+            Self::Stop => "Stop",
+            Self::Resume => "Resume",
+            Self::Pause => "Pause",
+            Self::StepOver => "Step Over",
+            Self::StepInto => "Step Into",
+            Self::StepOut => "Step Out",
+            Self::Evaluate => "Evaluate…",
+            Self::Watch => "Watch…",
+            Self::Breakpoints => "Breakpoints",
+            Self::Mute => "Mute Breakpoints",
+        }
+    }
+}
+
 /// A breakpoint or the execution point in the gutter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DebugMark {
@@ -177,6 +239,8 @@ pub enum DebugMark {
         /// It has a condition or is a logpoint.
         conditional: bool,
         enabled: bool,
+        /// Mute Breakpoints is on: the debugger skips it.
+        muted: bool,
     },
     /// Where the program stopped (the selected frame's line), on a breakpoint or not.
     Execution { on_breakpoint: bool },
@@ -197,7 +261,7 @@ impl DebugMark {
     /// for the execution point.
     pub fn color(self, p: &lenz_content::theme::Palette) -> u32 {
         match self {
-            Self::Breakpoint { enabled: false, .. } | Self::Breakpoint { verified: Some(false), .. } => lenz_content::theme::mix(p.error, p.gutter_bg, 0.5),
+            Self::Breakpoint { enabled: false, .. } | Self::Breakpoint { verified: Some(false), .. } | Self::Breakpoint { muted: true, .. } => lenz_content::theme::mix(p.error, p.gutter_bg, 0.5),
             Self::Breakpoint { .. } => p.error,
             Self::Execution { .. } => p.accent,
         }
@@ -307,6 +371,9 @@ pub(super) struct Launches {
     /// What inline values last asked about (tab, version, caret line, debugger revision), so input that changes
     /// none of them asks nothing.
     inline_asked: Option<(TabId, u64, usize, u64)>,
+    /// For adapter tests: what was sent while nothing was connected, for [`Session::debug_answer_for_tests`].
+    #[cfg(any(test, feature = "test-support"))]
+    unsent: Vec<serde_json::Value>,
 }
 
 impl Launches {
@@ -323,6 +390,11 @@ impl Drop for Launches {
 }
 
 impl State {
+    /// Whether Mute Breakpoints is on: the debugger skips every breakpoint.
+    pub fn breakpoints_muted(&self) -> bool {
+        self.breakpoints_muted
+    }
+
     /// The current (or last) debug session.
     pub fn debug(&self) -> Option<&DebugSession> {
         self.debug.as_deref()
@@ -360,7 +432,7 @@ impl State {
         let reported = self.debug.as_ref().map(|d| d.debugger.breakpoints(&t.source));
         let mut marks: Vec<(usize, DebugMark)> = self.breakpoints.in_rows(&t.source, rows.clone()).map(|b| {
             let verified = reported.and_then(|r| r.iter().find(|r| r.spec.line == b.line() as u32 + 1)).and_then(|r| r.verified);
-            (b.line(), DebugMark::Breakpoint { verified: if b.enabled { verified } else { None }, conditional: b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some(), enabled: b.enabled })
+            (b.line(), DebugMark::Breakpoint { verified: if b.enabled { verified } else { None }, conditional: b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some(), enabled: b.enabled, muted: self.breakpoints_muted })
         }).collect();
         if let Some((path, line)) = self.execution_point().filter(|(p, l)| *p == t.source && rows.contains(l)) {
             let _ = path;
@@ -549,6 +621,7 @@ impl State {
                 format!("Stopped here ({stop}); F9 or Debug › Resume continues")
             }
             DebugMark::Breakpoint { enabled: false, .. } => "Breakpoint (disabled)".into(),
+            DebugMark::Breakpoint { muted: true, .. } => "Breakpoint (muted: Debug › Mute Breakpoints turns them back on)".into(),
             DebugMark::Breakpoint { verified, .. } => {
                 let b = self.breakpoints.at(&t.source, line)?;
                 let mut what = match (&b.condition, &b.log_message) {
@@ -610,13 +683,15 @@ impl Session {
             CommandId::Pause => (!(connected && debug == Some(&debug_core::Status::Running))).then_some("Nothing is running in the debugger"),
             CommandId::EvaluateExpression | CommandId::AddWatch => (debug.is_none() || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
             CommandId::ShowDebugger => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
-            CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint => None,
+            CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints => None,
+            CommandId::ViewBreakpoints => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
             CommandId::SelectThread => match self.state.debug.as_ref().map(|d| &d.debugger) {
                 Some(g) if g.selected_thread().is_some() && g.threads().len() > 1 => None,
                 Some(g) if g.selected_thread().is_some() => Some("The program has one thread"),
                 _ => Some("The program is not stopped in the debugger"),
             },
             CommandId::RemoveWatch => self.selected_watch().is_none().then_some("Select a watch in the debug view"),
+            CommandId::CopyDebugValue => self.selected_debug_value().is_none().then_some("Select a variable in the debug view or the Evaluate window"),
             CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount => self.launch_disabled(CommandId::ToggleBreakpoint),
             CommandId::ToggleBreakpointEnabled => match self.caret_breakpoint() {
                 None => Some("There is no breakpoint on the caret's line"),
@@ -855,6 +930,7 @@ impl Session {
             debugger.set_breakpoints(&source, self.state.breakpoints.specs(&source));
         }
         if self.state.settings.debug_exceptions { debugger.set_exception_filters(vec!["any".into()]) }
+        debugger.set_muted(self.state.breakpoints_muted);
         debugger.note(&format!("Waiting for the debugger of {label}…"));
         self.state.debug = Some(Box::new(DebugSession { label, id, debugger, tab: DebugTab::default(), evaluate: String::new(), pane_at: None }));
         self.launches.shown_stop = None;
@@ -943,7 +1019,11 @@ impl Session {
     fn flush_debugger(&mut self) {
         let Some(d) = self.state.debug.as_mut() else { return };
         let out = d.debugger.take_outbox();
-        let Some(c) = self.launches.link.as_ref().filter(|l| l.id == d.id).and_then(|l| l.connection.clone()) else { return };
+        let Some(c) = self.launches.link.as_ref().filter(|l| l.id == d.id).and_then(|l| l.connection.clone()) else {
+            #[cfg(any(test, feature = "test-support"))]
+            self.launches.unsent.extend(out);
+            return;
+        };
         for m in out {
             if c.send(&m).is_err() { break }
         }
@@ -988,6 +1068,7 @@ impl Session {
         if matches!(d.debugger.status(), debug_core::Status::Stopped | debug_core::Status::Ended) && let Some((source, _)) = self.launches.run_to.take()
             && *d.debugger.status() == debug_core::Status::Stopped {
             d.debugger.set_breakpoints(&source, self.state.breakpoints.specs(&source));
+            d.debugger.set_pass(None);
         }
         // An evaluation's answer is said in the status bar too: the console may be out of view.
         let new = (d.debugger.console_count() - said).min(d.debugger.console().len() as u64) as usize;
@@ -1095,6 +1176,29 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
+    /// Mute Breakpoints: the debugger (this one and the next) skips every breakpoint and exception stop, so the program
+    /// runs on; the breakpoints stay, shown dimmed, and come back when unmuted.
+    pub(super) fn set_breakpoints_muted(&mut self, on: bool) -> Effect {
+        self.state.breakpoints_muted = on;
+        if let Some(d) = self.state.debug.as_mut() { d.debugger.set_muted(on) }
+        self.flush_debugger();
+        self.state.messages.push(if on { "Breakpoints muted: the program runs past them (Debug › Mute Breakpoints turns them back on)" } else { "Breakpoints on again" }.to_owned());
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// The value of the variable (or answer) selected in the Evaluate window while it is open, else in the debug view:
+    /// all of it, as the rows cut it to their width.
+    pub(crate) fn selected_debug_value(&self) -> Option<String> {
+        let rows_and_at = match self.state.evaluate_window() {
+            Some(w) => (self.state.evaluate_rows(), w.at),
+            None => (self.state.debug_pane(), self.state.debug.as_ref()?.pane_at),
+        };
+        match rows_and_at.0.get(rows_and_at.1?)? {
+            PaneRow::Variable { value, kind, .. } if !(value.is_empty() && kind.is_none()) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
     /// The watch selected in the debug view.
     pub(crate) fn selected_watch(&self) -> Option<usize> {
         let d = self.state.debug.as_ref()?;
@@ -1112,6 +1216,11 @@ impl Session {
 
     pub(super) fn debug_command(&mut self, c: DebugCommand) -> Effect {
         if c == DebugCommand::Show { return self.show_debug_view() }
+        if c == DebugCommand::ViewBreakpoints {
+            let shown = self.show_debug_view();
+            if let Some(d) = self.state.debug.as_mut() { d.tab = DebugTab::Breakpoints; d.pane_at = None }
+            return shown;
+        }
         if let DebugCommand::Evaluate(e) | DebugCommand::AddWatch(e) = &c {
             let e = e.trim().to_owned();
             let h = &mut self.launches.history;
@@ -1243,11 +1352,13 @@ impl Session {
                 if !specs.iter().any(|s| s.line as usize == line + 1) { specs.push(debug_core::Spec { line: line as u32 + 1, ..Default::default() }) }
                 let Some(d) = self.state.debug.as_mut() else { return Effect::default() };
                 d.debugger.set_breakpoints(&source, specs);
+                // Muted breakpoints are skipped; Run to Cursor's line still stops.
+                d.debugger.set_pass(Some((source.clone(), line as u32 + 1)));
                 let resumed = d.debugger.resume();
                 if resumed { self.launches.run_to = Some((source, line)) }
                 resumed
             }
-            DebugCommand::Show => true,
+            DebugCommand::Show | DebugCommand::ViewBreakpoints => true,
             DebugCommand::Tab(_) | DebugCommand::SetEvaluate(_) | DebugCommand::EvaluateLine | DebugCommand::WatchLine | DebugCommand::PaneSelect(_) | DebugCommand::PaneActivate(_) | DebugCommand::ToggleThreads
             | DebugCommand::OpenEvaluate | DebugCommand::SetWindowText(_) | DebugCommand::EvaluateWindow | DebugCommand::CloseEvaluate | DebugCommand::WindowSelect(_) | DebugCommand::WindowActivate(_) => true,
         };
@@ -1561,13 +1672,31 @@ fn breakpoint_rows(breakpoints: &crate::breakpoints::Breakpoints, shown: &dyn Fn
         };
         if let Some(h) = &b.hit_condition { what = format!("{what} hits {h}").trim_start().to_owned() }
         let off = if b.enabled { "" } else { " (disabled)" };
-        let glyph = DebugMark::Breakpoint { verified: None, conditional: b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some(), enabled: b.enabled }.glyph();
+        let glyph = DebugMark::Breakpoint { verified: None, conditional: b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some(), enabled: b.enabled, muted: false }.glyph();
         push(format!("{glyph} {what}{off}").trim_end().to_owned(), shown(&b.mark.source), b.line(), DebugRow::Breakpoint(i));
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Session {
+    /// For adapter tests: answer what the debugger asked since [`Session::debug_stop_for_tests`], each by `answer`
+    /// (its command and arguments → the response's body), until it asks nothing more.
+    pub fn debug_answer_for_tests(&mut self, answer: impl Fn(&str, &serde_json::Value) -> serde_json::Value) -> Effect {
+        for _ in 0..16 {
+            self.flush_debugger();
+            let asked = std::mem::take(&mut self.launches.unsent);
+            if asked.is_empty() { break }
+            for (n, r) in asked.iter().enumerate() {
+                let body = answer(r["command"].as_str().unwrap_or_default(), &r["arguments"]);
+                let message = serde_json::json!({"seq": 5000 + n, "type": "response", "request_seq": r["seq"], "command": r["command"], "success": true, "body": body});
+                if let Some(d) = self.state.debug.as_mut() { d.debugger.handle(&message); }
+            }
+        }
+        self.flush_debugger();
+        self.launches.unsent.clear();
+        Effect { repaint: true, ..Effect::default() }
+    }
+
     /// For adapter tests: a debug session stopped at `line` (1-based) of `path`, its frame `<main>` with the local
     /// `a = 1`, as if Ruby's debug gem had answered; nothing runs and nothing is connected. Its file opens at the line
     /// and the debug view shows, as after a real stop.
@@ -1575,6 +1704,7 @@ impl Session {
         use serde_json::{Value, json};
         let mut d = Debugger::new();
         for source in self.state.breakpoints.sources() { d.set_breakpoints(&source, self.state.breakpoints.specs(&source)) }
+        d.set_muted(self.state.breakpoints_muted);
         let mut seq = 1000;
         let mut answer = |d: &mut Debugger, r: &Value| {
             seq += 1;

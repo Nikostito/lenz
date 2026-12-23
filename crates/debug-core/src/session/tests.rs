@@ -463,3 +463,40 @@ fn quiet_values_are_read_once_per_stop_and_frame_without_echo() {
     f.run(&mut d);
     assert_eq!(d.peek("@v0"), Peek::Unasked);
 }
+
+#[test]
+fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() {
+    let (mut d, mut f) = started();
+    d.set_exception_filters(vec!["any".into()]);
+    f.run(&mut d);
+    d.set_breakpoints(Path::new("/app/d.rb"), vec![Spec { line: 3, ..Spec::default() }, Spec { line: 9, ..Spec::default() }]);
+    f.run(&mut d);
+    let sent = |out: &[Value]| -> Vec<(String, Value)> { out.iter().map(|r| (r["command"].as_str().unwrap().to_owned(), r["arguments"].clone())).collect() };
+    // Mute: every file's list goes empty and exceptions stop no more; the breakpoints are kept.
+    d.set_muted(true);
+    assert!(d.muted());
+    let out = sent(&d.take_outbox());
+    assert!(out.iter().filter(|(c, _)| c == "setBreakpoints").all(|(_, a)| a["breakpoints"] == json!([])) && out.iter().filter(|(c, _)| c == "setBreakpoints").count() == 2, "{out:?}");
+    assert!(out.iter().any(|(c, a)| c == "setExceptionBreakpoints" && a["filters"] == json!([])), "{out:?}");
+    assert_eq!(d.breakpoints(Path::new("/app/d.rb")).len(), 2);
+    // A breakpoint added while muted waits too.
+    d.set_breakpoints(Path::new("/app/d.rb"), vec![Spec { line: 3, ..Spec::default() }, Spec { line: 9, ..Spec::default() }, Spec { line: 12, ..Spec::default() }]);
+    assert_eq!(sent(&d.take_outbox())[0].1["breakpoints"], json!([]));
+    // Run to Cursor's line is still sent while muted, alone.
+    d.set_pass(Some((PathBuf::from("/app/d.rb"), 9)));
+    assert_eq!(sent(&d.take_outbox())[0].1["breakpoints"], json!([{"line": 9}]));
+    d.set_pass(None);
+    assert_eq!(sent(&d.take_outbox())[0].1["breakpoints"], json!([]));
+    // Unmute: all of them again, and the exception filter.
+    d.set_muted(false);
+    let out = sent(&d.take_outbox());
+    assert!(out.iter().any(|(c, a)| c == "setBreakpoints" && a["breakpoints"] == json!([{"line": 3}, {"line": 9}, {"line": 12}])), "{out:?}");
+    assert!(out.iter().any(|(c, a)| c == "setExceptionBreakpoints" && a["filters"] == json!(["any"])), "{out:?}");
+    // Muted before the handshake: the first lists go out empty.
+    let mut d = Debugger::new();
+    d.set_muted(true);
+    d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, ..Spec::default() }]);
+    let mut f = Fake::new();
+    f.run(&mut d);
+    assert!(f.seen.contains(&"setBreakpoints".to_owned()));
+}

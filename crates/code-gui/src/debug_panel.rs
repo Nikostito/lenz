@@ -100,7 +100,7 @@ pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
         }
         PaneRow::Breakpoint { place, code: line, text, enabled, .. } => {
             // The gutter's own mark, then where, its code, and what it does besides stopping.
-            let mark = code_core::session::DebugMark::Breakpoint { verified: None, conditional: !text.is_empty(), enabled: *enabled };
+            let mark = code_core::session::DebugMark::Breakpoint { verified: None, conditional: !text.is_empty(), enabled: *enabled, muted: false };
             paint_debug_mark(window, x + 6.0 * k + icon / 2.0, y + h / 2.0, code.line_h, mark, mark.color(p), p.error);
             let mut tx = x + 6.0 * k + icon + 8.0 * k;
             for (part, color) in [(place.as_str(), if *enabled { ink.strong } else { ink.secondary }), (line.as_str(), ink.secondary), (text.as_str(), ink.normal)] {
@@ -193,12 +193,6 @@ impl ReaderView {
         cx.notify();
     }
 
-    /// The key a debugger button names beside its label, from the keymap (Hide and × have none).
-    pub(super) fn debug_button_key(&self, id: CommandId) -> Option<String> {
-        if matches!(id, CommandId::ToggleResults | CommandId::CloseResults) { return None }
-        self.session.key_hint(id)
-    }
-
     fn debug(&mut self, command: DebugCommand, cx: &mut Context<Self>) {
         self.dispatch(Command::Debug(command), cx);
     }
@@ -277,6 +271,7 @@ impl ReaderView {
                         let closed = matches!(&row, Some(PaneRow::Variable { fold: code_core::debug::Fold::Closed, .. }));
                         if key == "enter" || key == "right" && closed || key == "left" && open { self.debug(DebugCommand::PaneActivate(a), cx) }
                     },
+                    "c" | "insert" if if self.mac_keys { k.modifiers.platform } else { k.modifiers.control } => self.copy_debug_value(cx),
                     "delete" | "backspace" => if self.session.disabled(CommandId::RemoveWatch).is_none()
                         && let code_core::actions::CatalogAction::Command(c) = self.session.action(CommandId::RemoveWatch) { self.dispatch(c, cx) },
                     "escape" => { self.debug_focus = DebugFocus::List; cx.notify(); }
@@ -284,6 +279,14 @@ impl ReaderView {
                 }
                 true
             }
+        }
+    }
+
+    /// Copy Value: the selected variable's whole value, as the core gives it (the rows cut it to their width).
+    pub(super) fn copy_debug_value(&mut self, cx: &mut Context<Self>) {
+        match self.session.action(CommandId::CopyDebugValue) {
+            code_core::actions::CatalogAction::Command(c) => self.dispatch(c, cx),
+            _ => cx.notify(),
         }
     }
 

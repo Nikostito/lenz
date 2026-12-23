@@ -18,6 +18,10 @@ pub(super) struct EvaluateLayout {
     code_lines: usize,
     result_focus: bool,
     char_w: f32,
+    /// The answer's first row shown, how many fit, and the selected row.
+    pub first: usize,
+    fits: usize,
+    pub at: Option<usize>,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -72,7 +76,9 @@ impl ReaderView {
             let at = self.session.state().evaluate_window().and_then(|w| w.at);
             let row = at.and_then(|a| self.session.state().evaluate_rows().get(a).cloned());
             let fold = match &row { Some(PaneRow::Variable { fold, .. }) => Some(*fold), _ => None };
+            let primary = if self.mac_keys { k.modifiers.platform } else { k.modifiers.control };
             match key {
+                "c" | "insert" if primary => self.copy_debug_value(cx),
                 "up" => self.dispatch(Command::Debug(DebugCommand::WindowSelect(at.map_or(0, |a| a.saturating_sub(1)))), cx),
                 "down" => self.dispatch(Command::Debug(DebugCommand::WindowSelect(at.map_or(0, |a| (a + 1).min(n.saturating_sub(1))))), cx),
                 "enter" => if let Some(a) = at { self.dispatch(Command::Debug(DebugCommand::WindowActivate(a)), cx) },
@@ -131,12 +137,31 @@ impl ReaderView {
         let fits = (((footer_y - 12.0 * k - rows_top) / row_h).floor().max(0.0)) as usize;
         let at = window.at;
         let all = state.evaluate_rows();
-        let first = match at { Some(a) if fits > 0 && a >= fits => a + 1 - fits, _ => 0 };
+        // The wheel's place, kept within the answer; a newly selected row comes into view.
+        let first = self.evaluate_scroll.0.min(all.len().saturating_sub(fits.max(1)));
+        let first = match at.filter(|_| at != self.evaluate_scroll.1) {
+            Some(a) if a < first => a,
+            Some(a) if fits > 0 && a >= first + fits => a + 1 - fits,
+            _ => first,
+        };
         let rows = all.into_iter().enumerate().skip(first).take(fits).map(|(i, r)| (rect(x + pad - 4.0 * k, rows_top + (i - first) as f32 * row_h, w - 2.0 * pad + 8.0 * k, row_h), i, r, Some(i) == at)).collect();
         let bw = |label: &str, strong: bool| (self.ui.width(label, ui_size(), strong) + 28.0 * k).max(88.0 * k);
         let (ew, cwid) = (bw("Evaluate", true), bw("Close", false));
         let buttons = [(rect(x + w - pad - cwid - 8.0 * k - ew, footer_y, ew, footer_h), "Evaluate"), (rect(x + w - pad - cwid, footer_y, cwid, footer_h), "Close")];
-        Some(EvaluateLayout { bounds: rect(x, y, w, h), code, rows, buttons, text: window.text.clone(), cursor, first_line, code_lines, result_focus, char_w: cw })
+        Some(EvaluateLayout { bounds: rect(x, y, w, h), code, rows, buttons, text: window.text.clone(), cursor, first_line, code_lines, result_focus, char_w: cw, first, fits, at })
+    }
+
+    /// The wheel in the window scrolls the answer, a line at a time from a trackpad's pixels: true when it is open.
+    pub(super) fn evaluate_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let Some(l) = self.evaluate_layout() else { return false };
+        self.evaluate_scroll.2 += match ev.delta { gpui::ScrollDelta::Pixels(p) => -f32::from(p.y) / debug_panel::pane_row_h(), gpui::ScrollDelta::Lines(l) => -l.y * 3.0 };
+        let lines = self.evaluate_scroll.2.trunc();
+        self.evaluate_scroll.2 -= lines;
+        let last = self.session.state().evaluate_rows().len().saturating_sub(l.fits.max(1));
+        self.evaluate_scroll.0 = (l.first as f32 + lines).clamp(0.0, last as f32) as usize;
+        self.evaluate_scroll.1 = l.at;
+        cx.notify();
+        true
     }
 
     /// A click in the window: true when it is open.

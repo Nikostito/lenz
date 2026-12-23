@@ -262,12 +262,14 @@ fn debug_connects_stops_at_a_breakpoint_opens_its_line_and_steps_evaluates_and_s
     let pane = s.state().debug_pane();
     assert!(pane.iter().any(|r| matches!(r, crate::session::PaneRow::Variable { name, value, source: crate::session::VarSource::Scope, .. } if name == "a" && value == "1")), "{pane:?}");
     let controls: Vec<&str> = s.results_controls().iter().map(|(_, l)| *l).collect();
-    assert_eq!(controls, ["Resume", "Step Over", "Step Into", "Step Out", "Evaluate…", "Watch…", "Stop", "Hide", "×"]);
+    // The whole toolbar, as RubyMine's: what cannot run now is dimmed, not left out.
+    assert_eq!(controls, ["Rerun", "Stop", "Resume", "Pause", "Step Over", "Step Into", "Step Out", "Evaluate…", "Watch…", "Breakpoints", "Mute Breakpoints", "Hide", "×"]);
+    assert_eq!(s.disabled(CommandId::Pause), Some("Nothing is running in the debugger"), "Pause dims while stopped");
 
     s.dispatch(Command::Debug(DebugCommand::Step(debug_core::Step::Over)));
     assert_eq!(s.disabled(CommandId::StepOver), Some("The program is not stopped in the debugger"));
     wait(&mut s, "the step to line 3", |s| at_line(s, 2) && s.state().debug().is_some_and(|d| d.debugger.variable_rows().iter().any(|r| r.name == "a")));
-    assert_eq!(s.state().debug_marks(tab, 0..10), [(1, DebugMark::Breakpoint { verified: Some(true), conditional: false, enabled: true }), (2, DebugMark::Execution { on_breakpoint: false })]);
+    assert_eq!(s.state().debug_marks(tab, 0..10), [(1, DebugMark::Breakpoint { verified: Some(true), conditional: false, enabled: true, muted: false }), (2, DebugMark::Execution { on_breakpoint: false })]);
 
     s.dispatch(Command::Debug(DebugCommand::Evaluate("a + 1".into())));
     s.dispatch(Command::Debug(DebugCommand::Tab(crate::session::DebugTab::Console)));
@@ -895,4 +897,48 @@ fn a_fields_list_offers_the_apps_environments_and_the_projects_folders_and_sets_
     s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Cwd)));
     s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Port, "3001".into())));
     assert!(dialog(&s).picker.is_none());
+}
+
+#[test]
+fn mute_breakpoints_sends_none_while_on_dims_them_and_copy_value_copies_the_whole_value() {
+    use std::sync::{Arc, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    let file = d.path().join("app/x.rb");
+    s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
+    s.debug_stop_for_tests(&file, 2);
+    let tab = s.state().active().unwrap().id();
+    let asked: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::default();
+    let record = |asked: &Arc<Mutex<Vec<(String, serde_json::Value)>>>| { let asked = asked.clone(); move |c: &str, a: &serde_json::Value| { asked.lock().unwrap().push((c.to_owned(), a.clone())); serde_json::json!({}) } };
+    s.debug_answer_for_tests(record(&asked));
+    asked.lock().unwrap().clear();
+    // Muting tells the debugger at once: no breakpoints, no exception stops; the gutter keeps them, dimmed.
+    assert_eq!(s.state().setting(CommandId::MuteBreakpoints), Some(false));
+    let catalog = |s: &Session| match s.action(CommandId::MuteBreakpoints) { crate::actions::CatalogAction::Command(c) => c, other => panic!("{other:?}") };
+    let c = catalog(&s);
+    s.dispatch(c);
+    s.debug_answer_for_tests(record(&asked));
+    assert_eq!(s.state().setting(CommandId::MuteBreakpoints), Some(true));
+    let sent = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(sent.iter().any(|(c, a)| c == "setBreakpoints" && a["breakpoints"] == serde_json::json!([])), "{sent:?}");
+    assert!(sent.iter().any(|(c, a)| c == "setExceptionBreakpoints" && a["filters"] == serde_json::json!([])), "{sent:?}");
+    assert!(matches!(s.state().debug_marks(tab, 0..1).first(), Some((0, DebugMark::Breakpoint { muted: true, .. }))));
+    assert!(s.state().debug_mark_tooltip(tab, 0).unwrap().contains("muted"));
+    assert!(s.status_message().contains("Breakpoints muted"));
+    // A breakpoint added while muted waits; unmuting sends them all.
+    s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    s.debug_answer_for_tests(record(&asked));
+    let sent = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(sent.iter().filter(|(c, _)| c == "setBreakpoints").all(|(_, a)| a["breakpoints"] == serde_json::json!([])), "{sent:?}");
+    let c = catalog(&s);
+    s.dispatch(c);
+    s.debug_answer_for_tests(record(&asked));
+    let sent = std::mem::take(&mut *asked.lock().unwrap());
+    assert!(sent.iter().any(|(c, a)| c == "setBreakpoints" && a["breakpoints"] == serde_json::json!([{"line": 1}, {"line": 3}])), "{sent:?}");
+    assert!(matches!(s.state().debug_marks(tab, 0..1).first(), Some((0, DebugMark::Breakpoint { muted: false, .. }))));
+    // Copy Value: the selected variable's value; nothing selected says what it needs.
+    assert_eq!(s.disabled(CommandId::CopyDebugValue), Some("Select a variable in the debug view or the Evaluate window"));
+    let row = s.state().debug_pane().iter().position(|r| matches!(r, crate::session::PaneRow::Variable { name, .. } if name == "zz12")).expect("zz12");
+    s.dispatch(Command::Debug(DebugCommand::PaneSelect(row)));
+    assert!(matches!(s.action(CommandId::CopyDebugValue), crate::actions::CatalogAction::Command(Command::CopyText(v)) if v == "12"));
 }

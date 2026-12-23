@@ -73,6 +73,8 @@ impl App {
             let at = self.session.state().evaluate_window().and_then(|w| w.at);
             let fold = at.and_then(|a| match self.session.state().evaluate_rows().get(a) { Some(PaneRow::Variable { fold, .. }) => Some(*fold), _ => None });
             match key.code {
+                // Copy Value: the selected row's whole value (Ctrl+C, as the terminal's other lists; Ctrl+Insert).
+                KeyCode::Char('c') | KeyCode::Insert if key.modifiers.contains(KeyModifiers::CONTROL) => self.run(code_core::session::CommandId::CopyDebugValue),
                 KeyCode::Up => self.debug_command(DebugCommand::WindowSelect(at.map_or(0, |a| a.saturating_sub(1)))),
                 KeyCode::Down => self.debug_command(DebugCommand::WindowSelect(at.map_or(0, |a| (a + 1).min(n.saturating_sub(1))))),
                 KeyCode::Enter => if let Some(a) = at { self.debug_command(DebugCommand::WindowActivate(a)) },
