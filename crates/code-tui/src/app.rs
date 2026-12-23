@@ -311,6 +311,8 @@ pub(crate) struct App {
     pub(crate) debug_pane_top: usize,
     /// The selected variable row last brought into view (a new one is brought in; the wheel keeps its place).
     pub(crate) debug_pane_revealed: Option<usize>,
+    /// The core's stops-that-ask-for-attention already rung for (Bring Lenz Forward on Breakpoint).
+    pub(crate) attention_seen: u64,
     pub(crate) preview_scroll: HashMap<TabId, (PreviewSource, usize)>,
 }
 impl App {
@@ -394,6 +396,7 @@ impl App {
             debug_eval: None,
             debug_pane_top: 0,
             debug_pane_revealed: None,
+            attention_seen: 0,
             preview_scroll: HashMap::new(),
         };
         if let Some(path) = path {

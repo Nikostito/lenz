@@ -340,3 +340,86 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
     }
     v.simulate_keystrokes("escape");
 }
+
+/// A click at `at`, clicked `n` times in a row (a double-click is the second of two).
+fn clicks(v: &mut VisualTestContext, at: gpui::Point<Pixels>, n: usize) {
+    for count in 1..=n {
+        v.simulate_event(gpui::MouseDownEvent { position: at, button: gpui::MouseButton::Left, modifiers: Modifiers::default(), click_count: count, first_mouse: false });
+        v.simulate_event(gpui::MouseUpEvent { position: at, button: gpui::MouseButton::Left, modifiers: Modifiers::default(), click_count: count });
+    }
+}
+
+#[gpui::test]
+fn gui_the_debuggers_text_fields_select_by_clicks_and_take_the_edit_shortcuts(cx: &mut TestAppContext) {
+    use code_core::session::FieldId;
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    draw(&mut v);
+    let selected = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.field_source().and_then(|(_, t, c)| c.selection(t).map(|s| t[s].to_owned())));
+    // The dialog's fields: a double-click takes the word, a triple-click all; Cmd+A and Cmd+V (Ctrl on Linux) replace.
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::EditRunConfigurations, w, cx));
+    draw(&mut v);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::SetField(FieldId::Name, "Seed all".into())), cx));
+    draw(&mut v);
+    let name = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap()).fields.iter().find(|s| s.view.id == FieldId::Name).unwrap().field;
+    let on_seed = gpui::point(name.origin.x + px(24.0), name.center().y);
+    clicks(&mut v, on_seed, 2);
+    assert_eq!(selected(&mut v).as_deref(), Some("Seed"), "a double-click takes the word");
+    clicks(&mut v, on_seed, 3);
+    assert_eq!(selected(&mut v).as_deref(), Some("Seed all"), "a triple-click takes it all");
+    let value = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().value(FieldId::Name).to_owned());
+    for (mac, m) in [(false, "ctrl"), (true, "cmd")] {
+        f.view.update(&mut v, |r, _| r.set_mac_keys_for_test(mac));
+        v.write_to_clipboard(ClipboardItem::new_string(format!("pasted {m}")));
+        v.simulate_keystrokes(&format!("{m}-a {m}-v"));
+        assert_eq!(value(&mut v), format!("pasted {m}"));
+    }
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    // The evaluate line and the Evaluate window, the same.
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    draw(&mut v);
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::ShowDebugger, w, cx));
+    v.simulate_input("a.size + b");
+    draw(&mut v);
+    let line = f.view.read_with(&v, |r, _| r.debug_pane_drawn.as_ref().unwrap().evaluate.unwrap());
+    let x = f.view.read_with(&v, |r, _| r.char_w);
+    clicks(&mut v, gpui::point(line.origin.x + px(30.0 * crate::frame::ui_scale(1.0) + 3.5 * x), line.center().y), 2);
+    assert_eq!(selected(&mut v).as_deref(), Some("size"), "the evaluate line: a double-click takes the word");
+    for (mac, m) in [(false, "ctrl"), (true, "cmd")] {
+        f.view.update(&mut v, |r, _| r.set_mac_keys_for_test(mac));
+        v.write_to_clipboard(ClipboardItem::new_string("Post.first".into()));
+        v.simulate_keystrokes(&format!("{m}-a {m}-v"));
+        assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().evaluate.clone()), "Post.first");
+    }
+    v.simulate_keystrokes("escape alt-f8");
+    draw(&mut v);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Debug(code_core::session::DebugCommand::SetWindowText("x = 1\ntwice(x)".into())), cx));
+    draw(&mut v);
+    let code = f.view.read_with(&v, |r, _| r.evaluate_layout().unwrap().code);
+    clicks(&mut v, gpui::point(code.origin.x + px(10.0 * crate::frame::ui_scale(1.0) + 2.5 * x), code.origin.y + px(6.0 * crate::frame::ui_scale(1.0)) + px(crate::line_h() * 1.5)), 2);
+    assert_eq!(selected(&mut v).as_deref(), Some("twice"), "the Evaluate window: a double-click takes the word on its line");
+    v.write_to_clipboard(ClipboardItem::new_string("a + 1".into()));
+    v.simulate_keystrokes("ctrl-a ctrl-v");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().evaluate_window().unwrap().text.clone()), "a + 1");
+}
+
+#[gpui::test]
+fn gui_a_stop_brings_the_window_forward_unless_turned_off(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.raised_for_test), 1, "a stop raises the window once");
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.raised_for_test), 1, "and only once");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().focus_on_breakpoint()), "on by default");
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::FocusOnBreakpoint, w, cx));
+    assert!(!f.view.read_with(&v, |r, _| r.session().state().focus_on_breakpoint()));
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 3); cx.notify(); });
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.raised_for_test), 1, "turned off, a stop leaves the window where it is");
+}

@@ -828,3 +828,30 @@ fn a_frames_place_is_short_naming_its_gem_or_ruby() {
     assert_eq!(crate::chrome::mix(0x000000, 0xffffff, 0.5), 0x808080);
     assert_eq!(crate::chrome::mix(0x102030, 0x2f6fd6, 0.0), 0x102030);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_top_bar_runs_the_chosen_configuration_and_its_chooser_lists_them_with_edit_last() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with_fake_rdbg(d.path());
+    // Read when the folder opened, off the thread that draws: the first is chosen.
+    wait(&mut s, "the names", |s| s.state().run_selected().is_some());
+    assert_eq!(s.state().run_selected(), Some("App"));
+    assert_eq!(s.disabled(CommandId::RunSelectedConfiguration), None);
+    // The chooser: the configurations, the chosen one saying so, then the dialog.
+    s.dispatch(Command::SearchEverywhere { scope: crate::navigation::Scope::Configurations, query: String::new() });
+    settle(&mut s, |s| s.state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let rows: Vec<(String, String)> = s.state().navigation().unwrap().rows.iter().map(|r| (r.label.clone(), r.detail.clone())).collect();
+    assert_eq!(rows.first().map(|r| r.0.as_str()), Some("App"));
+    assert!(rows[0].1.starts_with("selected · "), "{rows:?}");
+    assert_eq!(rows.last().map(|r| r.0.as_str()), Some("Edit Run Configurations…"));
+    // Choosing selects without running; Run Selected runs it.
+    let revision = s.state().navigation().unwrap().revision;
+    let Some(crate::navigation::Chosen::Command(c)) = s.navigation_choice(revision, 0) else { panic!("no configuration row") };
+    assert_eq!(c, Command::SelectRunConfiguration("App".into()));
+    s.dispatch(Command::SelectRunConfiguration("Nope".into()));
+    assert_eq!(s.state().run_selected(), Some("App"), "a name that is not there is refused");
+    s.dispatch(Command::LaunchSelected { debug: false });
+    assert_eq!(s.state().terminal().active().map(|t| t.label().to_owned()).as_deref(), Some("App"));
+    settle(&mut s, |s| s.state().messages.iter().any(|m| m.starts_with("App ended")));
+}

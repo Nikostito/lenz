@@ -365,7 +365,7 @@ impl Frame {
                 Scope::Watch => "Enter to watch    Esc to close",
                 Scope::Condition | Scope::Logpoint | Scope::HitCount => "Enter to set    Esc to close",
                 Scope::Attach => "Enter to attach    Esc to close",
-                Scope::Threads => "Enter to choose    Esc to close",
+                Scope::Threads | Scope::Configurations => "Enter to choose    Esc to close",
                 Scope::All | Scope::Files | Scope::Symbols => "Enter to open    Esc to close",
             };
             let keys_w = ui.width(keys, small, false);

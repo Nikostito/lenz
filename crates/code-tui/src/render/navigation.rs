@@ -132,7 +132,7 @@ impl App {
             Scope::Watch => "watches",
             Scope::Condition | Scope::Logpoint | Scope::HitCount => "sets",
             Scope::Attach => "attaches",
-            Scope::Threads => "chooses",
+            Scope::Threads | Scope::Configurations => "chooses",
             Scope::All | Scope::Files | Scope::Symbols | Scope::Recent => "opens",
         };
         frame::hints(buf, Rect { width: from.saturating_sub(row.x + 2), ..row }, &[("Enter", run), ("↑↓", "choose"), ("Esc", "closes")], p);

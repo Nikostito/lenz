@@ -495,9 +495,11 @@ pub fn plan(c: &Configuration, root: &Path, ruby: &[(String, String)]) -> Result
         Kind::RailsServer | Kind::RailsConsole => {
             if !has_rails { return Err(format!("“{}” needs an executable bin/rails in {}", c.name, root.display())) }
             args.push(if c.kind == Kind::RailsServer { "server" } else { "console" }.into());
-            if let Some(h) = &c.host { args.extend(["-b".into(), h.into()]) }
-            if let Some(p) = c.port { args.extend(["-p".into(), p.to_string().into()]) }
-            if let Some(e) = &c.environment { args.extend(["-e".into(), e.into()]) }
+            // A field the arguments set themselves (`-b 'ssl://…'`) is not passed a second time.
+            let given = |short: &str, long: &str| c.args.iter().any(|a| a == short || a == long || a.starts_with(&format!("{long}=")) || a.len() > 2 && a.starts_with(short) && !a.starts_with("--"));
+            if let Some(h) = c.host.as_ref().filter(|_| !given("-b", "--binding")) { args.extend(["-b".into(), h.into()]) }
+            if let Some(p) = c.port.filter(|_| !given("-p", "--port")) { args.extend(["-p".into(), p.to_string().into()]) }
+            if let Some(e) = c.environment.as_ref().filter(|_| !given("-e", "--environment")) { args.extend(["-e".into(), e.into()]) }
             // Spring's preloaded server would not run under this process's environment (or debugger).
             env.push(("DISABLE_SPRING".into(), "1".into()));
             rails.into()
@@ -732,6 +734,10 @@ mod tests {
         assert_eq!(strings(&p.args), ["server", "-b", "127.0.0.1", "-p", "3443", "-e", "staging", "--pid", "x.pid"]);
         assert_eq!(p.env.iter().rev().find(|(k, _)| k == "RUBYOPT").unwrap().1, "-W0 -rprofile");
         assert!(!p.env.iter().any(|(k, _)| k == "RAILS_ENV"), "the server takes -e");
+        // What the arguments give themselves is not given twice (RubyMine's SSL binding: `-b 'ssl://…'`).
+        let ssl = Configuration { args: vec!["-b".into(), "ssl://app.dev:3443?key=k".into(), "--port=4000".into()], ..server.clone() };
+        let p = plan(&ssl, root, &[]).unwrap();
+        assert_eq!(strings(&p.args), ["server", "-e", "staging", "-b", "ssl://app.dev:3443?key=k", "--port=4000"]);
         let specs = Configuration { name: "Specs".into(), kind: Kind::Rspec, target: Some("spec/models".into()), example: Some("is valid".into()), environment: Some("test".into()), ..Configuration::default() };
         let p = plan(&specs, root, &[]).unwrap();
         assert_eq!((p.program.to_string_lossy().into_owned(), strings(&p.args)), ("bundle".into(), vec!["exec".into(), "rspec".into(), "spec/models".into(), "-e".into(), "is valid".into()]));

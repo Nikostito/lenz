@@ -709,6 +709,10 @@ pub enum Command {
     DebugTests(RunScope),
     /// Start the last Run or Debug again.
     Relaunch,
+    /// The top bar's chooser picked the configuration its Run and Debug start.
+    SelectRunConfiguration(String),
+    /// Start the configuration the top bar shows (under the debugger when `debug`).
+    LaunchSelected { debug: bool },
     /// Stop what Run or Debug started.
     StopLaunch,
     /// Add or remove the breakpoint on a line of the active file (the caret's when `None`).
@@ -719,6 +723,8 @@ pub enum Command {
     SetStopOnExceptions(bool),
     /// Show the stopped frame's values beside the lines that name them (remembered).
     SetInlineValues(bool),
+    /// A stop brings Lenz forward (the desktop window to the front; a terminal's bell and notification).
+    SetFocusOnBreakpoint(bool),
     /// The condition (`None`: none) of the breakpoint on the active file's caret line, adding one there if needed.
     SetBreakpointCondition(Option<String>),
     /// Make the caret line's breakpoint a logpoint printing this (`None`: a breakpoint again), adding one if needed.
@@ -1211,6 +1217,9 @@ pub enum CommandId {
     DebugCurrentFile,
     DebugTestAtCaret,
     Relaunch,
+    ChooseRunConfiguration,
+    RunSelectedConfiguration,
+    DebugSelectedConfiguration,
     StopLaunch,
     EditRunConfigurations,
     OpenRunConfigurationFile,
@@ -1227,6 +1236,7 @@ pub enum CommandId {
     ShowDebugger,
     StopOnExceptions,
     InlineValues,
+    FocusOnBreakpoint,
     EditBreakpointCondition,
     SetLogpoint,
     SetHitCount,
@@ -1391,7 +1401,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 366] = [
+    pub const ALL: [CommandId; 370] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1520,6 +1530,9 @@ impl CommandId {
         Self::DebugCurrentFile,
         Self::DebugTestAtCaret,
         Self::Relaunch,
+        Self::ChooseRunConfiguration,
+        Self::RunSelectedConfiguration,
+        Self::DebugSelectedConfiguration,
         Self::StopLaunch,
         Self::EditRunConfigurations,
         Self::OpenRunConfigurationFile,
@@ -1536,6 +1549,7 @@ impl CommandId {
         Self::ShowDebugger,
         Self::StopOnExceptions,
         Self::InlineValues,
+        Self::FocusOnBreakpoint,
         Self::EditBreakpointCondition,
         Self::SetLogpoint,
         Self::SetHitCount,
@@ -2028,6 +2042,9 @@ impl CommandId {
             Self::DebugCurrentFile => "Debug Current File",
             Self::DebugTestAtCaret => "Debug Test at Caret",
             Self::Relaunch => "Rerun Last Configuration",
+            Self::ChooseRunConfiguration => "Choose Run Configuration…",
+            Self::RunSelectedConfiguration => "Run Selected Configuration",
+            Self::DebugSelectedConfiguration => "Debug Selected Configuration",
             Self::StopLaunch => "Stop Run or Debug",
             Self::EditRunConfigurations => "Edit Run Configurations…",
             Self::OpenRunConfigurationFile => "Open Run Configuration File",
@@ -2044,6 +2061,7 @@ impl CommandId {
             Self::ShowDebugger => "Show Debugger",
             Self::StopOnExceptions => "Stop on Exceptions",
             Self::InlineValues => "Show Values Inline",
+            Self::FocusOnBreakpoint => "Bring Lenz Forward on Breakpoint",
             Self::EditBreakpointCondition => "Set Breakpoint Condition…",
             Self::SetLogpoint => "Set Logpoint…",
             Self::SetHitCount => "Set Hit Count…",
@@ -2289,6 +2307,8 @@ pub enum Completion {
     PlacesRead { generation: u64, file: PathBuf, from: PathBuf, result: Result<crate::places::Places, crate::places::ReadError> },
     /// The project's saved breakpoints, read with its places.
     BreakpointsRead { generation: u64, file: PathBuf, result: Result<crate::breakpoints::Breakpoints, String> },
+    /// The project's run configurations' names, read when its folder opened.
+    RunConfigurationsRead { generation: u64, names: Vec<String> },
     /// A save of sequence `seq` was written merged with another window's changes: the places written.
     PlacesMerged { generation: u64, seq: u64, places: crate::places::Places },
     /// Which listed files no longer exist, checked for the project of generation `generation`.
@@ -2450,6 +2470,7 @@ impl Input {
                 Completion::LaidOut(_) => "source layout",
                 Completion::PlacesRead { .. } => "places read",
                 Completion::BreakpointsRead { .. } => "breakpoints read",
+                Completion::RunConfigurationsRead { .. } => "run configurations read",
                 Completion::PlacesMerged { .. } => "places merged",
                 Completion::PlacesChecked { .. } => "places checked",
                 Completion::Checked { .. } => "checked",
@@ -2578,6 +2599,12 @@ pub struct State {
     debug: Option<Box<DebugSession>>,
     /// The Run/Debug Configurations dialog, while open.
     run_dialog: Option<RunDialog>,
+    /// The configuration the top bar's Run and Debug start, and the project's configurations' names (read when the
+    /// folder opens and after the dialog or an import writes them, never while drawing).
+    run_selected: Option<String>,
+    run_names: Vec<String>,
+    /// Stops that brought Lenz forward, counted.
+    debug_attention: u64,
     /// The Evaluate window, while open.
     evaluate_window: Option<run_debug::EvaluateWindow>,
     breakpoints: crate::breakpoints::Breakpoints,
@@ -3748,6 +3775,7 @@ impl State {
             CommandId::OpenDiffOnMismatch => Some(self.settings.open_diff_on_mismatch),
             CommandId::StopOnExceptions => Some(self.settings.debug_exceptions),
             CommandId::InlineValues => Some(self.settings.inline_values),
+            CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -3862,6 +3890,13 @@ impl State {
         self.settings.documentation_on_hover
     }
     /// Whether a stopped program's values show beside the lines that name them (Show Values Inline).
+    /// How many stops asked to bring Lenz forward (Bring Lenz Forward on Breakpoint): an adapter raises its window,
+    /// or rings, when this grows.
+    pub fn debug_attention(&self) -> u64 { self.debug_attention }
+
+    /// Bring Lenz Forward on Breakpoint is on.
+    pub fn focus_on_breakpoint(&self) -> bool { self.settings.focus_on_breakpoint }
+
     pub fn inline_values(&self) -> bool {
         self.settings.inline_values
     }
@@ -4360,6 +4395,9 @@ impl Session {
                 test_results: Default::default(),
                 debug: None,
                 run_dialog: None,
+                run_selected: None,
+                run_names: Vec::new(),
+                debug_attention: 0,
                 evaluate_window: None,
                 breakpoints: Default::default(),
                 presentation: None,
@@ -4951,9 +4989,10 @@ impl Session {
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
-            | CommandId::Relaunch | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
+            | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
+            | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
-            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
+            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
             | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::SelectThread => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
@@ -6041,7 +6080,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} => None,
+                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -7382,6 +7421,8 @@ impl Session {
             Command::LaunchFile { debug } => self.launch_file(debug),
             Command::DebugTests(scope) => self.debug_tests(scope),
             Command::Relaunch => self.relaunch(),
+            Command::SelectRunConfiguration(name) => self.select_run_configuration(name),
+            Command::LaunchSelected { debug } => self.launch_selected(debug),
             Command::StopLaunch => self.stop_launch(),
             Command::ToggleBreakpoint { line } => self.toggle_breakpoint(line),
             Command::ClearBreakpoints => self.clear_breakpoints(),
@@ -7389,6 +7430,11 @@ impl Session {
             Command::SetStopOnExceptions(on) => self.set_stop_on_exceptions(on),
             Command::SetInlineValues(on) => {
                 self.state.settings.inline_values = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::SetFocusOnBreakpoint(on) => {
+                self.state.settings.focus_on_breakpoint = on;
                 self.save_settings();
                 Effect { repaint: true, ..Effect::default() }
             }
@@ -9358,6 +9404,10 @@ impl Session {
                 if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
                 self.breakpoints_read(file, result)
             }
+            Completion::RunConfigurationsRead { generation, names } => {
+                if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
+                self.run_names_read(names)
+            }
             Completion::PlacesRead { generation, file, from, result } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation {
                     return Effect::default();
@@ -11181,6 +11231,8 @@ impl Session {
             let _ = tx.send_blocking(Completion::PlacesRead { generation, file, from, result });
             let result = crate::breakpoints::Breakpoints::read(&breakpoints, &root);
             let _ = tx.send_blocking(Completion::BreakpointsRead { generation, file: breakpoints, result });
+            let names = crate::run_config::all(&root).0.into_iter().map(|c| c.name).collect();
+            let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, names });
             project::scan(&root, generation, &latest, |batch| {
                 let _ = tx.send_blocking(Completion::Scanned { generation, batch });
             });
@@ -11201,6 +11253,7 @@ impl Session {
             })),
             Target::Action(id) => self.disabled(*id).is_none().then_some(Chosen::Action(*id)),
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
+            Target::Select {name} => Some(Chosen::Command(Command::SelectRunConfiguration(name.clone()))),
             Target::Thread {id} => Some(Chosen::Command(Command::Debug(DebugCommand::SelectThread(*id)))),
             Target::Attach {socket} => Some(Chosen::Command(Command::Attach {socket: socket.clone()})),
             Target::Breakpoint {text, field} => Some(Chosen::Command(match field {
@@ -11245,6 +11298,7 @@ impl Session {
         match n.scope {
             S::Run | S::Debug if n.rows.is_empty() && n.query.is_empty() => parts.push("No Run Configurations: Run › Edit Run Configurations adds some".into()),
             S::Run => parts.push("Enter runs".into()),
+            S::Configurations => parts.push("Enter chooses what the top bar's Run and Debug start".into()),
             S::Debug => parts.push("Enter debugs".into()),
             S::Evaluate => parts.push("Type a Ruby expression · Enter evaluates in the selected frame (`,info` runs a debugger command)".into()),
             S::Watch => parts.push("Type a Ruby expression · Enter watches it".into()),
@@ -11281,6 +11335,12 @@ impl Session {
             nearby: self.state.settings.rank_nearby_files,
             choices: match scope {
                 navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations().into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
+                // The chosen one says so; the current file's script is Run Current File's, not a choice here.
+                navigation::Scope::Configurations => self.saved_run_configurations().into_iter().map(|c| {
+                    let d = c.detail();
+                    let detail = if self.state.run_selected.as_deref() == Some(c.name.as_str()) { format!("selected · {d}") } else { d };
+                    (c.name, detail)
+                }).collect(),
                 navigation::Scope::Condition => self.caret_breakpoint_texts(navigation::BreakpointField::Condition),
                 navigation::Scope::Logpoint => self.caret_breakpoint_texts(navigation::BreakpointField::Log),
                 navigation::Scope::HitCount => self.caret_breakpoint_texts(navigation::BreakpointField::HitCount),
@@ -13188,6 +13248,8 @@ struct Settings {
     debug_exceptions: bool,
     /// While stopped, the frame's values show beside the lines that name them.
     inline_values: bool,
+    /// A stop brings Lenz forward, as RubyMine's "Focus application on breakpoint".
+    focus_on_breakpoint: bool,
     vim_enabled: bool,
     /// The enclosing declarations stay pinned at the top of each pane.
     sticky_scroll: bool,
@@ -13229,7 +13291,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 

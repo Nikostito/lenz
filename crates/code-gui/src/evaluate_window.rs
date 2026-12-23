@@ -14,7 +14,7 @@ pub(super) struct EvaluateLayout {
     pub buttons: [(Bounds<Pixels>, &'static str); 2],
     text: String,
     cursor: Cursor,
-    first_line: usize,
+    pub first_line: usize,
     code_lines: usize,
     result_focus: bool,
     char_w: f32,
@@ -155,8 +155,10 @@ impl ReaderView {
                 Some((start, text)) => start + text.char_indices().nth(column).map_or(text.len(), |(i, _)| i),
                 None => l.text.len(),
             };
-            if let Some(Modal::Evaluate { cursor, result_focus }) = &mut self.modal { *cursor = Cursor { caret: Some(at), anchor: None }; *result_focus = false }
-            cx.notify();
+            // As the app's other fields: one click places the caret (Shift extends), two take the word, three all.
+            let command = l.cursor.click(&l.text, at, ev.click_count, ev.modifiers.shift);
+            if let Some(Modal::Evaluate { result_focus, .. }) = &mut self.modal { *result_focus = false }
+            self.evaluate_text_command(command, cx);
             return true;
         }
         if let Some((b, i, row, _)) = l.rows.iter().find(|(b, ..)| b.contains(&point)) {
@@ -174,6 +176,14 @@ impl ReaderView {
 }
 
 impl EvaluateLayout {
+    /// The caret's line in the code, in the window: where the platform's text input places its window.
+    pub(super) fn caret_line_bounds(&self) -> Bounds<Pixels> {
+        let k = ui_scale(1.0);
+        let (line, _) = multiline::line_col(&self.text, self.cursor.caret(&self.text));
+        let row = line.saturating_sub(self.first_line).min(self.code_lines.saturating_sub(1));
+        rect(f32::from(self.code.origin.x) + 10.0 * k, f32::from(self.code.origin.y) + 6.0 * k + row as f32 * line_h(), (f32::from(self.code.size.width) - 20.0 * k).max(0.0), line_h())
+    }
+
     /// Drawn as the app's dialogs: its title, hint, labels and buttons in the interface's font; the code and the
     /// answer in the code's.
     #[allow(clippy::too_many_arguments)]

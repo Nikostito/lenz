@@ -478,6 +478,9 @@ impl Session {
             CommandId::DebugCurrentFile => Command::LaunchFile { debug: true },
             CommandId::DebugTestAtCaret => Command::DebugTests(crate::session::RunScope::Caret),
             CommandId::Relaunch => Command::Relaunch,
+            CommandId::ChooseRunConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Configurations)),
+            CommandId::RunSelectedConfiguration => Command::LaunchSelected { debug: false },
+            CommandId::DebugSelectedConfiguration => Command::LaunchSelected { debug: true },
             CommandId::StopLaunch => Command::StopLaunch,
             CommandId::EditRunConfigurations => Command::RunDialog(crate::session::DialogCommand::Open(None)),
             CommandId::OpenRunConfigurationFile => Command::OpenRunConfigurationFile,
@@ -494,6 +497,7 @@ impl Session {
             CommandId::ShowDebugger => Command::Debug(crate::session::DebugCommand::Show),
             CommandId::StopOnExceptions => Command::SetStopOnExceptions(state.setting(CommandId::StopOnExceptions) != Some(true)),
             CommandId::InlineValues => Command::SetInlineValues(state.setting(CommandId::InlineValues) != Some(true)),
+            CommandId::FocusOnBreakpoint => Command::SetFocusOnBreakpoint(state.setting(CommandId::FocusOnBreakpoint) != Some(true)),
             CommandId::EditBreakpointCondition => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Condition)),
             CommandId::SetLogpoint => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Logpoint)),
             CommandId::SetHitCount => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::HitCount)),
@@ -834,9 +838,9 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
-            | Self::DebugTestAtCaret | Self::Relaunch | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
+            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
-            | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
+            | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
             | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::SelectThread => G::Debug,
             Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,

@@ -11,6 +11,8 @@ pub enum Scope {
     #[default] All, Files, Symbols, Actions, Recent,
     /// Run…'s and Debug…'s Run Configurations.
     Run, Debug,
+    /// The top bar's chooser: which configuration its Run and Debug start.
+    Configurations,
     /// Evaluate Expression… and Add Watch…: the typed expression, then earlier ones.
     Evaluate, Watch,
     /// The caret line's breakpoint: its condition, or its logpoint message (the typed text, then the current one).
@@ -27,7 +29,7 @@ impl Scope {
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "All", Self::Files => "Files", Self::Symbols => "Symbols", Self::Actions => "Actions", Self::Recent => "Recent Files",
-            Self::Run => "Run", Self::Debug => "Debug", Self::Evaluate => "Evaluate Expression", Self::Watch => "Add Watch",
+            Self::Run => "Run", Self::Debug => "Debug", Self::Configurations => "Run Configurations", Self::Evaluate => "Evaluate Expression", Self::Watch => "Add Watch",
             Self::Condition => "Breakpoint Condition", Self::Logpoint => "Logpoint", Self::HitCount => "Hit Count", Self::Attach => "Attach to Debugger", Self::Threads => "Threads",
         }
     }
@@ -39,7 +41,7 @@ impl Scope {
             Self::Symbols => "Type a symbol's name",
             Self::Recent => "Filter recent files",
             Self::All => "Type to search files, symbols and actions",
-            Self::Run | Self::Debug => "Type a configuration's name",
+            Self::Run | Self::Debug | Self::Configurations => "Type a configuration's name",
             Self::Evaluate | Self::Watch => "Type an expression",
             Self::Condition => "Type a condition (empty removes it)",
             Self::Logpoint => "Type a message to log; #{expression} interpolates",
@@ -71,7 +73,7 @@ impl Row {
     pub fn action(&self) -> Option<CommandId> { match &self.target { Target::Action(id) => Some(*id), _ => None } }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64} }
+pub(crate) enum Target { Open {path: PathBuf, at: Option<LineColumn>}, Recent {path: PathBuf, at: Option<LineColumn>}, Action(CommandId), Run {name: String, debug: bool}, Select {name: String}, Evaluate {expression: String, watch: bool}, Breakpoint {text: Option<String>, field: BreakpointField}, Attach {socket: PathBuf}, Thread {id: i64} }
 /// Which of a breakpoint's texts a chooser sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BreakpointField { Condition, Log, HitCount }
@@ -249,6 +251,16 @@ fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row
                 let (name, detail) = &snapshot.choices[i];
                 row(name.clone(), detail.clone(), Target::Run { name: name.clone(), debug })
             }).collect())
+        }
+        Scope::Configurations => {
+            let mut rows: Vec<Row> = snapshot.choices.iter()
+                .filter(|(name, _)| query.is_empty() || lenz_content::fuzzy::score(query, name).is_some())
+                .map(|(name, detail)| row(name.clone(), detail.clone(), Target::Select { name: name.clone() })).collect();
+            // Then the dialog, as RubyMine's list ends with Edit Configurations.
+            if query.is_empty() || lenz_content::fuzzy::score(query, "Edit Run Configurations").is_some() {
+                rows.push(row("Edit Run Configurations…".into(), "add, change or remove configurations".into(), Target::Action(CommandId::EditRunConfigurations)));
+            }
+            Some(rows)
         }
         Scope::Evaluate | Scope::Watch => {
             let watch = scope == Scope::Watch;

@@ -341,6 +341,10 @@ impl State {
 
     /// Whether `tab`'s gutter has the breakpoint column: Ruby files, and any file with a breakpoint or the execution
     /// point. Lenz SQL's host has none.
+    /// What the top bar's run widget shows: the chosen configuration's name (none in a project without any).
+    pub fn run_selected(&self) -> Option<&str> { self.run_selected.as_deref() }
+
+
     pub fn has_debug_column(&self, tab: TabId) -> bool {
         if self.host.is_some() { return false }
         let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return false };
@@ -589,6 +593,12 @@ impl Session {
             },
             CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret),
             CommandId::Relaunch => self.launches.last.is_none().then_some("Nothing was run yet"),
+            CommandId::ChooseRunConfiguration => project.is_none().then_some("Open a project folder first"),
+            CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration => match () {
+                _ if project.is_none() => Some("Open a project folder first"),
+                _ if self.state.run_selected.is_none() => Some("No run configuration: Run › Edit Run Configurations adds one"),
+                _ => None,
+            },
             CommandId::StopLaunch => self.launches.active.is_none().then_some("Nothing is running"),
             CommandId::ToggleBreakpoint => match self.state.active() {
                 None => Some("No file is open"),
@@ -600,7 +610,7 @@ impl Session {
             CommandId::Pause => (!(connected && debug == Some(&debug_core::Status::Running))).then_some("Nothing is running in the debugger"),
             CommandId::EvaluateExpression | CommandId::AddWatch => (debug.is_none() || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
             CommandId::ShowDebugger => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
-            CommandId::StopOnExceptions | CommandId::InlineValues => None,
+            CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint => None,
             CommandId::SelectThread => match self.state.debug.as_ref().map(|d| &d.debugger) {
                 Some(g) if g.selected_thread().is_some() && g.threads().len() > 1 => None,
                 Some(g) if g.selected_thread().is_some() => Some("The program has one thread"),
@@ -741,6 +751,38 @@ impl Session {
         let (Some(root), Some(t)) = (self.state.project.as_ref().map(|p| p.root().to_path_buf()), self.state.active()) else { return Effect::default() };
         let c = run_config::current_file(&root, &t.source);
         self.launch(c, debug)
+    }
+
+    /// The project's own configurations (its file's, then those found in a Rails app), without the current file's.
+    pub(crate) fn saved_run_configurations(&self) -> Vec<Configuration> {
+        self.state.project.as_ref().map_or_else(Vec::new, |p| run_config::all(p.root()).0)
+    }
+
+    /// The configurations' names were read: the chosen one stays while it is still there, else the first is chosen.
+    pub(super) fn run_names_read(&mut self, names: Vec<String>) -> Effect {
+        if !self.state.run_selected.as_ref().is_some_and(|s| names.contains(s)) { self.state.run_selected = names.first().cloned() }
+        self.state.run_names = names;
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Read the names again, after the dialog or an import wrote the file.
+    pub(super) fn reread_run_names(&mut self) {
+        let names = self.saved_run_configurations().into_iter().map(|c| c.name).collect();
+        let _ = self.run_names_read(names);
+    }
+
+    pub(super) fn select_run_configuration(&mut self, name: String) -> Effect {
+        if !self.state.run_names.contains(&name) { self.reread_run_names() }
+        if !self.state.run_names.contains(&name) { return self.launch_refused(&format!("There is no configuration named “{name}”")) }
+        self.state.run_selected = Some(name);
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    pub(super) fn launch_selected(&mut self, debug: bool) -> Effect {
+        let id = if debug { CommandId::DebugSelectedConfiguration } else { CommandId::RunSelectedConfiguration };
+        if let Some(why) = self.launch_disabled(id) { return self.launch_refused(why) }
+        let name = self.state.run_selected.clone().unwrap_or_default();
+        self.launch_named(&name, debug)
     }
 
     pub(super) fn relaunch(&mut self) -> Effect {
@@ -982,6 +1024,8 @@ impl Session {
         self.launches.shown_stop = Some(key);
         if first {
             self.launches.stops += 1;
+            // While another application has the screen (a browser the request came from), Lenz comes forward.
+            if self.state.settings.focus_on_breakpoint { self.state.debug_attention += 1; }
             self.show_debug_view();
             // As in other debuggers, a stop brings the keys to the stopped line, out of a focused terminal.
             if self.state.terminal.focused() { self.terminal_command(crate::terminal::Command::Focus(false)); }
