@@ -428,7 +428,8 @@ Alt+I and Alt+O are Run, Debug, Apply, Import from RubyMine and the file; it sta
 narrow terminal. Ctrl-F8, Shift-F7 and the Alt-Shift F-keys arrive only from terminals that report modifiers on
 function keys; the F10 menu always works. See [Running and debugging Ruby](debugging.md). The debug view has the
 frames beside Threads & Variables, Console and Breakpoints (Alt+1…Alt+3; one column below 64 columns, the frames a tab
-of their own): Tab moves the keys to the evaluate line (Enter evaluates, Alt+Enter watches; F-keys and the F10 menu
+of their own; the mouse wheel scrolls the variables, and a click on a line number adds or removes a breakpoint, a
+faint one under the pointer): Tab moves the keys to the evaluate line (Enter evaluates, Alt+Enter watches; F-keys and the F10 menu
 still work while it has them; Show Debugger gives it the keys) and the variables (arrows, Enter, Delete). The heading's
 buttons show their keys from 110 columns. Evaluate Expression… opens the Evaluate window: the code above its answer,
 Enter evaluates, Ctrl+O or Alt+Enter starts a new line (xterm keeps Alt+Enter for full screen) and a bracketed paste

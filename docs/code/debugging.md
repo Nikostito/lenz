@@ -74,7 +74,10 @@ time: **Stop Run or Debug** (Ctrl+Shift+F2) stops it, the tab's own Stop does to
 ## Breakpoints
 
 A Ruby file has a narrow **breakpoint column** at the left of its gutter (any other file gets one once it has a
-breakpoint). Click it, or press **Toggle Breakpoint** (Ctrl+F8) on the caret's line, to add or remove a breakpoint.
+breakpoint). As in RubyMine, click a **line number** (or the column beside it), or press **Toggle Breakpoint** (Ctrl+F8)
+on the caret's line, to add or remove a breakpoint. With the pointer on a line number, a faint breakpoint shows where a
+click adds one. On a changed line, the change bar at the numbers' left edge still shows the change. No program needs to
+be running: breakpoints are kept with the project and sent to the debugger when Debug starts.
 
 | Mark | Meaning |
 | --- | --- |
@@ -120,7 +123,7 @@ Lenz connects and the program runs until a breakpoint. Then:
 - at the top of the variables, the **evaluate line**: type an expression and Enter evaluates it in the selected frame,
   its answer the first row, a tree to open (`= user {User} #<User id: 3>`); Shift+Enter (Alt+Enter in a terminal) adds
   it as a watch instead. Below it the watches (◉), each a tree to open too, then the frame's scopes (locals with their
-  `{Type}`, instance variables under `self`, a finished method's `return value`, globals): Enter, a click on ▸, or Right and Left open and close them,
+  `{Type}`, instance variables under `self`, a finished method's `return value`, globals): Enter, a click on ▸, or Right and Left open and close them; the wheel scrolls them,
   and Delete removes a selected watch. Tab moves the keys between the frames, the evaluate line and the variables;
   **Show Debugger** gives them to the evaluate line, ready to type. **Breakpoints** lists each one's place, its line's
   code and what it does besides stopping (its condition, log message, hit count). The

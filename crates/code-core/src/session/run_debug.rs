@@ -1535,7 +1535,9 @@ impl Session {
                 "threads" => json!({"threads": [{"id": 1, "name": "#1 main"}]}),
                 "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": path}}], "totalFrames": 1}),
                 "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),
-                "variables" => json!({"variables": [{"name": "a", "value": "1", "type": "Integer", "variablesReference": 0}]}),
+                // `a`, then enough others (`zz1`…) to need scrolling.
+                "variables" => json!({"variables": std::iter::once(json!({"name": "a", "value": "1", "type": "Integer", "variablesReference": 0}))
+                    .chain((1..=30).map(|i| json!({"name": format!("zz{i}"), "value": i.to_string(), "type": "Integer", "variablesReference": 0}))).collect::<Vec<_>>()}),
                 "setBreakpoints" => json!({"breakpoints": r["arguments"]["breakpoints"].as_array().map(|a| a.iter().map(|b| json!({"verified": true, "line": b["line"]})).collect::<Vec<_>>())}),
                 _ => Value::Null,
             };

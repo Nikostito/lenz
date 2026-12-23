@@ -45,10 +45,10 @@ fn a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint_drawn_in_its_c
     click_line(&mut a, 2);
     let buf = buffer(&mut a, 80, 20);
     assert_eq!(column(&a, &buf), [(2, "●".to_owned())]);
-    let palette = a.session.state().palette();
+    let palette = a.session.state().palette().clone();
     let x = a.layout.panes[0].debug_x.unwrap();
     let y = a.layout.panes[0].debug_rows.iter().find(|(_, l)| *l == 2).unwrap().0;
-    assert_eq!(buf[(x, y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true }.color(palette)));
+    assert_eq!(buf[(x, y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true }.color(&palette)));
     // The status line says what it is when the caret is on its line.
     assert!(a.session.caret_debug_tooltip().is_none());
     a.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 3, column: None }));
@@ -59,6 +59,27 @@ fn a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint_drawn_in_its_c
     let buf = buffer(&mut a, 80, 20);
     assert!(column(&a, &buf).is_empty());
     assert!(a.session.state().breakpoints().is_empty());
+    // As RubyMine's: the pointer on a line number shows a faint breakpoint where a click adds one, and the click adds
+    // it there; again removes it.
+    let g = &a.layout.panes[0];
+    let numbers = g.debug_numbers.clone().expect("the line numbers' cells");
+    let (x, y) = (numbers.end - 1, g.debug_rows.iter().find(|(_, l)| *l == 1).unwrap().0);
+    a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: x, row: y, modifiers: KeyModifiers::NONE }));
+    assert_eq!(a.breakpoint_hover, Some((0, 1)));
+    let buf = buffer(&mut a, 80, 20);
+    let dot = &buf[(a.layout.panes[0].debug_x.unwrap(), y)];
+    assert_eq!((dot.symbol(), dot.fg), ("●", crate::render::color(code_core::chrome::mix(palette.bg, palette.error, 0.5))), "faint, not a breakpoint's colour");
+    assert!(a.session.state().breakpoints().is_empty(), "hovering adds nothing");
+    click(&mut a, x, y);
+    let buf = buffer(&mut a, 80, 20);
+    assert_eq!(column(&a, &buf), [(1, "●".to_owned())]);
+    assert_eq!(buf[(a.layout.panes[0].debug_x.unwrap(), y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true }.color(&palette)));
+    click(&mut a, x, y);
+    buffer(&mut a, 80, 20);
+    assert!(a.session.state().breakpoints().is_empty());
+    // Off the gutter, nothing faint.
+    a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: a.layout.panes[0].text.x + 2, row: y, modifiers: KeyModifiers::NONE }));
+    assert_eq!(a.breakpoint_hover, None);
 }
 
 #[test]
@@ -115,6 +136,23 @@ fn the_debug_view_and_execution_point_show_after_a_stop() {
     assert_eq!(a.session.state().debug().unwrap().pane_at, Some(1));
     key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
     assert!(a.session.state().debug().unwrap().debugger.watches().is_empty());
+    // The wheel scrolls the variables, and a selected row does not pull them back.
+    let wheel = |a: &mut App, kind| { let r = a.layout.debug_pane.area; a.handle(Event::Mouse(MouseEvent { kind, column: r.x + 2, row: r.bottom() - 1, modifiers: KeyModifiers::NONE })); };
+    draw_screen(&mut a, 100, 30);
+    let first = |a: &App| a.layout.debug_pane.rows.first().map(|r| r.1);
+    assert_eq!(first(&a), Some(0));
+    wheel(&mut a, MouseEventKind::ScrollDown);
+    draw_screen(&mut a, 100, 30);
+    assert_eq!(first(&a), Some(3), "three rows a notch");
+    draw_screen(&mut a, 100, 30);
+    assert_eq!(first(&a), Some(3), "it stays where the wheel put it");
+    for _ in 0..40 { wheel(&mut a, MouseEventKind::ScrollDown); }
+    draw_screen(&mut a, 100, 30);
+    let (shown, total) = (a.layout.debug_pane.rows.len(), a.session.state().debug_pane().len());
+    assert_eq!(a.layout.debug_pane.rows.last().map(|r| r.1), Some(total - 1), "the last row at the bottom, no further: {shown} of {total}");
+    for _ in 0..40 { wheel(&mut a, MouseEventKind::ScrollUp); }
+    draw_screen(&mut a, 100, 30);
+    assert_eq!(first(&a), Some(0));
     // Alt+3: the breakpoints; a click on a tab chooses it too.
     key(&mut a, KeyCode::Char('3'), KeyModifiers::ALT);
     let screen = draw_screen(&mut a, 100, 30);

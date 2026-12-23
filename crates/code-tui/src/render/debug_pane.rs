@@ -51,10 +51,12 @@ impl App {
         let pane = state.debug_pane();
         let at = state.debug().and_then(|d| d.pane_at);
         let fits = rows_area.height as usize;
-        if let Some(a) = at {
+        // A newly selected row comes into view; otherwise the wheel's place stays.
+        if let Some(a) = at.filter(|_| at != self.debug_pane_revealed) {
             if a < self.debug_pane_top { self.debug_pane_top = a }
             if fits > 0 && a >= self.debug_pane_top + fits { self.debug_pane_top = a + 1 - fits }
         }
+        self.debug_pane_revealed = at;
         self.debug_pane_top = self.debug_pane_top.min(pane.len().saturating_sub(fits.max(1)));
         for (i, row) in pane.iter().enumerate().skip(self.debug_pane_top).take(fits) {
             let r = Rect::new(rows_area.x, rows_area.y + (i - self.debug_pane_top) as u16, rows_area.width, 1);

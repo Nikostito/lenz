@@ -152,6 +152,8 @@ pub(crate) struct PaneGeometry {
     /// The breakpoints' column (right of the change markers) and each line's first row: row and 0-based line, so a
     /// click on an empty cell adds one.
     pub debug_x: Option<u16>,
+    /// The line numbers' cells, beside the breakpoints' column: a click there adds or removes one too, as RubyMine's.
+    pub debug_numbers: Option<std::ops::Range<u16>>,
     pub debug_rows: Vec<(u16, usize)>,
     pub hits: Vec<TextHit>,
     /// The values drawn: their cells and their line from 0.
@@ -2431,6 +2433,18 @@ fn draw_pane(
         }
     }
     draw_source(frame.buffer_mut(), &app.session, &app.source_cache, pane, area, &mut geometry, p);
+    // Where a click would add a breakpoint (the pointer on its line number or column): a faint one, as RubyMine's.
+    if app.modal.is_none()
+        && let Some((hover_pane, line)) = app.breakpoint_hover
+        && hover_pane == pane
+        && let Some(x) = geometry.debug_x
+        && let Some(&(y, _)) = geometry.debug_rows.iter().find(|(_, l)| *l == line)
+        && let Some(tab) = app.session.state().shown(pane)
+        && app.session.state().debug_marks(tab.id(), line..line + 1).is_empty()
+        && let Some(cell) = frame.buffer_mut().cell_mut((x, y))
+    {
+        cell.set_symbol("●").set_fg(color(code_core::chrome::mix(p.bg, p.error, 0.5)));
+    }
     geometry
 }
 
@@ -2471,6 +2485,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         _ => Vec::new(),
     };
     if dbg > 0 { geometry.debug_x = geometry.text.x.checked_sub(number_cells(view.line_count()) + 3 + run + hier + rail + dbg); }
+    geometry.debug_numbers = geometry.debug_x.map(|x| x + dbg..x + dbg + 1 + number_cells(view.line_count()));
     if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier + rail); }
     if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3 + rail); }
     geometry.pinned = sticky.iter().map(|pinned| pinned.row as u16 + 1).max().unwrap_or(0);

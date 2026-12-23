@@ -48,6 +48,22 @@ fn gui_a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint(cx: &mut T
     click_column(&mut v, &f, 2);
     draw(&mut v);
     assert!(painted(&mut v, &f).is_empty());
+    // As RubyMine's: the pointer on a line number shows where a click adds one, and the click adds it there; again
+    // removes it.
+    let (x, y) = f.view.read_with(&v, |r, _| r.line_number_point(0, 1)).unwrap();
+    v.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.breakpoint_hovered()), Some((0, 1)));
+    v.simulate_click(point(px(x), px(y)), Modifiers::default());
+    draw(&mut v);
+    assert_eq!(painted(&mut v, &f), [(0, 1, '●')]);
+    v.simulate_click(point(px(x), px(y)), Modifiers::default());
+    draw(&mut v);
+    assert!(painted(&mut v, &f).is_empty());
+    assert!(f.view.read_with(&v, |r, _| r.session().state().breakpoints().is_empty()));
+    // The text is not under it: no faint breakpoint there.
+    let (x, y) = f.view.read_with(&v, |r, _| r.source_point(0, 1, 2)).unwrap();
+    v.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.breakpoint_hovered()), None);
     // A text file has no column, so its text keeps its place.
     f.view.update(&mut v, |r, cx| r.open(root.join("notes.txt"), cx));
     settle(cx, &f, active_is("notes.txt"));
@@ -96,6 +112,21 @@ fn gui_a_stop_shows_the_execution_point_and_the_debug_view(cx: &mut TestAppConte
     v.simulate_keystrokes("enter");
     let first = f.view.read_with(&v, |r, _| r.session().state().debug_pane().into_iter().next());
     assert!(matches!(&first, Some(code_core::session::PaneRow::Variable { name, source: code_core::session::VarSource::Evaluated, .. }) if name == "a + 1"), "{first:?}");
+    // The wheel scrolls the variables (a trackpad's pixels add up to rows), and the selected row stays put.
+    let pane_first = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.debug_pane_drawn.as_ref().unwrap().first);
+    let over = f.view.read_with(&v, |r, _| r.debug_pane_drawn.as_ref().unwrap().area.center());
+    v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -1.0)), ..Default::default() });
+    draw(&mut v);
+    assert_eq!(pane_first(&mut v), 3, "three rows a notch");
+    v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-line_h() * 0.6))), ..Default::default() });
+    draw(&mut v);
+    assert_eq!(pane_first(&mut v), 3, "part of a row waits");
+    v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-line_h() * 0.6))), ..Default::default() });
+    draw(&mut v);
+    assert_eq!(pane_first(&mut v), 4);
+    v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 20.0)), ..Default::default() });
+    draw(&mut v);
+    assert_eq!(pane_first(&mut v), 0);
     // Tab to the variables; Down selects; Alt+2 shows the console, Alt+3 the breakpoints.
     v.simulate_keystrokes("tab down");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().pane_at), Some(1));

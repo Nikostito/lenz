@@ -424,6 +424,9 @@ pub struct ReaderView {
     gutter_hover: Option<u8>,
     /// Where the pointer rests over a test run control (its tooltip shows beside it).
     run_hover: Option<gpui::Point<Pixels>>,
+    /// The line whose breakpoint a click would add or remove (the pointer on its number or the breakpoints' column):
+    /// a faint breakpoint shows there, as RubyMine's.
+    breakpoint_hover: Option<(u8, usize)>,
     /// Whether the pointer is over a value chip.
     value_hover: bool,
     /// The pointer is over a pane's text (past its gutter) or a Markdown preview: an I-beam.
@@ -507,6 +510,10 @@ pub struct ReaderView {
     debug_focus: debug_panel::DebugFocus,
     debug_eval_cursor: lenz_content::field_edit::Cursor,
     debug_pane_scroll: usize,
+    /// The selected variable row the pane last brought into view (a new one is brought in; the wheel keeps its place).
+    debug_pane_revealed: Option<usize>,
+    /// The wheel's part of a row not yet scrolled (a trackpad sends pixels).
+    debug_pane_wheel: f32,
     debug_pane_drawn: Option<debug_panel::DebugPaneLayout>,
     panel_list_rows: usize,
     /// Each tab's x range (in both panes' bars), from the last paint.
@@ -1013,7 +1020,7 @@ impl ReaderView {
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
         let ui = lenz_gpui::ui::Ui::new(cx);
-        let mut view = Self { session, ui, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, dock: None, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_drawn: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, ui, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, dock: None, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, debug_pane_drawn: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -3870,6 +3877,7 @@ impl ReaderView {
             return cx.notify();
         }
         if self.terminal_wheel(ev, cx) { return; }
+        if self.debug_pane_wheel(ev, cx) { return; }
         if self.csv_wheel(ev, cx) { return; }
         self.link = None; // the text moves under the pointer; the next move finds it again
         // Over the documentation popup the wheel scrolls it; elsewhere it closes it.
@@ -4148,11 +4156,20 @@ impl ReaderView {
 
     /// The breakpoints' column under a window point: its pane and the 0-based line whose first row (or sticky line)
     /// is there.
+    /// Also its line numbers, as RubyMine's: a click on one adds or removes that line's breakpoint, except on the
+    /// change bar at their left, which shows the change.
     fn debug_column_at(&self, at: gpui::Point<Pixels>) -> Option<(u8, usize)> {
+        let x = f32::from(at.x);
+        let mut numbers = false;
         let g = self.panes.iter().find(|g| {
-            let (x, left) = (f32::from(at.x), f32::from(g.text.origin.x) - g.ann - g.run - g.hier);
-            g.dbg > 0.0 && (left - g.dbg..left).contains(&x) && at.y >= g.text.origin.y && at.y < g.text.origin.y + g.text.size.height
+            let left = f32::from(g.text.origin.x) - g.ann - g.run - g.hier;
+            let start = f32::from(g.text.origin.x);
+            let in_numbers = (start..start + self.pane_metrics(g.pane).num_w - fold_w()).contains(&x);
+            let hit = g.dbg > 0.0 && ((left - g.dbg..left).contains(&x) || in_numbers) && at.y >= g.text.origin.y && at.y < g.text.origin.y + g.text.size.height;
+            if hit { numbers = in_numbers; }
+            hit
         })?;
+        let change_bar = numbers && x < f32::from(g.text.origin.x) + 2.0 + self.char_w * 2.0;
         let state = self.session.state();
         let tab = state.shown(g.pane)?;
         if !self.current_source_geometry(tab) { return None; }
@@ -4164,6 +4181,8 @@ impl ReaderView {
                 rows.get(row).filter(|r| r.index == 0)?.line
             }
         };
+        // The change bar keeps its click (Inspect Change) where the line has a change.
+        if change_bar && state.markers(tab.id()).is_some_and(|m| m.change(line).is_some() || m.deleted_above(line) > 0) { return None; }
         Some((g.pane, line))
     }
 
@@ -5179,7 +5198,7 @@ impl ReaderView {
             Some(Drag::Explorer | Drag::ResultsList | Drag::Agents { .. } | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split) if self.session.state().split() == Some(Split::Columns) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split | Drag::Results | Drag::Terminal) => Some(gpui::CursorStyle::ResizeUpDown),
-            None if self.link.is_some() || self.run_hovered().is_some() || self.mark_hovered().is_some() || self.value_hover && self.modal.is_none() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover || self.agent_hover.is_some() => Some(gpui::CursorStyle::PointingHand),
+            None if self.link.is_some() || self.run_hovered().is_some() || self.breakpoint_hover.is_some() && self.modal.is_none() || self.mark_hovered().is_some() || self.value_hover && self.modal.is_none() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover || self.agent_hover.is_some() => Some(gpui::CursorStyle::PointingHand),
             None if self.text_hover && self.modal.is_none() => Some(gpui::CursorStyle::IBeam),
             _ => None,
         }
@@ -5216,6 +5235,8 @@ impl ReaderView {
             cx.notify();
         }
         self.ann_hover = over.is_some().then_some(ev.position);
+        let over_breakpoint = self.modal.is_none().then(|| self.debug_column_at(ev.position)).flatten();
+        if over_breakpoint != self.breakpoint_hover { self.breakpoint_hover = over_breakpoint; cx.notify(); }
         let over_run = self.modal.is_none().then(|| self.run_control_at(ev.position)).flatten();
         let over_mark = self.modal.is_none().then(|| self.hierarchy_mark_at(ev.position)).flatten();
         let value_hover = self.modal.is_none() && self.value_at(ev.position).is_some();
@@ -6425,6 +6446,17 @@ impl ReaderView {
         let at = self.global(Bounds { origin: gpui::point(g.text.origin.x - px(g.ann + g.run + g.hier + g.dbg / 2.0), g.text.origin.y + px(line_h() * (row as f32 + 0.5))), size: Default::default() });
         Some((f32::from(at.origin.x), f32::from(at.origin.y)))
     }
+    /// For tests: the window point over a pane's line number on its text row `row` (right of the change bar).
+    #[cfg(feature = "test-support")]
+    pub fn line_number_point(&self, pane: u8, row: usize) -> Option<(f32, f32)> {
+        let g = self.panes.iter().find(|g| g.pane == pane)?;
+        let x = g.text.origin.x + px(self.pane_metrics(pane).num_w - fold_w() - self.char_w);
+        let at = self.global(Bounds { origin: gpui::point(x, g.text.origin.y + px(line_h() * (row as f32 + 0.5))), size: Default::default() });
+        Some((f32::from(at.origin.x), f32::from(at.origin.y)))
+    }
+    /// For tests: the line a click would add or remove a breakpoint on, under the pointer (its faint mark shows).
+    #[cfg(feature = "test-support")]
+    pub fn breakpoint_hovered(&self) -> Option<(u8, usize)> { self.breakpoint_hover }
     /// For tests: the window point over column `column` (ASCII, unscrolled) of a pane's text row `row`.
     #[cfg(feature = "test-support")]
     pub fn source_point(&self, pane: u8, row: usize, column: usize) -> Option<(f32, f32)> {
@@ -7175,6 +7207,12 @@ impl ReaderView {
             }
             _ => Vec::new(),
         };
+        let debug_ghost = match (tab, self.breakpoint_hover) {
+            (Some(t), Some((pane, line))) if pane == g.pane && g.dbg > 0.0 && !transient && self.modal.is_none() && state.debug_marks(t.id(), line..line + 1).is_empty() =>
+                sticky.iter().find(|(l, _)| *l == line).map(|(_, row)| row.y)
+                    .or_else(|| rows.iter().find(|r| r.number as usize == line + 1 && r.y >= band).map(|r| r.y)),
+            _ => None,
+        };
         #[cfg(feature = "test-support")]
         if let Some(t) = tab.filter(|_| g.dbg > 0.0 && !transient) {
             let starts: Vec<usize> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| r.number as usize - 1).collect();
@@ -7237,7 +7275,7 @@ impl ReaderView {
         });
         #[cfg(feature = "test-support")]
         drawn.markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
-        let mut frame = PaneFrame { tab_end: self.tabs_end(g), ui: self.ui.clone(), relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, agent, lit, debug, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar, #[cfg(feature = "ai")] walk: None };
+        let mut frame = PaneFrame { tab_end: self.tabs_end(g), ui: self.ui.clone(), relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, agent, lit, debug, debug_ghost, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar, #[cfg(feature = "ai")] walk: None };
         frame.inline = self.inline_annotations(&frame, window);
         frame
     }
@@ -7338,6 +7376,7 @@ impl Render for ReaderView {
             };
             self.debug_pane_layout(area, side)
         }).flatten();
+        if let Some(l) = &debug_pane { (self.debug_pane_scroll, self.debug_pane_revealed) = (l.first, l.at); }
         self.debug_pane_drawn = debug_pane.clone();
         #[cfg(feature = "ai")]
         let agent_hot = self.agent_hover;
@@ -8429,6 +8468,9 @@ struct PaneFrame {
     runs: Vec<(f32, usize, code_core::test_results::Mark, u32)>,
     /// Breakpoints and the execution point: row (as `runs`), mark and colour.
     debug: Vec<(f32, code_core::session::DebugMark, u32)>,
+    /// The row of the line under the pointer, where a click would add a breakpoint (none: no pointer there, or the
+    /// line has one).
+    debug_ghost: Option<f32>,
     /// Hierarchy markers: row (as `runs`) and the line's arrows.
     hier: Vec<(f32, code_core::index::Mark)>,
     /// The linked identifier's row and display range.
@@ -8505,6 +8547,11 @@ fn paint_pane(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metr
         window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
             for &(row, mark, color) in &f.debug {
                 paint_debug_mark(window, dx + g.dbg / 2.0, ty + (row + 0.5) * m.line_h, m.line_h, mark, color, palette.error);
+            }
+            // Where a click would add one: a faint breakpoint.
+            if let Some(row) = f.debug_ghost {
+                let ghost = code_core::chrome::mix(palette.bg, palette.error, 0.45);
+                paint_debug_mark(window, dx + g.dbg / 2.0, ty + (row + 0.5) * m.line_h, m.line_h, code_core::session::DebugMark::Breakpoint { verified: None, enabled: true, conditional: false }, ghost, palette.error);
             }
         });
     }

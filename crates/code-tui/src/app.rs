@@ -297,6 +297,8 @@ pub(crate) struct App {
     clicks: Option<(Instant, (u8, TabId, usize), u8)>,
     tree_click: Option<(Instant, PathBuf)>,
     hover: Option<Hover>,
+    /// The line whose breakpoint a click would add or remove, under the pointer (a faint one shows there).
+    pub(crate) breakpoint_hover: Option<(u8, usize)>,
     double_shift: DoubleShift,
     pub(crate) preview_selection: Option<(TabId, PreviewSource, Selection)>,
     /// A dialog's or the activity log's Copy just copied: its button says "Copied" until the next key or click.
@@ -307,6 +309,8 @@ pub(crate) struct App {
     pub(crate) debug_focus: crate::debug_panel::DebugFocus,
     pub(crate) debug_eval: Option<lenz_content::field_edit::Cursor>,
     pub(crate) debug_pane_top: usize,
+    /// The selected variable row last brought into view (a new one is brought in; the wheel keeps its place).
+    pub(crate) debug_pane_revealed: Option<usize>,
     pub(crate) preview_scroll: HashMap<TabId, (PreviewSource, usize)>,
 }
 impl App {
@@ -381,6 +385,7 @@ impl App {
             clicks: None,
             tree_click: None,
             hover: None,
+            breakpoint_hover: None,
             double_shift: DoubleShift::default(),
             preview_selection: None,
             copied: false,
@@ -388,6 +393,7 @@ impl App {
             debug_focus: Default::default(),
             debug_eval: None,
             debug_pane_top: 0,
+            debug_pane_revealed: None,
             preview_scroll: HashMap::new(),
         };
         if let Some(path) = path {
@@ -1782,10 +1788,10 @@ impl App {
             // The pointer ends a first tap; with Shift held (a Shift-click or drag) that Shift is not a tap.
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
-                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover);
                 self.mouse(mouse);
-                // A find mark's tooltip shows or goes as the pointer moves.
-                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                // A find mark's tooltip shows or goes as the pointer moves, and the faint breakpoint.
+                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover, self.breakpoint_hover);
             }
             Event::Mouse(mouse) => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
@@ -3413,6 +3419,14 @@ impl App {
             }
         }
     }
+    /// The line whose breakpoint a click at (`x`, `y`) adds or removes: on its number or the breakpoints' column.
+    fn breakpoint_target(&self, x: u16, y: u16) -> Option<(u8, usize)> {
+        self.layout.panes.iter().filter(|p| !p.preview).find_map(|pane| {
+            let over = pane.debug_x == Some(x) || pane.debug_numbers.as_ref().is_some_and(|r| r.contains(&x));
+            over.then(|| pane.debug_rows.iter().find(|(row, _)| *row == y).map(|&(_, line)| (pane.pane, line))).flatten()
+        })
+    }
+
     fn hover_at(&mut self, x: u16, y: u16) {
         let target = if self.session.state().hover_asks() && self.modal.is_none() {
             self.layout
@@ -3702,6 +3716,7 @@ impl App {
             let find_hover = self.modal.as_ref().filter(|m| m.kind == Prompt::Find)
                 .and_then(|_| self.layout.find_marks.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id));
             self.find_hover = find_hover;
+            self.breakpoint_hover = if self.modal.is_none() { self.breakpoint_target(x, y) } else { None };
             self.hover_at(x, y);
             return;
         }
@@ -3948,6 +3963,11 @@ impl App {
         }
         #[cfg(feature = "ai")]
         if self.canvas_mouse(event) { return; }
+        // The wheel over the variables (the console, the breakpoints) scrolls them; drawing keeps it in range.
+        if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && self.debug_shown() && self.layout.debug_pane.area.contains(point) {
+            self.debug_pane_top = if event.kind == MouseEventKind::ScrollDown { self.debug_pane_top.saturating_add(3) } else { self.debug_pane_top.saturating_sub(3) };
+            return;
+        }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
@@ -4129,9 +4149,9 @@ impl App {
                 if pane.source_view(self).is_none() {
                     continue;
                 }
-                // A click in the breakpoints' column adds or removes the breakpoint on that line.
+                // A click in the breakpoints' column, or on the line number, adds or removes the line's breakpoint.
                 if !drag
-                    && pane.debug_x == Some(x)
+                    && (pane.debug_x == Some(x) || pane.debug_numbers.as_ref().is_some_and(|r| r.contains(&x)))
                     && let Some(&(_, line)) = pane.debug_rows.iter().find(|(row, _)| *row == y)
                 {
                     let pane = pane.pane;

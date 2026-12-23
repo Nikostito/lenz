@@ -22,6 +22,10 @@ pub(super) struct DebugPaneLayout {
     pub evaluate: Option<Bounds<Pixels>>,
     pub rows: Vec<(Bounds<Pixels>, usize, PaneRow, bool)>,
     pub area: Bounds<Pixels>,
+    /// The first row shown, how many fit, and the selected row it was laid out for.
+    pub first: usize,
+    pub fits: usize,
+    pub at: Option<usize>,
     text: String,
     cursor: Cursor,
     focus: DebugFocus,
@@ -66,12 +70,31 @@ impl ReaderView {
         let at = state.debug().and_then(|d| d.pane_at);
         let fits = (((y + h - top) / lh).floor().max(0.0)) as usize;
         let first = self.debug_pane_scroll.min(pane.len().saturating_sub(fits.max(1)));
-        let first = match at { Some(a) if a < first => a, Some(a) if fits > 0 && a >= first + fits => a + 1 - fits, _ => first };
+        // A newly selected row comes into view; otherwise the wheel's place stays.
+        let first = match at.filter(|_| at != self.debug_pane_revealed) {
+            Some(a) if a < first => a,
+            Some(a) if fits > 0 && a >= first + fits => a + 1 - fits,
+            _ => first,
+        };
         let rows = pane.into_iter().enumerate().skip(first).take(fits).map(|(i, row)| {
             (rect(x, top + (i - first) as f32 * lh, w, lh), i, row, Some(i) == at)
         }).collect();
         let text = state.debug().map(|d| d.evaluate.clone()).unwrap_or_default();
-        Some(DebugPaneLayout { tabs, evaluate, rows, area, cursor: self.debug_eval_cursor, text, focus: self.debug_focus, focused: self.results_focus, char_w: cw })
+        Some(DebugPaneLayout { tabs, evaluate, rows, area, first, fits, at, cursor: self.debug_eval_cursor, text, focus: self.debug_focus, focused: self.results_focus, char_w: cw })
+    }
+
+    /// The wheel over the variables (and the console, the breakpoints): they scroll, a line at a time from a
+    /// trackpad's pixels. True when it was there.
+    pub(super) fn debug_pane_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let Some(l) = self.debug_pane_drawn.as_ref().filter(|l| l.area.contains(&ev.position)) else { return false };
+        let (first, fits) = (l.first, l.fits);
+        self.debug_pane_wheel += match ev.delta { gpui::ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), gpui::ScrollDelta::Lines(l) => -l.y * 3.0 };
+        let lines = self.debug_pane_wheel.trunc();
+        self.debug_pane_wheel -= lines;
+        let last = self.session.state().debug_pane().len().saturating_sub(fits.max(1));
+        self.debug_pane_scroll = (first as f32 + lines).clamp(0.0, last as f32) as usize;
+        cx.notify();
+        true
     }
 
     /// Give the evaluate line the keys (Show Debugger), its text selected.
