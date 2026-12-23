@@ -37,6 +37,10 @@ pub(crate) enum Focus {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
+    /// The Run/Debug Configurations dialog (the core's): which part has the keys, and +'s kind menu while open.
+    RunDialog { focus: crate::run_dialog::RunFocus, adding: Option<usize> },
+    /// The Evaluate window (the core's): whether its answer has the keys (else its code).
+    Evaluate { result_focus: bool },
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
     Menu(Option<CommandGroup>),
     LanguageServer,
@@ -297,6 +301,12 @@ pub(crate) struct App {
     pub(crate) preview_selection: Option<(TabId, PreviewSource, Selection)>,
     /// A dialog's or the activity log's Copy just copied: its button says "Copied" until the next key or click.
     pub(crate) copied: bool,
+    /// The Run/Debug Configurations dialog is being opened (its prompt dispatches; the sync must not run again).
+    pub(crate) opening_run_dialog: bool,
+    /// The debug view: which part has the keys, the evaluate line's caret, the second column's first row shown.
+    pub(crate) debug_focus: crate::debug_panel::DebugFocus,
+    pub(crate) debug_eval: Option<lenz_content::field_edit::Cursor>,
+    pub(crate) debug_pane_top: usize,
     pub(crate) preview_scroll: HashMap<TabId, (PreviewSource, usize)>,
 }
 impl App {
@@ -374,6 +384,10 @@ impl App {
             double_shift: DoubleShift::default(),
             preview_selection: None,
             copied: false,
+            opening_run_dialog: false,
+            debug_focus: Default::default(),
+            debug_eval: None,
+            debug_pane_top: 0,
             preview_scroll: HashMap::new(),
         };
         if let Some(path) = path {
@@ -591,13 +605,15 @@ impl App {
         }
         self.clamp();
         self.sync_change_inspector();
+        self.sync_run_dialog();
+        self.sync_evaluate_window();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
         if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due) }
     }
     fn hover_current(&self, hover: Hover) -> bool {
         self.modal.is_none()
-            && self.session.state().documentation_on_hover()
+            && self.session.state().hover_asks()
             && self.layout.panes.iter()
                 .filter_map(|pane| pane.source_view(self))
                 .any(|view| {
@@ -718,6 +734,9 @@ impl App {
                 _ => {}
             }
         }
+        // The core's Run/Debug Configurations dialog opens and closes this one.
+        self.sync_run_dialog();
+        self.sync_evaluate_window();
         // The core's Git Branches popup opens and closes its list.
         match (self.session.state().branches().is_some(), self.modal.as_ref().map(|m| &m.kind)) {
             (true, None) => self.prompt(Prompt::Branches),
@@ -751,6 +770,8 @@ impl App {
             return;
         }
         self.run_command(id);
+        // Show Debugger hands the keys to its evaluate line, ready to type.
+        if id == CommandId::ShowDebugger && self.debug_shown() { self.focus_debug_evaluate(); }
     }
 
     pub(crate) fn run_command(&mut self, id: CommandId) {
@@ -1093,6 +1114,7 @@ impl App {
             InterfaceAction::SetBookmarkMnemonic => Prompt::Mnemonic,
             InterfaceAction::ShowBookmarks => Prompt::Places(PlaceList::Bookmarks),
             InterfaceAction::RecentFiles => return self.open_navigation(Scope::Recent),
+            InterfaceAction::Choose(scope) => return self.open_navigation(scope),
             InterfaceAction::RecentLocations => Prompt::Places(PlaceList::RecentLocations),
             InterfaceAction::ChooseTheme => {
                 self.dispatch(Command::Theme(ThemeCommand::OpenChooser));
@@ -1357,6 +1379,8 @@ impl App {
         if let Some(modal) = self.modal.take() {
             match modal.kind {
                 Prompt::Themes => self.dispatch(Command::PreviewTheme(None)),
+                Prompt::RunDialog { .. } => self.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel))),
+                Prompt::Evaluate { .. } => self.dispatch(Command::Debug(code_core::session::DebugCommand::CloseEvaluate)),
                 Prompt::Navigation => self.dispatch(Command::CloseSearchEverywhere),
                 Prompt::ServerRuntime => self.dispatch(Command::CloseServerRuntime),
                 Prompt::Details { kind: Details::Terminal(ticket), .. } => self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: false }),
@@ -1599,6 +1623,8 @@ impl App {
     pub fn modal_title(&self) -> String {
         self.modal.as_ref().map_or_else(String::new, |m| {
             match &m.kind {
+                Prompt::RunDialog { .. } => "Run/Debug Configurations",
+                Prompt::Evaluate { .. } => "Evaluate",
                 Prompt::LanguageServer => "Language server status · ↑↓ scroll · Enter runs action",
                 Prompt::Context { .. } | Prompt::Menu(_) => "",
                 Prompt::Open => "Open file · enter path",
@@ -1741,6 +1767,7 @@ impl App {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
                     self.edit_prompt(&text, false);
+                } else if self.debug_evaluate_edit(lenz_content::field_edit::Command::Insert(text.clone())) {
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
                 } else if self.session.state().active().and_then(|tab| self.session.state().csv(tab.id())).is_some() {
@@ -1788,6 +1815,8 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
+        if self.run_dialog_key(key) { return; }
+        if self.evaluate_key(key) { return; }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
         if let Some(Modal { kind: Prompt::Find, secondary_focus, capture: None, .. }) = &self.modal && let Some(press) = key_press(key) {
@@ -2155,7 +2184,7 @@ impl App {
             KeyCode::Enter => self.accept(),
             KeyCode::Tab | KeyCode::BackTab if kind == Prompt::Navigation => {
                 if let Some(search) = self.session.state().navigation() {
-                    if search.scope == Scope::Recent {
+                    if search.scope.standalone() {
                         return;
                     }
                     let at = Scope::ALL
@@ -2881,6 +2910,11 @@ impl App {
         if key.code == KeyCode::Esc && key.modifiers.is_empty() && self.session.workspace_busy() {
             self.dispatch(Command::CancelWorkspaceEdit); return;
         }
+        // The debug view's evaluate line and variables take their keys before the keymap's (Alt+Enter watches).
+        if self.modal.is_none() && !self.log_focus && self.focus == Focus::Results && self.debug_focus != crate::debug_panel::DebugFocus::List
+            && self.debug_panel_key(key) {
+            return;
+        }
         // The welcome screen: Up/Down choose a row, Enter runs it.
         if self.modal.is_none() && !self.log_focus && self.focus == Focus::Text && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter) && !self.session.state().start_items().is_empty()
@@ -3094,6 +3128,9 @@ impl App {
         }
         // In the results panel Tab turns an outline into the server's symbols and back, and a hierarchy around, as
         // in the desktop; elsewhere it moves the keys between panels.
+        if self.focus == Focus::Results && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && self.debug_panel_key(key) {
+            return;
+        }
         if key.code == KeyCode::Tab && !shift && self.focus == Focus::Results && let Some(id) = self.results_tab_command() {
             self.run(id);
             return;
@@ -3119,6 +3156,9 @@ impl App {
         // Ctrl reaches the text only with the caret keys (word and document motions, a row's scroll).
         let caret_key = matches!(key.code, KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End);
         if ctrl && !(self.focus == Focus::Text && !alt && caret_key) {
+            return;
+        }
+        if self.focus == Focus::Results && self.debug_panel_key(key) {
             return;
         }
         match self.focus {
@@ -3374,7 +3414,7 @@ impl App {
         }
     }
     fn hover_at(&mut self, x: u16, y: u16) {
-        let target = if self.session.state().documentation_on_hover() && self.modal.is_none() {
+        let target = if self.session.state().hover_asks() && self.modal.is_none() {
             self.layout
                 .panes
                 .iter()
@@ -3675,6 +3715,8 @@ impl App {
                 self.terminal_command(code_core::terminal::Command::Confirm { ticket, accept: index == 0 });
                 return;
             }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
             if self.form_text().is_some() && matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) {
                 if let Some(buttons) = self.layout.form_buttons {
                     if buttons[1].contains(point) || !self.layout.modal.contains(point) { self.close_modal(); }
@@ -4048,6 +4090,7 @@ impl App {
                 }
                 return;
             }
+            if !drag && self.debug_pane_click(x, y, false) { return; }
             if !drag && self.layout.results.contains(point) {
                 let row = self.results_top + y.saturating_sub(self.layout.results.y) as usize;
                 if self
@@ -4085,6 +4128,17 @@ impl App {
                 }
                 if pane.source_view(self).is_none() {
                     continue;
+                }
+                // A click in the breakpoints' column adds or removes the breakpoint on that line.
+                if !drag
+                    && pane.debug_x == Some(x)
+                    && let Some(&(_, line)) = pane.debug_rows.iter().find(|(row, _)| *row == y)
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+                    self.focus = Focus::Text;
+                    return;
                 }
                 // A click on a test's run control runs that test (the core refuses while a run is in progress or the
                 // draft has unsaved edits), checked against the shown tab's controls now, not only the last frame.

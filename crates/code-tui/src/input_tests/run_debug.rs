@@ -1,0 +1,310 @@
+//! Breakpoints in the gutter, the Run and Debug choosers and the debug view, through the real mouse and keys.
+use super::*;
+use code_core::session::DebugMark;
+use ratatui::buffer::Buffer;
+
+const SCRIPT: &str = "a = 1\nb = 2\nc = a + b\nputs c\n";
+
+fn buffer(a: &mut App, width: u16, height: u16) -> Buffer {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| a.draw(f)).unwrap();
+    terminal.backend().buffer().clone()
+}
+
+fn ruby_project(dir: &Path) -> (App, std::path::PathBuf) {
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    let path = dir.join("app/x.rb");
+    std::fs::write(&path, SCRIPT).unwrap();
+    let mut a = app(dir);
+    a.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    (a, path)
+}
+
+/// The breakpoint column's glyph on each line's first row, as drawn (blank cells left out).
+fn column(a: &App, buf: &Buffer) -> Vec<(usize, String)> {
+    let g = &a.layout.panes[0];
+    let x = g.debug_x.expect("a breakpoints column");
+    g.debug_rows.iter().map(|&(y, line)| (line, buf[(x, y)].symbol().to_owned())).filter(|(_, s)| s != " ").collect()
+}
+
+fn click_line(a: &mut App, line: usize) {
+    let g = &a.layout.panes[0];
+    let y = g.debug_rows.iter().find(|(_, l)| *l == line).unwrap().0;
+    click(a, g.debug_x.unwrap(), y);
+}
+
+#[test]
+fn a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint_drawn_in_its_colour() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    let buf = buffer(&mut a, 80, 20);
+    assert!(column(&a, &buf).is_empty(), "a Ruby file has the column, empty");
+    let g = &a.layout.panes[0];
+    assert_eq!(g.debug_x, Some(g.gutter_x + g.ann + 2), "right of the two change-marker cells, left of the line number");
+    click_line(&mut a, 2);
+    let buf = buffer(&mut a, 80, 20);
+    assert_eq!(column(&a, &buf), [(2, "●".to_owned())]);
+    let palette = a.session.state().palette();
+    let x = a.layout.panes[0].debug_x.unwrap();
+    let y = a.layout.panes[0].debug_rows.iter().find(|(_, l)| *l == 2).unwrap().0;
+    assert_eq!(buf[(x, y)].fg, crate::render::color(DebugMark::Breakpoint { verified: None, conditional: false, enabled: true }.color(palette)));
+    // The status line says what it is when the caret is on its line.
+    assert!(a.session.caret_debug_tooltip().is_none());
+    a.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 3, column: None }));
+    assert_eq!(a.session.caret_debug_tooltip().as_deref(), Some("Breakpoint; click to remove"));
+    // A click goes by the frame drawn for the source as it is now (the app draws after every event).
+    buffer(&mut a, 80, 20);
+    click_line(&mut a, 2);
+    let buf = buffer(&mut a, 80, 20);
+    assert!(column(&a, &buf).is_empty());
+    assert!(a.session.state().breakpoints().is_empty());
+}
+
+#[test]
+fn a_narrow_pane_drops_the_column_and_a_plain_text_file_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    buffer(&mut a, 14, 10);
+    assert_eq!(a.layout.panes.first().and_then(|g| g.debug_x), None, "too narrow: the text keeps its 8 columns");
+    std::fs::write(dir.path().join("notes.txt"), "x\n").unwrap();
+    a.dispatch(Command::OpenRetained(dir.path().join("notes.txt")));
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source().ends_with("notes.txt")));
+    buffer(&mut a, 80, 20);
+    assert_eq!(a.layout.panes[0].debug_x, None);
+    for (w, h) in [(1, 1), (2, 3), (10, 4), (0, 0)] { buffer(&mut a, w, h); }
+}
+
+#[test]
+fn the_debug_view_and_execution_point_show_after_a_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    a.session.debug_stop_for_tests(&path, 2);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains("Paused at a breakpoint") && screen.contains("<main> · x.rb:2"), "{screen}");
+    assert!(screen.contains("a = 1  a = 1"), "the line naming `a` shows its value after its text: {screen}");
+    assert!(screen.contains("➤ <main>   x.rb:2"), "a frame shows its method, then its place: {screen}");
+    assert!(screen.contains("Thread #1 main") && screen.contains("Threads & Variables"), "{screen}");
+    assert!(screen.contains("    a = {Integer} 1"), "the variables beside the frames: {screen}");
+    let buf = buffer(&mut a, 100, 30);
+    assert_eq!(column(&a, &buf), [(1, "➤".to_owned())], "the execution point over the breakpoint on its line");
+    assert_eq!(a.session.caret_debug_tooltip().as_deref().map(|t| t.starts_with("Stopped here (breakpoint)")), Some(true));
+    // Keys: Tab gives the evaluate line the keys; a paste and Enter evaluate into the first row.
+    a.focus = crate::app::Focus::Results;
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(a.debug_focus, crate::debug_panel::DebugFocus::Evaluate);
+    a.handle(Event::Paste("a + 1".into()));
+    assert_eq!(a.session.state().debug().unwrap().evaluate, "a + 1");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(a.session.state().debug_pane().first(), Some(code_core::session::PaneRow::Variable { name, source: code_core::session::VarSource::Evaluated, .. }) if name == "a + 1"));
+    // Alt+Enter watches what is typed.
+    a.handle(Event::Paste("b".into()));
+    key(&mut a, KeyCode::Enter, KeyModifiers::ALT);
+    assert_eq!(a.session.state().debug().unwrap().debugger.watches().iter().map(|w| w.expression.as_str()).collect::<Vec<_>>(), ["b"]);
+    // The line keeps its editing keys only: F10 still opens the menu, and types nothing.
+    key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Navigation)), "F10 reaches the keymap");
+    assert_eq!(a.session.state().navigation().map(|n| n.scope), Some(code_core::navigation::Scope::Actions));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(a.session.state().debug().unwrap().evaluate, "", "the watch cleared the line; F10 typed nothing");
+    // The variables: Down selects, Delete removes the selected watch.
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(a.session.state().debug().unwrap().pane_at, Some(1));
+    key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
+    assert!(a.session.state().debug().unwrap().debugger.watches().is_empty());
+    // Alt+3: the breakpoints; a click on a tab chooses it too.
+    key(&mut a, KeyCode::Char('3'), KeyModifiers::ALT);
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains("● app/x.rb:2  b = 2"), "a breakpoint shows its place, then its code: {screen}");
+    let console = a.layout.debug_pane.tabs.iter().find(|(_, t)| *t == code_core::session::DebugTab::Console).unwrap().0;
+    click(&mut a, console.x + 1, console.y);
+    assert_eq!(a.session.state().debug().unwrap().tab, code_core::session::DebugTab::Console);
+    // Evaluate Expression: the window; a pasted method keeps its lines, Alt+Enter adds one, Enter evaluates.
+    a.run(CommandId::EvaluateExpression);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })));
+    a.handle(Event::Paste("def twice(x)\n  x * 2\nend".into()));
+    key(&mut a, KeyCode::Enter, KeyModifiers::ALT);
+    a.handle(Event::Paste("twice(a)".into()));
+    assert_eq!(a.session.state().evaluate_window().unwrap().text, "def twice(x)\n  x * 2\nend\ntwice(a)");
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains(" Evaluate ") && screen.contains("  x * 2") && screen.contains("[Evaluate Enter]"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(matches!(a.session.state().evaluate_rows().first(), Some(code_core::session::PaneRow::Variable { name, .. }) if name == "def twice(x) …"));
+    key(&mut a, KeyCode::Up, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Home, KeyModifiers::NONE);
+    a.handle(Event::Paste("# ".into()));
+    assert!(a.session.state().evaluate_window().unwrap().text.ends_with("\n# end\ntwice(a)"), "Up and Home move by line");
+    // Ctrl+O adds a line too, where the terminal keeps Alt+Enter.
+    key(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
+    assert!(a.session.state().evaluate_window().unwrap().text.ends_with("\n# \nend\ntwice(a)"), "{:?}", a.session.state().evaluate_window().unwrap().text);
+    for (w, h) in [(30, 8), (6, 3)] { draw_screen(&mut a, w, h); }
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    // Show Debugger gives the evaluate line the keys, ready to type.
+    a.debug_focus = crate::debug_panel::DebugFocus::List;
+    a.focus = crate::app::Focus::Text;
+    a.run(CommandId::ShowDebugger);
+    assert_eq!((a.focus, a.debug_focus), (crate::app::Focus::Results, crate::debug_panel::DebugFocus::Evaluate));
+    assert!(a.modal.is_none() && a.session.state().evaluate_window().is_none());
+    // One column: Frames is a tab; the list shows under the tabs when chosen.
+    let screen = draw_screen(&mut a, 60, 30);
+    assert!(screen.contains(" Frames ") && !screen.contains("➤ <main>"), "{screen}");
+    key(&mut a, KeyCode::Char('1'), KeyModifiers::ALT);
+    let screen = draw_screen(&mut a, 60, 30);
+    assert!(screen.contains("➤ <main>"), "{screen}");
+    for (w, h) in [(20, 8), (8, 4), (1, 1)] { draw_screen(&mut a, w, h); }
+}
+
+#[test]
+fn run_and_debug_open_their_choosers_and_evaluate_reads_what_is_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    std::fs::write(dir.path().join(".lenz/run.toml"), "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n").unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    a.run(CommandId::DebugConfiguration);
+    settle(&mut a, |a| a.session.state().navigation().is_some_and(|n| !n.pending));
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains(" Debug "), "{screen}");
+    assert!(screen.contains("Seed") && screen.contains("rake db:seed") && screen.contains("Ruby: app/x.rb"), "{screen}");
+    assert!(screen.contains("Enter debugs"), "{screen}");
+    // Tab does not leave a chooser for Search Everywhere's tabs.
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(a.session.state().navigation().map(|n| n.scope), Some(code_core::navigation::Scope::Debug));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    // Evaluate with nothing debugged: the command is refused with its reason, nothing else happens.
+    a.run(CommandId::EvaluateExpression);
+    assert!(a.modal.is_none(), "Evaluate is not offered without a debug session");
+}
+
+#[test]
+fn the_breakpoint_condition_chooser_sets_the_caret_lines_condition() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.run(CommandId::EditBreakpointCondition);
+    a.handle(Event::Paste("b > 1".into()));
+    settle(&mut a, |a| a.session.state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(screen.contains(" Breakpoint Condition ") && screen.contains("Stop only when this is true"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(a.session.state().breakpoints().at(&path, 0).and_then(|b| b.condition.clone()).as_deref(), Some("b > 1"));
+    let buf = buffer(&mut a, 80, 20);
+    assert_eq!(column(&a, &buf), [(0, "◆".to_owned())]);
+}
+
+#[test]
+fn the_debug_keys_reach_their_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    buffer(&mut a, 80, 20);
+    key(&mut a, KeyCode::F(8), KeyModifiers::CONTROL);
+    assert!(a.session.state().breakpoints().at(&path, 0).is_some(), "Ctrl+F8 toggles the caret line's breakpoint");
+    key(&mut a, KeyCode::F(9), KeyModifiers::ALT | KeyModifiers::SHIFT);
+    assert_eq!(a.session.state().navigation().map(|n| n.scope), Some(code_core::navigation::Scope::Debug), "Alt+Shift+F9 opens Debug…");
+}
+
+#[test]
+fn while_stopped_the_pointer_or_quick_documentation_on_a_variable_shows_its_value_and_inline_values_can_be_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    // Documentation on hover off: resting on a name asks nothing until the program stops.
+    a.dispatch(Command::SetDocumentationOnHover(false));
+    draw(&mut a, 100, 30);
+    let hit = |a: &App| { let h = a.layout.panes[0].hits.iter().find(|h| h.line == 2 && h.byte == 4).unwrap(); (h.x, h.y) };
+    let rest = |a: &mut App, (x, y): (u16, u16)| {
+        a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: x, row: y, modifiers: KeyModifiers::NONE }));
+        a.next_deadline().is_some_and(|due| a.tick(due))
+    };
+    let over_a = hit(&a);
+    assert!(!rest(&mut a, over_a));
+    assert!(a.session.state().documentation().is_none());
+    a.session.debug_stop_for_tests(&path, 3);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    draw(&mut a, 100, 30);
+    let over_a = hit(&a);
+    assert!(rest(&mut a, over_a));
+    let doc = a.session.state().documentation().expect("a's value");
+    assert!(doc.debug && doc.preview.doc.source.contains("Integer"));
+    // The app draws after every event; drawing opens the popup.
+    let screen = draw_screen(&mut a, 100, 30);
+    assert!(matches!(a.modal.as_ref().unwrap().kind, Prompt::Details { .. }));
+    assert!(screen.contains("Integer"), "{screen}");
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.session.state().documentation().is_none() && a.modal.is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SCRIPT);
+    // Quick Documentation with the caret on `a` answers the same, from the keyboard.
+    a.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 3, column: Some(5) }));
+    a.run(CommandId::Documentation);
+    assert!(a.session.state().documentation().is_some_and(|d| d.debug));
+    draw(&mut a, 100, 30);
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    // Show Values Inline hides the values beside the lines; again shows them.
+    assert!(draw_screen(&mut a, 100, 30).contains("c = a + b  a = 1"));
+    a.run(CommandId::InlineValues);
+    assert!(!a.session.state().inline_values());
+    assert!(!draw_screen(&mut a, 100, 30).contains("a + b  a = 1"));
+    a.run(CommandId::InlineValues);
+    assert!(draw_screen(&mut a, 100, 30).contains("c = a + b  a = 1"));
+}
+
+#[test]
+fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
+    use code_core::session::{DialogButton, FieldId};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    let file = dir.path().join(".lenz/run.toml");
+    std::fs::write(&file, "# ours\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n").unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    let before = std::fs::read_to_string(&file).unwrap();
+    a.run(CommandId::EditRunConfigurations);
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Run/Debug Configurations") && screen.contains("Rake") && screen.contains("Seed") && screen.contains("Task:") && screen.contains("Environment variables:"), "{screen}");
+    let value = |a: &App, id| a.session.state().run_dialog().unwrap().value(id).to_owned();
+    // The Name field has the keys, its text selected: a paste replaces it.
+    a.handle(Event::Paste("Seed all".into()));
+    assert_eq!(value(&a, FieldId::Name), "Seed all");
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    key(&mut a, KeyCode::End, KeyModifiers::NONE);
+    a.handle(Event::Paste("[1]".into()));
+    assert_eq!(value(&a, FieldId::Target), "db:seed[1]");
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::ALT);
+    assert_eq!(value(&a, FieldId::Environment), "development");
+    // Insert opens the kinds; RSpec is the fifth.
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains(" Minitest"), "{screen}");
+    for _ in 0..4 { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    a.handle(Event::Paste("Models".into()));
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    a.handle(Event::Paste("spec/models".into()));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("RSpec configuration") && screen.contains("Spec file or folder:") && screen.contains("Runs: bundle exec rspec spec/models") || screen.contains("Runs: rspec spec/models"), "{screen}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "nothing written before OK");
+    // A click on OK.
+    let ok = a.layout.run_dialog.buttons.iter().find(|(_, b)| *b == DialogButton::Ok).unwrap().0;
+    click(&mut a, ok.x + 1, ok.y);
+    assert!(a.modal.is_none() && a.session.state().run_dialog().is_none());
+    let list = code_core::run_config::read(dir.path()).unwrap();
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.target.as_deref(), c.environment.as_deref())).collect::<Vec<_>>(),
+        [("Seed all", Some("db:seed[1]"), Some("development")), ("Models", Some("spec/models"), None)]);
+    assert!(std::fs::read_to_string(&file).unwrap().starts_with("# ours\n"));
+    // Escape cancels; the tree takes Delete; tiny terminals draw.
+    a.run(CommandId::EditRunConfigurations);
+    a.handle(Event::Paste("Gone".into()));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none() && !std::fs::read_to_string(&file).unwrap().contains("Gone"));
+    a.run(CommandId::EditRunConfigurations);
+    for (w, h) in [(50, 14), (20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); }
+    key(&mut a, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { focus: crate::run_dialog::RunFocus::Tree, .. })));
+    key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
+    assert_eq!(a.session.state().run_dialog().unwrap().tree().iter().filter(|r| r.entry.is_some()).count(), 1);
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(code_core::run_config::read(dir.path()).unwrap().len(), 2, "Cancel removed nothing");
+}

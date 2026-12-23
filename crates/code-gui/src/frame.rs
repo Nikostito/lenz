@@ -311,10 +311,18 @@ impl ReaderView {
 
     /// A panel heading's buttons, packed to the right end of `left..left + width` at `top`, in their given order.
     pub(super) fn heading_buttons(&self, left: f32, width: f32, top: f32, labels: Vec<(CommandId, &'static str)>) -> Vec<(Bounds<Pixels>, CommandId, &'static str)> {
+        self.heading_buttons_keyed(left, width, top, labels.into_iter().map(|(id, label)| (id, label, None)).collect())
+    }
+
+    /// [`Self::heading_buttons`], some of them outlined buttons that name their keys after the label (the debugger's
+    /// Step Over F6), a little apart from each other.
+    pub(super) fn heading_buttons_keyed(&self, left: f32, width: f32, top: f32, labels: Vec<(CommandId, &'static str, Option<String>)>) -> Vec<(Bounds<Pixels>, CommandId, &'static str)> {
         let (icon, edge) = if width < ui_scale(360.0) { (19.0, 2.0) } else { (24.0, 6.0) };
         let (mut right, icon) = (left + width - ui_scale(edge), ui_scale(icon));
-        let mut buttons: Vec<_> = labels.into_iter().rev().map(|(id, label)| {
-            let w = heading_icon(label).map_or_else(|| self.ui.width(label, small(), false) + ui_scale(16.0), |_| icon).min((right - left).max(0.0));
+        let mut buttons: Vec<_> = labels.into_iter().rev().map(|(id, label, key)| {
+            let key_w = key.as_deref().map_or(0.0, |k| self.ui.width(k, small(), false) + ui_scale(8.0));
+            if key.is_some() { right -= ui_scale(4.0); }
+            let w = heading_icon(label).map_or_else(|| self.ui.width(label, small(), false) + key_w + ui_scale(16.0), |_| icon).min((right - left).max(0.0));
             right -= w;
             (rect(right, top, w, tabs_h()), id, label)
         }).collect();
@@ -410,6 +418,26 @@ impl Bars {
         match heading_icon(label) {
             Some(glyph) => { let size = ui_scale(14.0).min(w); self.ui.icon(window, cx, x + (w - size) / 2.0, y, h, glyph, size, color); }
             None => { let shown = self.ui.fit(label, small(), false, w); self.ui.text(window, cx, x + ((w - self.ui.width(&shown, small(), false)) / 2.0).max(0.0), y, h, &shown, small(), false, color); }
+        }
+    }
+
+    /// One of [`ReaderView::heading_buttons_keyed`] with a key: outlined on `ground`, its label in `fg`, then its key in
+    /// the secondary ink, cut to the button's width.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_keyed_button(&self, window: &mut Window, cx: &mut App, x0: f32, y0: f32, b: Bounds<Pixels>, id: CommandId, label: &str, key: Option<&str>, ground: u32, fg: u32) {
+        let (x, y, w, h) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
+        if w <= 0.0 { return; }
+        let side = ui_scale(ui::SMALL_BUTTON_H).min(h);
+        let top = y + (h - side) / 2.0;
+        ui::round(window, x, top, w, side, 5.0, self.chrome.line);
+        ui::round(window, x + 1.0, top + 1.0, (w - 2.0).max(0.0), (side - 2.0).max(0.0), 4.0, if self.hover == Some(id) { self.chrome.hover } else { ground });
+        let pad = ui_scale(8.0);
+        let shown = self.ui.fit(label, small(), false, (w - 2.0 * pad).max(0.0));
+        self.ui.text(window, cx, x + pad, y, h, &shown, small(), false, fg);
+        if let Some(key) = key {
+            let at = x + pad + self.ui.width(&shown, small(), false) + ui_scale(8.0);
+            let room = x + w - pad - at;
+            if room > 0.0 { self.ui.text(window, cx, at, y, h, &self.ui.fit(key, small(), false, room), small(), false, self.chrome.ink.secondary); }
         }
     }
 

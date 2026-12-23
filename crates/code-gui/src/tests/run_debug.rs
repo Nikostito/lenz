@@ -1,0 +1,311 @@
+//! Breakpoints in the gutter, the debug view after a stop, and the Run and Debug choosers, through real clicks and
+//! keys.
+use super::*;
+
+const SCRIPT: &str = "a = 1\nb = 2\nc = a + b\nputs c\n";
+
+/// A trusted project with a Ruby file open, and a Run Configuration file.
+fn ruby_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("proj");
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::create_dir_all(root.join(".lenz")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("app/x.rb"), SCRIPT).unwrap();
+    std::fs::write(root.join("notes.txt"), "x\n").unwrap();
+    std::fs::write(root.join(".lenz/run.toml"), "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n").unwrap();
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, scanned);
+    f.view.update(cx, |v, cx| v.open(root.join("app/x.rb"), cx));
+    settle(cx, &f, active_is("app/x.rb"));
+    (f, root)
+}
+
+fn painted(v: &mut VisualTestContext, f: &Fixture) -> Vec<(u8, usize, char)> {
+    f.view.read_with(v, |r, _| r.debug_marks_painted().iter().map(|&(pane, line, glyph, _)| (pane, line, glyph)).collect())
+}
+
+fn click_column(v: &mut VisualTestContext, f: &Fixture, row: usize) {
+    let (x, y) = f.view.read_with(v, |r, _| r.debug_column_point(0, row)).expect("a breakpoints column");
+    v.simulate_click(point(px(x), px(y)), Modifiers::default());
+}
+
+#[gpui::test]
+fn gui_a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    let g = f.view.read_with(&v, |r, _| r.panes[0]);
+    assert_eq!((g.dbg, g.run), (run_w(), 0.0), "a Ruby file has the column; no tests, no run column");
+    assert!(painted(&mut v, &f).is_empty());
+    click_column(&mut v, &f, 2);
+    draw(&mut v);
+    assert_eq!(painted(&mut v, &f), [(0, 2, '●')]);
+    let (color, error) = f.view.read_with(&v, |r, _| (r.debug_marks_painted()[0].3, r.session().state().palette().error));
+    assert_eq!(color, error);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().breakpoints().at(&root.join("app/x.rb"), 2).is_some()));
+    click_column(&mut v, &f, 2);
+    draw(&mut v);
+    assert!(painted(&mut v, &f).is_empty());
+    // A text file has no column, so its text keeps its place.
+    f.view.update(&mut v, |r, cx| r.open(root.join("notes.txt"), cx));
+    settle(cx, &f, active_is("notes.txt"));
+    let mut v = visual(cx, &f);
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.panes[0].dbg), 0.0);
+}
+
+#[gpui::test]
+fn gui_the_column_gives_way_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (f, _) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    for (w, h) in [(900.0, 500.0), (120.0, 200.0), (60.0, 80.0), (1.0, 1.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+        let g = f.view.read_with(&v, |r, _| r.panes.first().copied());
+        if let Some(g) = g { assert!(g.dbg == 0.0 || f32::from(g.text.size.width) >= 40.0, "{w}x{h}: {g:?}"); }
+    }
+}
+
+#[gpui::test]
+fn gui_a_stop_shows_the_execution_point_and_the_debug_view(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(700.0)));
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::ToggleBreakpoint { line: Some(1) }, cx));
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    draw(&mut v);
+    assert_eq!(painted(&mut v, &f), [(0, 1, '➤')], "the execution point over the breakpoint on its line");
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 0 && text == "a = 1"), "the line naming `a` shows its value: {inline:?}");
+    let labels = f.view.update(&mut v, |r, _| r.panel_contents(30, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>());
+    assert!(labels.iter().any(|l| l == "➤ <main>   x.rb:2"), "a frame shows its method, then its place: {labels:?}");
+    assert_eq!(labels[0], "Thread #1 main", "the thread first, then its stack: {labels:?}");
+    // The second column: its tabs, the evaluate line, the variables.
+    draw(&mut v);
+    let pane = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().expect("the second column"));
+    assert_eq!(pane.tabs.iter().map(|(_, t, on)| (t.label(), *on)).collect::<Vec<_>>(), [("Threads & Variables", true), ("Console", false), ("Breakpoints", false)]);
+    let eval = pane.evaluate.expect("the evaluate line");
+    assert!(pane.rows.iter().any(|(_, _, row, _)| matches!(row, code_core::session::PaneRow::Variable { name, value, .. } if name == "a" && value == "1")));
+    // A click on the evaluate line gives it the keys; typing and Enter evaluate into the first row.
+    v.simulate_click(eval.center(), Modifiers::default());
+    v.simulate_input("a + 1");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().evaluate.clone()), "a + 1");
+    v.simulate_keystrokes("enter");
+    let first = f.view.read_with(&v, |r, _| r.session().state().debug_pane().into_iter().next());
+    assert!(matches!(&first, Some(code_core::session::PaneRow::Variable { name, source: code_core::session::VarSource::Evaluated, .. }) if name == "a + 1"), "{first:?}");
+    // Tab to the variables; Down selects; Alt+2 shows the console, Alt+3 the breakpoints.
+    v.simulate_keystrokes("tab down");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().pane_at), Some(1));
+    v.simulate_keystrokes("alt-3");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().debug().unwrap().tab), code_core::session::DebugTab::Breakpoints);
+    draw(&mut v);
+    let pane = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().unwrap());
+    assert!(pane.evaluate.is_none() && matches!(&pane.rows[0].2, code_core::session::PaneRow::Breakpoint { place, code, .. } if place == "app/x.rb:2" && code == "b = 2"));
+    // Show Debugger gives the evaluate line the keys, on the variables.
+    f.view.update(&mut v, |r, _| r.debug_focus = crate::debug_panel::DebugFocus::List);
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::ShowDebugger, w, cx));
+    assert_eq!(f.view.read_with(&v, |r, _| (r.debug_focus, r.session().state().debug().unwrap().tab)), (crate::debug_panel::DebugFocus::Evaluate, code_core::session::DebugTab::Variables));
+    v.simulate_keystrokes("escape");
+    v.simulate_keystrokes("alt-1");
+    // Alt+F8: the Evaluate window, with the name at the caret; Shift+Enter a new line, Enter evaluates, Esc closes.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Select(Selection { anchor: 0, head: 0 }), cx));
+    v.simulate_keystrokes("alt-f8");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Evaluate { .. }))));
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().evaluate_window().unwrap().text.clone()), "a");
+    v.simulate_input("x = a");
+    v.simulate_keystrokes("shift-enter");
+    v.simulate_input("x + 1");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().evaluate_window().unwrap().text.clone()), "x = a\nx + 1");
+    v.simulate_keystrokes("up home");
+    v.simulate_input("y = 0; ");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().evaluate_window().unwrap().text.clone()), "y = 0; x = a\nx + 1", "Up and Home move by line");
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    let rows = f.view.read_with(&v, |r, _| r.evaluate_layout().unwrap().rows.iter().map(|(_, _, row, _)| row.clone()).collect::<Vec<_>>());
+    assert!(matches!(&rows[0], code_core::session::PaneRow::Variable { name, .. } if name == "y = 0; x = a …"), "{rows:?}");
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().evaluate_window().is_none()));
+    // Narrow: one column, Frames a tab of its own.
+    v.simulate_resize(size(px(480.0), px(700.0)));
+    draw(&mut v);
+    let pane = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().unwrap());
+    assert_eq!(pane.tabs[0].1, code_core::session::DebugTab::Frames);
+    v.simulate_resize(size(px(1000.0), px(700.0)));
+    draw(&mut v);
+    // Enter on the frame row opens its line; a dialog keeps a click in the column.
+    v.simulate_keystrokes("ctrl-shift-a");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    click_column(&mut v, &f, 3);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().breakpoints().at(&path, 3).is_none()), "the dialog took the click");
+}
+
+#[gpui::test]
+fn gui_run_and_debug_choose_from_their_own_lists(cx: &mut TestAppContext) {
+    let (f, _) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    v.simulate_keystrokes("alt-shift-f9");
+    settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let rows = f.view.read_with(&v, |r, _| r.navigation_rows());
+    assert_eq!(rows[0].0, "Debug");
+    assert!(rows.iter().any(|(l, _)| l == "Seed — rake db:seed"), "{rows:?}");
+    assert!(rows.iter().any(|(l, _)| l == "Ruby: app/x.rb — ruby app/x.rb"), "{rows:?}");
+    assert!(rows[2].0.contains("Enter debugs"), "{rows:?}");
+    // Tab stays in the chooser; Escape closes it.
+    v.simulate_keystrokes("tab");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().navigation().map(|n| n.scope)), Some(code_core::navigation::Scope::Debug));
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
+    v.simulate_keystrokes("alt-shift-f10");
+    settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| n.scope == code_core::navigation::Scope::Run && !n.pending));
+    assert!(f.view.read_with(&v, |r, _| r.navigation_rows())[2].0.contains("Enter runs"));
+}
+
+#[gpui::test]
+fn gui_the_breakpoint_condition_chooser_sets_the_caret_lines_condition(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    v.simulate_keystrokes("ctrl-shift-f8");
+    v.simulate_input("b > 1");
+    settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| !n.pending && !n.rows.is_empty()));
+    let rows = f.view.read_with(&v, |r, _| r.navigation_rows());
+    assert_eq!(rows[0].0, "Breakpoint Condition");
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().breakpoints().at(&root.join("app/x.rb"), 0).and_then(|b| b.condition.clone())).as_deref(), Some("b > 1"));
+    assert_eq!(painted(&mut v, &f), [(0, 0, '◆')]);
+}
+
+#[gpui::test]
+fn gui_while_stopped_the_pointer_on_a_variable_shows_its_value_and_inline_values_can_be_hidden(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(700.0)));
+    let path = root.join("app/x.rb");
+    // Documentation on hover off: resting on a name asks nothing until the program stops.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetDocumentationOnHover(false), cx));
+    draw(&mut v);
+    let shown = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().documentation().map(|d| (d.debug, d.preview.doc.source.to_string())));
+    let over_a = f.view.read_with(&v, |r, _| r.source_point(0, 2, 4)).expect("line 3's `a`");
+    v.simulate_mouse_move(point(px(over_a.0), px(over_a.1)), None, Modifiers::default());
+    cx.executor().advance_clock(DOC_REST);
+    drain(cx, &f, 100);
+    assert_eq!(shown(&mut v), None);
+    v.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::default());
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 3); cx.notify(); });
+    draw(&mut v);
+    let before = std::fs::read(&path).unwrap();
+    v.simulate_mouse_move(point(px(over_a.0), px(over_a.1)), None, Modifiers::default());
+    cx.executor().advance_clock(DOC_REST);
+    settle(cx, &f, |r| r.session().state().documentation().is_some());
+    let (debug, text) = shown(&mut v).unwrap();
+    assert!(debug && text.contains("`a`") && text.contains("Integer") && text.contains('1'), "{text}");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.doc_popup_bounds()).is_some(), "a popup is drawn");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    // Moving away closes it.
+    v.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::default());
+    cx.executor().advance_clock(DOC_GRACE);
+    drain(cx, &f, 100);
+    assert_eq!(shown(&mut v), None);
+    // Ctrl+Q with the caret on `a` (line 3 is `c = a + b`): its value, though no language server runs.
+    let at = f.view.read_with(&v, |r, _| r.session().state().current_source().unwrap().line_range(2).unwrap().start + 4);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Select(Selection { anchor: at, head: at }), cx));
+    v.simulate_keystrokes("ctrl-q");
+    settle(cx, &f, |r| r.session().state().documentation().is_some());
+    assert_eq!(shown(&mut v).map(|(debug, _)| debug), Some(true));
+    v.simulate_keystrokes("escape");
+    assert_eq!(shown(&mut v), None);
+    // Show Values Inline, from the command menu, hides the values beside the lines; again shows them.
+    let inline = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.inline_problem_labels()).into_iter().filter(|(_, t, _)| t.contains(" = ")).count();
+    assert!(inline(&mut v) > 0);
+    for (on, expect) in [(false, 0), (true, 1)] {
+        v.simulate_keystrokes("ctrl-shift-a");
+        type_text(&mut v, "Show Values Inline");
+        settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| !n.pending && n.rows.iter().any(|row| row.action() == Some(CommandId::InlineValues))));
+        let row = f.view.read_with(&v, |r, _| r.session().state().navigation().unwrap().rows.iter().position(|row| row.action() == Some(CommandId::InlineValues))).unwrap();
+        for _ in 0..row { v.simulate_keystrokes("down"); }
+        v.simulate_keystrokes("enter");
+        draw(&mut v);
+        assert_eq!(f.view.read_with(&v, |r, _| r.session().state().inline_values()), on);
+        assert_eq!(inline(&mut v).min(1), expect);
+    }
+}
+
+#[gpui::test]
+fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok(cx: &mut TestAppContext) {
+    use code_core::session::{DialogButton, FieldId};
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    draw(&mut v);
+    let file = root.join(".lenz/run.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    // From the command menu.
+    v.simulate_keystrokes("ctrl-shift-a");
+    type_text(&mut v, "Edit Run Configurations");
+    settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| !n.pending && n.rows.first().and_then(|row| row.action()) == Some(CommandId::EditRunConfigurations)));
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::RunDialog { .. }))));
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let l = layout(&mut v);
+    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed"]);
+    assert_eq!(l.fields.iter().map(|s| s.view.label).collect::<Vec<_>>(), ["Name", "Task", "Task arguments", "Environment", "Environment variables", "Ruby arguments", "Working directory"]);
+    let value = |v: &mut VisualTestContext, id| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().fields().into_iter().find(|x| x.id == id).unwrap().value);
+    // The Name field has the keys, its text selected: typing replaces it; Tab goes on to the task.
+    v.simulate_input("Seed all");
+    assert_eq!(value(&mut v, FieldId::Name), "Seed all");
+    v.simulate_keystrokes("tab");
+    v.simulate_keystrokes("end");
+    type_text(&mut v, "[1]");
+    assert_eq!(value(&mut v, FieldId::Target), "db:seed[1]");
+    // Environment: Alt+Down chooses.
+    v.simulate_keystrokes("tab tab alt-down");
+    assert_eq!(value(&mut v, FieldId::Environment), "development");
+    draw(&mut v);
+    // + opens the kinds; a click adds an RSpec one, a click on its field types there.
+    let add = layout(&mut v).tools[0].0.center();
+    v.simulate_click(add, Modifiers::default());
+    draw(&mut v);
+    let rspec = layout(&mut v).kinds.iter().find(|(_, k)| *k == code_core::run_config::Kind::Rspec).unwrap().0.center();
+    v.simulate_click(rspec, Modifiers::default());
+    draw(&mut v);
+    type_text(&mut v, "Models");
+    let l = layout(&mut v);
+    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed all *", "RSpec", "Models *"].map(|s| s.trim_end_matches(" *")));
+    let target = l.fields.iter().find(|s| s.view.id == FieldId::Target).unwrap().field.center();
+    v.simulate_click(target, Modifiers::default());
+    type_text(&mut v, "spec/models");
+    assert_eq!(value(&mut v, FieldId::Target), "spec/models");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "nothing written before OK");
+    draw(&mut v);
+    let ok = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
+    v.simulate_click(ok, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().run_dialog().is_none()));
+    let list = code_core::run_config::read(&root).unwrap();
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.target.as_deref(), c.environment.as_deref())).collect::<Vec<_>>(),
+        [("Seed all", Some("db:seed[1]"), Some("development")), ("Models", Some("spec/models"), None)]);
+    // Escape cancels: nothing written.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+    type_text(&mut v, "Gone");
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().run_dialog().is_none()));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("Gone"));
+    // Small windows: drawn without panics, fields scrolled.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+    for (w, h) in [(400.0, 260.0), (160.0, 120.0), (1.0, 1.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+        v.simulate_keystrokes("tab");
+    }
+    v.simulate_keystrokes("escape");
+}

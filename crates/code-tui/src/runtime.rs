@@ -386,6 +386,8 @@ fn run(path: Option<PathBuf>) -> io::Result<()> {
                 if let Event::Key(k) = event
                     && k.kind == KeyEventKind::Press
                     && k.code == KeyCode::F(8) && views[active].modal.is_none()
+                    // F8 and Shift+F8 only: Ctrl+F8 (Toggle Breakpoint) and Alt+F8 (Evaluate) are the keymap's.
+                    && !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
                 {
                     let to = code_core::projects::Projects::with(views.len(), active, layout).step(!k.modifiers.contains(KeyModifiers::SHIFT));
                     switch_project(&mut views, &mut active, to);

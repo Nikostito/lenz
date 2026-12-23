@@ -13,6 +13,12 @@ impl ReaderView {
         let m = self.modal.as_ref()?;
         let (text, caret, selected, field) = match m {
             Modal::OpenPath { input, .. } => return Some((input.text(), input.cursor(), 0)),
+            Modal::Evaluate { cursor, result_focus: false } => {
+                return Some((self.session.state().evaluate_window()?.text.as_str(), *cursor, 0));
+            }
+            Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor, adding: None, .. } => {
+                return Some((self.session.state().run_dialog()?.value(*id), *cursor, 0));
+            }
             Modal::Navigation { caret, .. } => (
                 self.session.state().navigation()?.query.as_str(),
                 *caret,
@@ -105,6 +111,7 @@ impl ReaderView {
         self.popup_text_command(command, cx)
     }
     pub(super) fn popup_text_command(&mut self, command: lenz_content::field_edit::Command, cx: &mut Context<Self>) -> bool {
+        if matches!(self.modal, Some(Modal::Evaluate { result_focus: false, .. })) { return self.evaluate_text_command(command, cx); }
         let Some((_, cursor, field)) = self.popup_field() else { return false };
         let key = self.popup_field_key().unwrap_or_default();
         let command = command.first_line();
@@ -123,6 +130,13 @@ impl ReaderView {
             } else if let Some(Modal::Navigation { caret: at, .. }) = &mut self.modal {
                 *at = caret;
             }
+        } else if let Some(Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor: at, .. }) = &mut self.modal {
+            let id = *id;
+            let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
+            let mut moved = cursor;
+            outcome = moved.execute(&mut text, command);
+            *at = moved;
+            if outcome.changed { self.dispatch(Command::RunDialog(code_core::session::DialogCommand::SetField(id, text)), cx); }
         } else if let Some(Modal::OpenPath { input, error, .. }) = &mut self.modal {
             outcome = input.command(command);
             if outcome.changed {
@@ -274,6 +288,8 @@ impl ReaderView {
 pub(super) enum Target {
     Popup(u64, usize),
     Find(TabId, usize),
+    /// The debug view's evaluate line.
+    Evaluate,
 }
 
 impl ReaderView {
@@ -282,6 +298,7 @@ impl ReaderView {
             return Some((Target::Popup(self.popup_field_key()?, field), text, cursor));
         }
         if self.modal.is_some() || self.crumb_focus.is_some() { return None; }
+        if let Some((text, cursor)) = self.debug_evaluate_field() { return Some((Target::Evaluate, text, cursor)); }
         let state = self.session.state();
         let tab = state.active()?;
         if self.find_focus != Some(state.focused_pane()) { return None; }
@@ -319,6 +336,7 @@ impl ReaderView {
         match self.field_target() {
             Some(Target::Popup(..)) => self.popup_text_command(command, cx),
             Some(Target::Find(..)) => self.field_find_command(command, cx),
+            Some(Target::Evaluate) => self.debug_evaluate_command(command, cx),
             None => false,
         }
     }
@@ -329,7 +347,7 @@ impl ReaderView {
         } else { cursor.snapshot(text, columns) })
     }
     pub(super) fn field_paint_snapshot(&self, field: usize, text: &str, cursor: Cursor, columns: usize) -> lenz_content::field_edit::Snapshot {
-        if self.field_native_target == self.field_target() && self.field_source().is_some_and(|(target, _, _)| match target { Target::Popup(_, active) | Target::Find(_, active) => active == field }) {
+        if self.field_native_target == self.field_target() && self.field_source().is_some_and(|(target, _, _)| match target { Target::Popup(_, active) | Target::Find(_, active) => active == field, Target::Evaluate => field == 0 }) {
             self.field_native.snapshot(text, cursor, columns)
         } else { cursor.snapshot(text, columns) }
     }

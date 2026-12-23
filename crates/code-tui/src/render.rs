@@ -1,5 +1,8 @@
 //! Terminal presentation. Coordinates here are cells; every source hit keeps its UTF-8 byte.
 mod forms;
+mod run_dialog;
+mod debug_pane;
+mod evaluate;
 mod activity;
 mod bars;
 mod navigation;
@@ -67,6 +70,11 @@ pub(crate) struct Geometry {
     pub divider: Rect,
     pub form_buttons: Option<[Rect; 2]>,
     pub form_checkbox: Rect,
+    pub run_dialog: crate::run_dialog::RunGeometry,
+    pub debug_pane: crate::debug_panel::DebugPaneGeometry,
+    pub evaluate: crate::evaluate_window::EvaluateGeometry,
+    /// The debug view's frames list, where it is not the panel's list area (one column: below the tabs, or none).
+    pub debug_list: Option<Rect>,
     pub details_copy: Rect,
     /// The commit popup's Show Diff button.
     pub details_diff: Rect,
@@ -141,6 +149,10 @@ pub(crate) struct PaneGeometry {
     /// arrows.
     pub mark_x: Option<u16>,
     pub marks: Vec<(u16, code_core::index::Mark)>,
+    /// The breakpoints' column (right of the change markers) and each line's first row: row and 0-based line, so a
+    /// click on an empty cell adds one.
+    pub debug_x: Option<u16>,
+    pub debug_rows: Vec<(u16, usize)>,
     pub hits: Vec<TextHit>,
     /// The values drawn: their cells and their line from 0.
     pub values: Vec<(Rect, usize)>,
@@ -760,6 +772,7 @@ impl App {
             .results
             .y
             .saturating_add(u16::from(geometry.results.height > 0));
+        if let Some(list) = geometry.debug_list.take() { geometry.results = list; }
         geometry.results.height = geometry.results.height.saturating_sub(1);
         if bars && area.height >= 2 {
             self.draw_status(frame, &mut geometry, row(area, area.height - 1), p);
@@ -869,7 +882,7 @@ impl App {
     /// The results list's width in a panel `width` wide: a share of it while the preview sits beside the list (64
     /// columns or more), half unless its line was dragged; else all of it.
     fn results_list_width(&self, width: u16) -> u16 {
-        let beside = width >= 64 && self.session.state().results().is_some_and(|r| r.preview().is_some());
+        let beside = width >= 64 && self.session.state().results().is_some_and(|r| r.preview().is_some() || r.is_debug());
         if !beside { return width; }
         let share = self.results_list_drag.or(self.session.state().layout().results_list_permille).map_or(500, |k| k.clamp(150, 850));
         (u32::from(width) * share / 1000) as u16
@@ -893,12 +906,26 @@ impl App {
         let detail_x = area.x.saturating_add(head.width() as u16 + 2);
         // The buttons at the right, over a narrow heading's text; the keys left of them when they fit.
         let mut right = area.right();
+        let debug = results.is_debug();
         for (id, label) in self.session.results_controls().into_iter().rev() {
-            let width = (label.width() as u16 + 2).min(right.saturating_sub(area.x));
+            // The debugger's are buttons: the name, its key dimmed (when the panel is wide), on a raised background.
+            let key = (debug && area.width >= 110 && !matches!(id, CommandId::ToggleResults | CommandId::CloseResults)).then(|| self.session.key_hint(id)).flatten();
+            let text = match &key { Some(k) => format!(" {label} {k} "), None => format!(" {label} ") };
+            let width = (text.width() as u16).min(right.saturating_sub(area.x));
             if width == 0 { break; }
             right -= width;
             let rect = Rect::new(right, area.y, width, 1);
-            line(frame.buffer_mut(), rect, &format!(" {label} "), style(p.fg, p.header_bg));
+            if debug && !matches!(id, CommandId::ToggleResults | CommandId::CloseResults) {
+                let fg = if id == CommandId::StopLaunch { p.error } else { p.fg };
+                line(frame.buffer_mut(), rect, &text, style(fg, p.fold_bg));
+                if let Some(k) = &key {
+                    let kx = rect.x + label.width() as u16 + 2;
+                    if kx < rect.right() { line(frame.buffer_mut(), Rect::new(kx, area.y, rect.right() - kx, 1), k, style(p.dim, p.fold_bg)); }
+                }
+                right = right.saturating_sub(1);
+            } else {
+                line(frame.buffer_mut(), rect, &text, style(p.fg, p.header_bg));
+            }
             geometry.controls.push((id, rect));
         }
         // The found count and progress up to the buttons, ending in `…` when cut.
@@ -917,12 +944,28 @@ impl App {
             line(frame.buffer_mut(), Rect::new(right - hint_w, area.y, hint_w, 1), &header.hint, style(p.dim, p.header_bg));
         }
         let list_width = self.results_list_width(area.width);
-        let list = Rect::new(
+        let mut list = Rect::new(
             area.x,
             area.y + 1,
             list_width,
             area.height.saturating_sub(1),
         );
+        // The debug view: the frames list, and its second column beside it (or, one column, a tab of its own).
+        if results.is_debug() {
+            if list_width < area.width {
+                for y in list.y..list.bottom() {
+                    frame.buffer_mut()[(area.x + list_width, y)].set_symbol("│").set_style(style(p.border, p.sidebar_bg));
+                }
+                let pane = Rect::new(area.x + list_width + 1, list.y, area.width.saturating_sub(list_width + 1), list.height);
+                self.draw_debug_pane(frame, geometry, pane, false, p);
+            } else {
+                match self.draw_debug_pane(frame, geometry, list, true, p) {
+                    Some(rest) => { list = rest; geometry.debug_list = Some(rest); }
+                    None => { geometry.debug_list = Some(Rect::new(list.x, list.y, list.width, 0)); return; }
+                }
+            }
+        }
+        let Some(results) = self.session.state().results() else { return };
         clamp_moved(
             &mut self.results_at,
             &mut self.results_top,
@@ -966,7 +1009,8 @@ impl App {
                     });
                     // Under its file a line shows its number and its text without the indentation, every result on
                     // it emphasized; elsewhere its place comes first.
-                    let prefix = if grouped { format!(" {indent}{:>4}  ", hit.line + 1) } else { format!(" {call}{}  ", results.location(*h).unwrap_or_default()) };
+                    // A row that is not a place (the debug view's variables and console) has no place to show.
+                    let prefix = if grouped { format!(" {indent}{:>4}  ", hit.line + 1) } else { results.location(*h).map_or_else(|| format!(" {call}"), |l| format!(" {call}{l}  ")) };
                     let stale = if results.is_stale(*h) { " [changed]" } else { "" };
                     // A long line starts a little before its match, after `…`, so the match is in view.
                     let full = hit.text.replace(['\t', '\r'], " ");
@@ -980,7 +1024,12 @@ impl App {
                         .filter(|m| m.decl.is_none() && m.range.end <= m.text.len())
                         .map(|m| at(m.range.start)..at(m.range.end))
                         .collect();
-                    (format!("{prefix}{ellipsis}{body}{stale}"), 0..prefix.len() + ellipsis.len(), matches)
+                    let text = format!("{prefix}{ellipsis}{body}{stale}");
+                    // A debug view's frame outside the project (Rails', a gem's) is dimmed, as RubyMine's library frames;
+                    // another's place (its detail) is.
+                    let detail = self.session.state().debug_hit_detail(*h).map(|at| (prefix.len() + ellipsis.len() + at.saturating_sub(start)).min(text.len()));
+                    let dim = if self.session.state().debug_hit_dim(*h) { 0..text.len() } else if let Some(d) = detail { d..text.len() } else { 0..prefix.len() + ellipsis.len() };
+                    (text, dim, matches)
                 }
             };
             let r = row(list, (i - self.results_top) as u16);
@@ -1261,6 +1310,14 @@ impl App {
     }
 
     fn draw_modal(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { .. })) {
+            self.draw_run_dialog(frame, geometry, p);
+            return;
+        }
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
+            self.draw_evaluate(frame, geometry, p);
+            return;
+        }
         if let Some(text) = self.form_text() {
             self.draw_form(frame, geometry, p, text);
             return;
@@ -1809,13 +1866,23 @@ fn marker_cells(state: &State, pane: u8) -> u16 {
     if text { MARKER_CELLS } else { 0 }
 }
 
+/// The breakpoints' cell right of the change markers, in a pane showing a Ruby file or a file with a breakpoint (no
+/// cell for any other file, so its gutter is unchanged), and none when it would leave the text fewer than 8 columns.
+fn debug_cells(state: &State, pane: u8, width: u16) -> u16 {
+    if marker_cells(state, pane) == 0 { return 0; }
+    let Some(tab) = state.shown(pane) else { return 0 };
+    let Some(view) = state.view(tab.id()) else { return 0 };
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS;
+    u16::from(width >= gutter + 1 + 8 && state.has_debug_column(tab.id()))
+}
+
 /// The test run control's cell right of the line numbers, in a pane showing a file with tests (no cell for any other
 /// file, so its gutter is unchanged), and none when it would leave the text fewer than 8 columns: the glyphs go first.
 fn run_cells(state: &State, pane: u8, width: u16) -> u16 {
     if marker_cells(state, pane) == 0 { return 0; }
     let Some(tab) = state.shown(pane) else { return 0 };
     let Some(view) = state.view(tab.id()) else { return 0 };
-    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS;
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + debug_cells(state, pane, width);
     u16::from(width >= gutter + 1 + 8 && state.has_test_controls(tab.id()))
 }
 
@@ -1825,7 +1892,7 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
     if marker_cells(state, pane) == 0 { return 0; }
     let Some(tab) = state.shown(pane) else { return 0 };
     let Some(view) = state.view(tab.id()) else { return 0 };
-    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + run_cells(state, pane, width);
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + debug_cells(state, pane, width) + run_cells(state, pane, width);
     if width >= gutter + 2 + 8 && state.has_hierarchy_marks(tab.id()) { 2 } else { 0 }
 }
 
@@ -1848,7 +1915,7 @@ fn text_below(state: &State, pane: u8, area: Rect, bars: u16) -> Rect {
     let view = state.shown(pane).and_then(|t| Some((t, state.view(t.id())?)));
     let gutter = view
         .as_ref()
-        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + run_cells(state, pane, area.width) + mark_cells(state, pane, area.width))
+        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + debug_cells(state, pane, area.width) + run_cells(state, pane, area.width) + mark_cells(state, pane, area.width))
         .saturating_add(annotation_cells(state, pane, area.width))
         .min(area.width);
     let scrolls = view.is_some_and(|(tab, view)| view.snapshot().image().is_none() || tab.image_source());
@@ -2397,6 +2464,13 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         _ => Vec::new(),
     };
     let rail = geometry.room.rail;
+    // Breakpoints and the execution point, for the shown lines only.
+    let dbg = debug_cells(state, pane, area.width);
+    let debug = match (dbg, rows.first(), rows.last()) {
+        (1.., Some(first), Some(last)) => state.debug_marks(tab.id(), first.line..last.line + 1),
+        _ => Vec::new(),
+    };
+    if dbg > 0 { geometry.debug_x = geometry.text.x.checked_sub(number_cells(view.line_count()) + 3 + run + hier + rail + dbg); }
     if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier + rail); }
     if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3 + rail); }
     geometry.pinned = sticky.iter().map(|pinned| pinned.row as u16 + 1).max().unwrap_or(0);
@@ -2413,6 +2487,8 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = marks.binary_search_by_key(&r.line, |m| m.line as usize).ok().filter(|_| r.index == 0).map(|i| marks[i]);
         if let Some(m) = mark { geometry.marks.push((y, m)); }
+        let debug_mark = debug.binary_search_by_key(&r.line, |(l, _)| *l).ok().filter(|_| r.index == 0).map(|i| debug[i].1);
+        if dbg > 0 && r.index == 0 { geometry.debug_rows.push((y, r.line)); }
         draw_source_row(
             buf,
             state,
@@ -2423,6 +2499,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             y,
             area.x,
             false,
+            (dbg, debug_mark),
             (run, control),
             (hier, mark),
             rail,
@@ -2430,6 +2507,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             (&mut geometry.hits, &mut geometry.values),
             p,
         );
+        tint_debug_row(buf, geometry.text, y, debug_mark, p);
         geometry.rows.push((y, r.line, r.index));
     }
     // Past the last line the number column keeps its background down the pane, without numbers.
@@ -2451,6 +2529,9 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         geometry.rows.retain(|(cy, ..)| *cy != y);
         geometry.runs.retain(|(cy, _)| *cy != y);
         geometry.marks.retain(|(cy, _)| *cy != y);
+        geometry.debug_rows.retain(|(cy, _)| *cy != y);
+        let debug_mark = (dbg > 0 && r.index == 0).then(|| state.debug_marks(tab.id(), r.line..r.line + 1).first().map(|(_, m)| *m)).flatten();
+        if dbg > 0 && r.index == 0 { geometry.debug_rows.push((y, r.line)); }
         geometry.values.retain(|(at, _)| at.y != y);
         let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
         if control.is_some() { geometry.runs.push((y, r.line)); }
@@ -2470,6 +2551,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             y,
             area.x,
             true,
+            (dbg, debug_mark),
             (run, control.as_ref()),
             (hier, mark),
             rail,
@@ -2557,6 +2639,20 @@ fn source_cells(
     cells
 }
 
+/// The line the program is stopped on, its text's background tinted blue as RubyMine has it; a breakpoint's red.
+/// Only plain cells change: a selection or a match keeps its own background.
+fn tint_debug_row(buf: &mut Buffer, text: Rect, y: u16, mark: Option<code_core::session::DebugMark>, p: &Palette) {
+    let tint = match mark {
+        Some(code_core::session::DebugMark::Execution { .. }) => code_core::chrome::mix(p.bg, code_core::chrome::EXECUTION_LINE, 0.30),
+        Some(code_core::session::DebugMark::Breakpoint { enabled: true, .. }) => code_core::chrome::mix(p.bg, p.error, 0.14),
+        _ => return,
+    };
+    let (plain, tint) = (color(p.bg), color(tint));
+    for x in text.x..text.right() {
+        if let Some(cell) = buf.cell_mut((x, y)).filter(|c| c.bg == plain || c.bg == ratatui::style::Color::Reset) { cell.set_bg(tint); }
+    }
+}
+
 /// The cells the buttons after `line` need at the pane's edge with the gap before them; none where they would hide most of the
 /// line, as they do not show there.
 fn buttons_room(walk: &code_core::agent_marks::FileWalk, line: usize, text: Rect) -> u16 {
@@ -2575,6 +2671,7 @@ fn draw_source_row(
     y: u16,
     gutter_x: u16,
     sticky: bool,
+    (dbg, debug_mark): (u16, Option<code_core::session::DebugMark>),
     (run, control): (u16, Option<&code_core::test_results::Control>),
     (hier, mark): (u16, Option<code_core::index::Mark>),
     rail: u16,
@@ -2608,7 +2705,7 @@ fn draw_source_row(
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
-    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier + rail)) as u16;
+    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + dbg + run + hier + rail)) as u16;
     if ann > 0 {
         let a = matches!(tab.blame_status(), Some(code_core::blame::Status::Ready))
             .then(|| tab.annotation_with_width(r.line, state.layout().annotation_cols())).flatten().filter(|_| r.index == 0 && !sticky);
@@ -2641,6 +2738,13 @@ fn draw_source_row(
         (_, Some(c)) => c.mark.glyph().encode_utf8(&mut glyph),
         (_, None) => " ",
     };
+    // The breakpoint (or the execution point) right of the change markers (a blank cell on other lines).
+    let mut debug_glyph = [0u8; 4];
+    let debug_glyph: &str = match (dbg, debug_mark) {
+        (0, _) => "",
+        (_, Some(m)) => m.glyph().encode_utf8(&mut debug_glyph),
+        (_, None) => " ",
+    };
     // The hierarchy markers right of it: ↑ then ↓ (blank cells on other lines of a file with markers).
     let arrows = match (hier, mark) {
         (0, _) => "",
@@ -2649,12 +2753,12 @@ fn draw_source_row(
     };
     let number = if r.index == 0 {
         format!(
-            "{marker}{}{:>width$}{glyph}{arrows}{:rail$}{}",
+            "{marker}{debug_glyph}{}{:>width$}{glyph}{arrows}{:rail$}{}",
             mark_glyph,
             state.line_number(tab.id(), r.line),
             "",
             fold_mark,
-            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier + rail)),
+            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + dbg + run + hier + rail)),
             rail = usize::from(rail)
         )
     } else {
@@ -2686,6 +2790,9 @@ fn draw_source_row(
         if deleted > 0 {
             buf[(gutter_x + 1, y)].set_fg(color(code_core::markers::deleted_color(p)));
         }
+    }
+    if let Some(m) = debug_mark && dbg > 0 && r.index == 0 && let Some(cell) = buf.cell_mut((gutter_x + MARKER_CELLS, y)).filter(|_| gutter_x + MARKER_CELLS < area.x) {
+        cell.set_fg(color(m.color(p)));
     }
     if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier + rail && let Some(cell) = buf.cell_mut((area.x - 2 - hier - rail, y)) {
         cell.set_fg(color(c.color(p, p.gutter_bg)));
@@ -2823,6 +2930,10 @@ fn draw_source_row(
             values.push((Rect::new(x, y, room.min(u16::try_from(text.width()).unwrap_or(u16::MAX)), 1), r.line));
             buf.set_style(Rect::new(x, y, room.min(1 + chip.lead.len() as u16), 1), style(chip.quiet, chip.fill));
         }
+    } else if r.last && !sticky && native.end.is_some() && !native.pending && let Some(values) = state.inline_debug_values(tab.id(), r.line) {
+        // While stopped, the values the line names (the debugger's inline values).
+        let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
+        if x < area.right() { line(buf, Rect::new(x, y, area.right() - x, 1), &values, style(code_core::chrome::mix(p.dim, code_core::chrome::EXECUTION_LINE, 0.35), base).add_modifier(Modifier::ITALIC)); }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.

@@ -16,6 +16,7 @@ mod terminal;
 // Runs go through the integrated terminal, as the terminal tests do.
 #[cfg(target_os = "linux")]
 mod test_runs;
+mod run_debug;
 mod explorer;
 mod server_install;
 mod external;

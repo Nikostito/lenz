@@ -1538,7 +1538,8 @@ fn test_run_controls_use_the_shared_glyph_and_colour_in_both_appearances() {
         let buffer = draw(&mut a, 60, 12);
         let g = &a.layout.panes[0];
         assert!(g.run_x.is_none() && g.runs.is_empty());
-        assert_eq!(g.text.x - g.gutter_x, number_cells(4) + 3 + MARKER_CELLS);
+        // Only the breakpoints' cell every Ruby file has.
+        assert_eq!(g.text.x - g.gutter_x, number_cells(4) + 3 + MARKER_CELLS + 1);
         assert!(!text(&buffer).contains('▶'));
     }
 }

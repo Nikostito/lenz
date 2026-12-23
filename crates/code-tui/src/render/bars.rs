@@ -97,7 +97,7 @@ impl App {
         let mut right = if saving { Vec::new() } else { self.status_items(p) };
         let message = self.session.status_message();
         // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
-        let message = if message.is_empty() { self.session.caret_test_tooltip().or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
+        let message = if message.is_empty() { self.session.caret_debug_tooltip().or_else(|| self.session.caret_test_tooltip()).or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
         let (mut menu, mut said) = ("commands", 0);
         for step in 0..=FITS {
             // What is said comes before the language and the panels' switches, and is cut once they have gone.
