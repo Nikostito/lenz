@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 
 use super::{Configuration, Kind, Origin, split_args};
 
-/// The largest file read.
+/// The largest configuration file read (`.run/*.run.xml`, `.idea/runConfigurations/*.xml`).
 const MAX_FILE: u64 = 1 << 20;
+/// The largest `.idea/workspace.xml` read: RubyMine keeps editor state and history there too, so it grows to megabytes;
+/// only its run configurations are parsed.
+const MAX_WORKSPACE: u64 = 64 << 20;
 /// How deep `.run` is searched.
 const RUN_DEPTH: usize = 4;
 /// RubyMine's old way to start a script, before the script's own arguments.
@@ -57,19 +60,47 @@ fn run_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 pub fn find(root: &Path) -> Found {
     let mut found = Found::default();
     for path in sources(root) {
+        let workspace = path.file_name().is_some_and(|n| n == "workspace.xml");
+        let limit = if workspace { MAX_WORKSPACE } else { MAX_FILE };
         let text = match std::fs::metadata(&path) {
-            Ok(m) if m.len() > MAX_FILE => { found.skipped.push((shown(root, &path), format!("larger than {} KiB", MAX_FILE >> 10))); continue }
+            Ok(m) if m.len() > limit => { found.skipped.push((shown(root, &path), format!("larger than {} MiB", limit >> 20))); continue }
             Ok(_) => match std::fs::read_to_string(&path) { Ok(t) => t, Err(e) => { found.skipped.push((shown(root, &path), e.to_string())); continue } },
             Err(e) => { found.skipped.push((shown(root, &path), e.to_string())); continue }
         };
+        // The workspace: its run configurations' components alone, so the rest of a large file is neither parsed nor
+        // able to make it unreadable.
+        let text = if workspace { run_components(&text) } else { text };
         found.files += 1;
         if let Err(e) = read(root, &text, &mut found) { found.skipped.push((shown(root, &path), format!("not readable XML: {e}"))) }
     }
     found
 }
 
-fn shown(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned()
+/// The run configurations' `<component>` elements of a RubyMine workspace's `text`, in a `<project>` of their own.
+fn run_components(text: &str) -> String {
+    let mut out = String::from("<project>");
+    let mut rest = text;
+    while let Some(at) = rest.find("<component ") {
+        let from = &rest[at..];
+        let tag_end = from.find('>').map_or(from.len(), |i| i + 1);
+        let tag = &from[..tag_end];
+        let wanted = ["\"RunManager\"", "\"ProjectRunConfigurationManager\""].iter().any(|name| tag.contains(&format!("name={name}")));
+        // Components do not nest: one ends at the first `</component>` after it (or at its own `/>`).
+        let end = if tag.ends_with("/>") { tag_end } else { from.find("</component>").map_or(from.len(), |i| i + "</component>".len()) };
+        if wanted { out.push_str(&from[..end]); }
+        rest = &from[end.max(1)..];
+    }
+    out.push_str("</project>");
+    out
+}
+
+/// A file's whole path (the home folder as `~`), so a message says exactly which file was read, wherever it is.
+fn shown(_root: &Path, path: &Path) -> String {
+    let home = lenz_content::dirs::home().map(PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
 }
 
 /// The configurations in one RubyMine file's `text`, added to `found`.

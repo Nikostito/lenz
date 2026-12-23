@@ -925,6 +925,12 @@ mod tests {
   </component>
 </project>"#).unwrap();
         std::fs::write(root.join(".run/broken.run.xml"), "<component name=").unwrap();
+        // RubyMine's workspace holds much else and grows past a megabyte: its run configurations are still read, and
+        // what else it holds (even what is not well-formed) does not matter.
+        let workspace = std::fs::read_to_string(root.join(".idea/workspace.xml")).unwrap();
+        let filler = format!("  <component name=\"FileEditorManager\">{}</component>\n  <component name=\"Broken\"><unclosed></component>\n", "<entry file=\"file://$PROJECT_DIR$/app/x.rb\" />".repeat(40_000));
+        std::fs::write(root.join(".idea/workspace.xml"), workspace.replacen("<project version=\"4\">\n", &format!("<project version=\"4\">\n{filler}"), 1)).unwrap();
+        assert!(std::fs::metadata(root.join(".idea/workspace.xml")).unwrap().len() > 1 << 20);
         let found = rubymine::find(&root);
         let c = |name: &str| found.configurations.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}: {found:?}")).clone();
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -951,7 +957,9 @@ mod tests {
         assert!(why("remote").contains("Attach to Debugger"));
         assert_eq!(why("outside"), "its working folder is outside the project");
         assert!(why("gem").contains("have no Lenz counterpart"), "{}", why("gem"));
-        assert!(why(".run/broken.run.xml").starts_with("not readable XML"));
+        // A file is named by its whole path, so the message says which one, wherever it is.
+        let broken = found.skipped.iter().find(|(n, _)| n.ends_with("/.run/broken.run.xml")).unwrap_or_else(|| panic!("{:?}", found.skipped));
+        assert!(broken.1.starts_with("not readable XML") && (broken.0.starts_with('/') || broken.0.starts_with("~/")), "{broken:?}");
         assert_eq!(found.skipped.len(), 4, "templates are left out without a word: {:?}", found.skipped);
         // They plan as Lenz's own.
         for config in &found.configurations {
