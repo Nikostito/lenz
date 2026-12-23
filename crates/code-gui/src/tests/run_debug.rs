@@ -299,7 +299,8 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
     type_text(&mut v, "[1]");
     assert_eq!(value(&mut v, FieldId::Target), "db:seed[1]");
     // Environment: Alt+Down chooses.
-    v.simulate_keystrokes("tab tab alt-down");
+    // Environment: Alt+Down opens its list, Enter takes the first.
+    v.simulate_keystrokes("tab tab alt-down enter");
     assert_eq!(value(&mut v, FieldId::Environment), "development");
     draw(&mut v);
     // + opens the kinds; a click adds an RSpec one, a click on its field types there.
@@ -422,4 +423,72 @@ fn gui_a_stop_brings_the_window_forward_unless_turned_off(cx: &mut TestAppContex
     f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 3); cx.notify(); });
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |r, _| r.raised_for_test), 1, "turned off, a stop leaves the window where it is");
+}
+
+#[gpui::test]
+fn gui_the_top_bar_runs_the_chosen_configuration_and_chooses_another(cx: &mut TestAppContext) {
+    let (f, _root) = ruby_project(cx);
+    settle(cx, &f, |r| r.session().state().run_selected().is_some());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0)));
+    draw(&mut v);
+    let bar = f.view.read_with(&v, |r, _| r.nav_buttons());
+    let at = |id: CommandId| bar.iter().find(|b| b.2 == id).map(|b| point(px((b.0 + b.1) / 2.0), px(crate::frame::toolbar_h() / 2.0)));
+    let chooser = bar.iter().find(|b| b.2 == CommandId::ChooseRunConfiguration).expect("the configuration's button");
+    assert_eq!(chooser.4, "Seed", "it names the chosen configuration");
+    assert!(at(CommandId::RunSelectedConfiguration).is_some() && at(CommandId::DebugSelectedConfiguration).is_some());
+    assert!(at(CommandId::StopLaunch).is_none(), "Stop only while something runs");
+    // Its list: the configurations, then Edit Run Configurations….
+    v.simulate_click(at(CommandId::ChooseRunConfiguration).unwrap(), Modifiers::default());
+    settle(cx, &f, |r| r.session().state().navigation().is_some_and(|n| n.scope == code_core::navigation::Scope::Configurations && !n.pending));
+    v.simulate_keystrokes("escape");
+    // Run starts it (here the program is refused, and says why, as from the menu).
+    let before = f.view.read_with(&v, |r, _| r.session().status_message());
+    v.simulate_click(at(CommandId::RunSelectedConfiguration).unwrap(), Modifiers::default());
+    let ran = f.view.read_with(&v, |r, _| r.session().state().terminal().active().is_some_and(|t| t.label() == "Seed") || r.session().status_message() != before);
+    assert!(ran, "the click ran the chosen configuration");
+    // A narrow window leaves the widget out before the search field.
+    v.simulate_resize(size(px(600.0), px(500.0)));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.nav_buttons().iter().all(|b| b.2 != CommandId::ChooseRunConfiguration)));
+}
+
+#[gpui::test]
+fn gui_the_environment_and_working_directory_open_lists_to_choose_from(cx: &mut TestAppContext) {
+    use code_core::session::FieldId;
+    let (f, root) = ruby_project(cx);
+    std::fs::create_dir_all(root.join("config/environments")).unwrap();
+    std::fs::write(root.join("config/environments/staging.rb"), "").unwrap();
+    settle(cx, &f, |r| r.session().state().project().is_some_and(|p| p.dirs().any(|d| d == "app")));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    draw(&mut v);
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::EditRunConfigurations, w, cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().unwrap());
+    let value = |v: &mut VisualTestContext, id| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().value(id).to_owned());
+    let button = |v: &mut VisualTestContext, id| layout(v).fields.iter().find(|s| s.view.id == id).and_then(|s| s.choice).expect("the field's button").center();
+    // Environment: its ▾ opens the list (the app's own environments too); the arrows and Enter set it.
+    let env = button(&mut v, FieldId::Environment);
+    v.simulate_click(env, Modifiers::default());
+    draw(&mut v);
+    let labels: Vec<String> = layout(&mut v).picker.expect("the list").rows.iter().map(|(_, _, o)| o.label.clone()).collect();
+    assert_eq!(labels, ["development", "test", "production", "staging"]);
+    v.simulate_keystrokes("down down down enter");
+    assert_eq!(value(&mut v, FieldId::Environment), "staging");
+    assert!(layout(&mut v).picker.is_none(), "Enter closes it");
+    // Working directory: its folder button lists the project's folders; typing narrows, a click sets.
+    let cwd = button(&mut v, FieldId::Cwd);
+    v.simulate_click(cwd, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(layout(&mut v).picker.unwrap().rows.first().map(|(_, _, o)| o.label.clone()).as_deref(), Some("the project folder"));
+    v.simulate_input("app");
+    draw(&mut v);
+    let row = layout(&mut v).picker.unwrap().rows.iter().find(|(_, _, o)| o.value == "app").map(|(b, ..)| b.center()).expect("app listed");
+    v.simulate_click(row, Modifiers::default());
+    assert_eq!(value(&mut v, FieldId::Cwd), "app");
+    // Alt+Down opens it from the keyboard too; Escape closes it and leaves the dialog open.
+    v.simulate_click(cwd, Modifiers::default());
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::RunDialog { .. })) && r.session().state().run_dialog().unwrap().picker.is_none()));
 }

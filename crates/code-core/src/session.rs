@@ -74,7 +74,7 @@ pub use test_runs::RunScope;
 mod run_debug;
 mod run_dialog;
 pub use run_debug::{DebugCommand, DebugMark, DebugSession, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{DialogButton, DialogCommand, FieldId, FieldInput, FieldView, RunDialog, TreeRow};
+pub use run_dialog::{DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;

@@ -25,6 +25,9 @@ pub(crate) struct RunGeometry {
     pub buttons: Vec<(Rect, DialogButton)>,
     pub tools: Vec<(Rect, Tool)>,
     pub kinds: Vec<(Rect, Kind)>,
+    /// A field's open list: its box and its rows (row, index among those shown).
+    pub picker: Option<Rect>,
+    pub picker_rows: Vec<(Rect, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +81,13 @@ impl App {
 
     /// Edit the focused field's text (keys and bracketed paste alike).
     pub(crate) fn run_dialog_edit(&mut self, command: FieldCommand) -> bool {
+        // A field's open list takes what is typed or pasted, to narrow it.
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { .. }))
+            && let Some(mut filter) = self.session.state().run_dialog().and_then(|d| d.picker.as_ref()).map(|p| p.filter.clone()) {
+            let mut cursor = Cursor::at(None, false, &filter);
+            if cursor.execute(&mut filter, command.first_line()).changed { self.dialog_command(DialogCommand::PickerFilter(filter)) }
+            return true;
+        }
         let Some(Modal { kind: Prompt::RunDialog { focus: RunFocus::Field(id), adding: None }, editors, .. }) = self.modal.as_mut() else { return false };
         let id = *id;
         let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
@@ -102,6 +112,20 @@ impl App {
                 KeyCode::Enter => { set_adding(self, None); self.dialog_command(DialogCommand::Add(Kind::ALL[at])); self.run_focus(RunFocus::Field(FieldId::Name)); }
                 KeyCode::Esc => set_adding(self, None),
                 _ => {}
+            }
+            return true;
+        }
+        // A field's open list: the arrows move, Enter sets, Escape closes; typing narrows it.
+        if let Some(p) = self.session.state().run_dialog().and_then(|d| d.picker.clone()) {
+            let n = p.shown().len();
+            match key.code {
+                KeyCode::Up => self.dialog_command(DialogCommand::PickerSelect(p.at.saturating_sub(1))),
+                KeyCode::Down => self.dialog_command(DialogCommand::PickerSelect((p.at + 1).min(n.saturating_sub(1)))),
+                KeyCode::PageUp => self.dialog_command(DialogCommand::PickerSelect(p.at.saturating_sub(9))),
+                KeyCode::PageDown => self.dialog_command(DialogCommand::PickerSelect((p.at + 9).min(n.saturating_sub(1)))),
+                KeyCode::Enter => self.dialog_command(DialogCommand::PickerChoose(None)),
+                KeyCode::Esc | KeyCode::Tab | KeyCode::BackTab => self.dialog_command(DialogCommand::ClosePicker),
+                _ => if let Some(command) = lenz_terminal_ui::command(key).filter(|c| *c != FieldCommand::Paste) { self.run_dialog_edit(command); },
             }
             return true;
         }
@@ -150,10 +174,9 @@ impl App {
                 }
             }
             RunFocus::Field(id) => {
-                let choice = self.session.state().run_dialog().and_then(|d| d.fields().into_iter().find(|f| f.id == id)).is_some_and(|f| matches!(f.input, FieldInput::Choice(_)));
-                if choice && (alt && matches!(key.code, KeyCode::Down | KeyCode::Up) || key.code == KeyCode::F(4)) {
-                    self.dialog_command(DialogCommand::Cycle(id, key.code != KeyCode::Up));
-                    self.run_focus(focus);
+                let listed = self.session.state().run_dialog().and_then(|d| d.fields().into_iter().find(|f| f.id == id)).is_some_and(|f| !matches!(f.input, FieldInput::Text));
+                if listed && (alt && key.code == KeyCode::Down || key.code == KeyCode::F(4)) {
+                    self.dialog_command(DialogCommand::OpenPicker(id));
                     return true;
                 }
                 if matches!(key.code, KeyCode::Up | KeyCode::Down) {
@@ -187,6 +210,12 @@ impl App {
             if let Some(kind) = kind { self.dialog_command(DialogCommand::Add(kind)); self.run_focus(RunFocus::Field(FieldId::Name)); }
             return true;
         }
+        if self.session.state().run_dialog().is_some_and(|d| d.picker.is_some()) {
+            if let Some((_, i)) = g.picker_rows.iter().find(|(r, _)| r.contains(at)) { let i = *i; self.dialog_command(DialogCommand::PickerChoose(Some(i))); return true }
+            if g.picker.is_some_and(|r| r.contains(at)) { return true }
+            self.dialog_command(DialogCommand::ClosePicker);
+        }
+        let g = &self.layout.run_dialog;
         if let Some((_, b)) = g.buttons.iter().find(|(r, _)| r.contains(at)) { let b = *b; self.dialog_command(DialogCommand::Press(b)); return true }
         if let Some((_, t)) = g.tools.iter().find(|(r, _)| r.contains(at)) {
             match *t {
@@ -204,8 +233,8 @@ impl App {
             return true;
         }
         if let Some((field, id, choice)) = g.fields.iter().find(|(r, _, c)| r.contains(at) || c.is_some_and(|c| c.contains(at))).cloned() {
-            if choice.is_some_and(|c| c.contains(at)) { self.dialog_command(DialogCommand::Cycle(id, true)) }
             self.run_focus(RunFocus::Field(id));
+            if choice.is_some_and(|c| c.contains(at)) { self.dialog_command(DialogCommand::OpenPicker(id)); return true }
             let text = self.run_value(id);
             let column = (x.saturating_sub(field.x)) as usize;
             let caret = lenz_content::line_edit::boundaries(&text).take_while(|b| unicode_width::UnicodeWidthStr::width(text.get(..*b).unwrap_or_default()) <= column).last().unwrap_or(0);

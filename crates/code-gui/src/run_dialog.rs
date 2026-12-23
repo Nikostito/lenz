@@ -42,6 +42,8 @@ pub(super) struct RunDialogLayout {
     pub buttons: Vec<(Bounds<Pixels>, DialogButton, Option<String>)>,
     pub links: Vec<(Bounds<Pixels>, Link)>,
     pub kinds: Vec<(Bounds<Pixels>, Kind)>,
+    /// A field's open list: its box, its filter row (folders), and its rows (row, index among those shown).
+    pub picker: Option<PickerLayout>,
     heading: Option<(f32, f32, String)>,
     command_line: Option<(f32, f32, String)>,
     status: Option<(f32, f32, String, bool)>,
@@ -56,6 +58,19 @@ pub(super) struct RunDialogLayout {
     /// Fields above and below the shown ones.
     pub hidden: (usize, usize),
 }
+
+/// A field's open list, laid out.
+pub(super) struct PickerLayout {
+    pub bounds: Bounds<Pixels>,
+    pub filter: Option<Bounds<Pixels>>,
+    pub rows: Vec<(Bounds<Pixels>, usize, code_core::session::FieldOption)>,
+    at: usize,
+    filter_text: String,
+    folders: bool,
+}
+
+/// The dialog's height from `y` (the list may reach its bottom, no further).
+fn h_total(_h: f32, y: f32, bounds: &Bounds<Pixels>) -> f32 { f32::from(bounds.origin.y) + f32::from(bounds.size.height) - y }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(h.max(0.0))) }
@@ -177,7 +192,7 @@ impl ReaderView {
         for v in views.drain(..).skip(first) {
             if fy + row(&v) > fields_top + fields_h + 0.5 && !fields.is_empty() { break }
             let field = fit(rect(fx + label_w, fy, fw - label_w, field_h));
-            let choice = matches!(v.input, FieldInput::Choice(_)).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
+            let choice = (!matches!(v.input, FieldInput::Text)).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
             fy += row(&v);
             fields.push(FieldSlot { field, choice, view: v });
             shown_to += 1;
@@ -190,8 +205,22 @@ impl ReaderView {
             Some(_) => Kind::ALL.iter().enumerate().map(|(i, k)| (fit(rect(x + pad, body_y + tool + 4.0 + i as f32 * row_h, (tree_w - pad).max(180.0), row_h)), *k)).collect(),
             None => Vec::new(),
         };
+        // A field's open list, under it (over it where the dialog's bottom is near), ten rows at most.
+        let picker = d.picker.as_ref().and_then(|p| {
+            let slot = fields.iter().find(|s| s.view.id == p.field)?;
+            let (sx, sy, sw, sh) = bx(&slot.field);
+            let shown = p.shown();
+            let filter_h = row_h + 6.0 * k;
+            let visible = shown.len().clamp(1, 10);
+            let h = filter_h + visible as f32 * row_h + 8.0 * k;
+            let below = sy + sh + 4.0 * k;
+            let top = if below + h <= y + h_total(h, y, &bounds) { below } else { (sy - 4.0 * k - h).max(y) };
+            let first = p.at.saturating_sub(visible - 1);
+            let rows = shown.into_iter().enumerate().skip(first).take(visible).map(|(i, o)| (rect(sx, top + 4.0 * k + filter_h + (i - first) as f32 * row_h, sw, row_h), i, o)).collect();
+            Some(PickerLayout { bounds: rect(sx, top, sw, h), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, top + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, filter_text: p.filter.clone(), folders: p.field == FieldId::Cwd })
+        });
         Some(RunDialogLayout {
-            bounds, tree_pane, tree, tools, fields, buttons, links, kinds, heading, command_line, status, focus, cursor, adding,
+            bounds, tree_pane, tree, tools, fields, buttons, links, kinds, picker, heading, command_line, status, focus, cursor, adding,
             char_w: cw, code_w: self.char_w.max(1.0), pad, label_w, hidden: (first, total.saturating_sub(shown_to)),
         })
     }
@@ -222,6 +251,22 @@ impl ReaderView {
                 "escape" => set(self, None),
                 _ => {}
             }
+            cx.notify();
+            return true;
+        }
+        // A field's open list: the arrows move, Enter sets, Escape closes; typing narrows it (through the field path).
+        if let Some(p) = self.session.state().run_dialog().and_then(|d| d.picker.clone()) {
+            let n = p.shown().len();
+            match key {
+                "up" => self.run_dialog(DialogCommand::PickerSelect(p.at.saturating_sub(1)), cx),
+                "down" => self.run_dialog(DialogCommand::PickerSelect((p.at + 1).min(n.saturating_sub(1))), cx),
+                "pageup" => self.run_dialog(DialogCommand::PickerSelect(p.at.saturating_sub(9)), cx),
+                "pagedown" => self.run_dialog(DialogCommand::PickerSelect((p.at + 9).min(n.saturating_sub(1))), cx),
+                "enter" if !ev.is_held => self.run_dialog(DialogCommand::PickerChoose(None), cx),
+                "escape" | "tab" => self.run_dialog(DialogCommand::ClosePicker, cx),
+                _ => {}
+            }
+            self.run_focus(focus);
             cx.notify();
             return true;
         }
@@ -260,9 +305,9 @@ impl ReaderView {
                 }
             }
             RunFocus::Field(id) => {
-                let choice = self.session.state().run_dialog().and_then(|d| d.fields().into_iter().find(|f| f.id == id)).is_some_and(|f| matches!(f.input, FieldInput::Choice(_)));
-                if choice && k.modifiers.alt && (key == "down" || key == "up") {
-                    self.run_dialog(DialogCommand::Cycle(id, key == "down"), cx);
+                let listed = self.session.state().run_dialog().and_then(|d| d.fields().into_iter().find(|f| f.id == id)).is_some_and(|f| !matches!(f.input, FieldInput::Text));
+                if listed && k.modifiers.alt && key == "down" {
+                    self.run_dialog(DialogCommand::OpenPicker(id), cx);
                     self.run_focus(focus);
                     return true;
                 }
@@ -291,6 +336,11 @@ impl ReaderView {
             cx.notify();
             return true;
         }
+        if let Some(p) = &l.picker {
+            if let Some((_, i, _)) = p.rows.iter().find(|(b, ..)| b.contains(&point)) { self.run_dialog(DialogCommand::PickerChoose(Some(*i)), cx); return true }
+            if p.bounds.contains(&point) { return true }
+            self.run_dialog(DialogCommand::ClosePicker, cx);
+        }
         if let Some((_, b, disabled)) = l.buttons.iter().find(|(b, _, _)| b.contains(&point)) {
             if disabled.is_none() || *b == DialogButton::Apply { self.run_dialog(DialogCommand::Press(*b), cx) }
             return true;
@@ -317,7 +367,7 @@ impl ReaderView {
         }
         for slot in &l.fields {
             if slot.choice.is_some_and(|b| b.contains(&point)) {
-                self.run_dialog(DialogCommand::Cycle(slot.view.id, true), cx);
+                self.run_dialog(DialogCommand::OpenPicker(slot.view.id), cx);
                 self.run_focus(RunFocus::Field(slot.view.id));
                 cx.notify();
                 return true;
@@ -422,7 +472,9 @@ impl RunDialogLayout {
                 if let Some(c) = &slot.choice {
                     let (cx0, cy, cw0, ch) = o(c);
                     let icon = 14.0 * k;
-                    ui.icon(window, cx, cx0 + (cw0 - icon) / 2.0, cy, ch, glyphs::CHEVRON_DOWN, icon, p.ink(p.bg).secondary);
+                    if c.contains(&mouse) { lenz_gpui::ui::round(window, cx0 + 2.0, cy + 2.0, cw0 - 4.0, ch - 4.0, 4.0, lenz_content::theme::mix(p.bg, p.fg, 0.10)) }
+                    let glyph = if matches!(slot.view.input, FieldInput::Folder) { glyphs::FOLDER_OPENED } else { glyphs::CHEVRON_DOWN };
+                    ui.icon(window, cx, cx0 + (cw0 - icon) / 2.0, cy, ch, glyph, icon, p.ink(p.bg).secondary);
                 }
                 if let Some(e) = slot.view.error {
                     ui.text(window, cx, fx, fy + fh + 2.0, lh, &ui.fit(e, small, false, fw), small, false, p.readable_on(p.error, bg));
@@ -467,6 +519,33 @@ impl RunDialogLayout {
                     _ => lenz_gpui::ui::Press::Plain,
                 };
                 lenz_gpui::ui::dialog_button(ui, window, cx, p, rect(bx0, by, bw, bh), button.label(), size, press);
+            }
+            // A field's open list: a menu as the app's others, folders indented under their parents.
+            if let Some(pk) = &self.picker {
+                let (lx, ly, lw, lh2) = o(&pk.bounds);
+                lenz_gpui::popup::surface(window, lx, ly, lw, lh2, p);
+                if let Some(f) = &pk.filter {
+                    let (fx, fy, fw, fh) = o(f);
+                    lenz_gpui::popup::field(window, fx, fy, fw, fh, p.accent, p.bg);
+                    ui.icon(window, cx, fx + 8.0 * k, fy, fh, glyphs::SEARCH, 13.0 * k, p.ink(p.bg).secondary);
+                    let hint = if pk.folders { "Type to filter the folders" } else { "Type to filter" };
+                    let (shown, tint) = if pk.filter_text.is_empty() { (hint, p.ink(p.bg).disabled) } else { (pk.filter_text.as_str(), p.ink(p.bg).strong) };
+                    ui.text(window, cx, fx + 28.0 * k, fy, fh, &ui.fit(shown, size, false, fw - 36.0 * k), size, false, tint);
+                }
+                for (b, i, opt) in &pk.rows {
+                    let (rx, ry, rw, rh) = o(b);
+                    if *i == pk.at || rect(rx, ry, rw, rh).contains(&mouse) { lenz_gpui::popup::row(window, rx, ry, rw, rh, p.menu_selected(bg)) }
+                    let mut tx = rx + 12.0 * k + opt.depth as f32 * 14.0 * k;
+                    if pk.folders && !opt.value.is_empty() {
+                        ui.icon(window, cx, tx, ry, rh, glyphs::FOLDER, 14.0 * k, ink.secondary);
+                        tx += 20.0 * k;
+                    }
+                    let tone = if opt.value.is_empty() { ink.secondary } else { ink.strong };
+                    ui.text(window, cx, tx, ry, rh, &ui.fit(&opt.label, size, false, rx + rw - tx - 8.0 * k), size, false, tone);
+                }
+                if pk.rows.is_empty() {
+                    ui.text(window, cx, lx + 12.0 * k, ly + lh2 - pop_h() - 6.0 * k, pop_h(), if pk.folders { "No folder holds that" } else { "Nothing holds that" }, size, false, ink.secondary);
+                }
             }
             // The kind menu of +: a menu as the app's others.
             if let Some(at) = self.adding && let Some((first, _)) = self.kinds.first() {

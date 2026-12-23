@@ -112,7 +112,7 @@ impl App {
             let is_focused = focus == RunFocus::Field(f.id);
             let label_st = style(if f.error.is_some() { p.readable_on(p.error, ground) } else if is_focused { p.fg } else { p.dim }, ground);
             line(frame.buffer_mut(), Rect::new(rows_area.x, y, label_w, 1), f.label, label_st);
-            let choice = matches!(f.input, FieldInput::Choice(_));
+            let choice = !matches!(f.input, FieldInput::Text);
             let fw = rows_area.width.saturating_sub(label_w);
             let field = Rect::new(rows_area.x + label_w, y, fw.saturating_sub(if choice { 2 } else { 0 }), 1);
             let input = style(p.fg, p.bg);
@@ -126,7 +126,8 @@ impl App {
             }
             if is_focused { kit::mark(frame.buffer_mut(), field.x, y, p); }
             let choice_rect = choice.then(|| Rect::new(field.right(), y, 2, 1));
-            if let Some(c) = choice_rect { line(frame.buffer_mut(), c, " ▾", style(p.dim, p.bg)) }
+            // ▾ opens a choice's list, … the project's folders.
+            if let Some(c) = choice_rect { line(frame.buffer_mut(), c, if matches!(f.input, FieldInput::Folder) { " …" } else { " ▾" }, style(p.fg, p.bg)) }
             g.fields.push((field, f.id, choice_rect));
         }
         // What it runs, under the fields: a dim label, then the command.
@@ -135,6 +136,35 @@ impl App {
             let row = Rect::new(fields_area.x, y, fields_area.width, 1);
             let x = kit::text(frame.buffer_mut(), row.x, y, row.right(), "Command", dim);
             kit::text(frame.buffer_mut(), (row.x + label_w).max(x + 1), y, row.right(), &cmd, style(p.fg, ground));
+        }
+        // A field's open list, under it (over it near the bottom): a filter row, then ten rows at most.
+        if let Some(pk) = d.picker.as_ref() && let Some(&(field, _, choice)) = g.fields.iter().find(|(_, id, _)| *id == pk.field) {
+            let buf = frame.buffer_mut();
+            let shown = pk.shown();
+            let visible = shown.len().clamp(1, 10) as u16;
+            let w = (field.width + choice.map_or(0, |c| c.width)).max(24).min(content.right().saturating_sub(field.x));
+            let h = visible + 3;
+            let below = field.y + 1;
+            let y = if below + h <= content.bottom() { below } else { field.y.saturating_sub(h).max(content.y) };
+            let outer = Rect::new(field.x, y, w, h.min(content.bottom().saturating_sub(y)));
+            kit::popup(buf, outer, "", p);
+            let body = inner(outer);
+            if body.height > 0 {
+                let row = Rect::new(body.x, body.y, body.width, 1);
+                let hint = if pk.field == code_core::session::FieldId::Cwd { "Type to filter the folders" } else { "Type to filter" };
+                let x = kit::text(buf, row.x, row.y, row.right(), "⌕ ", style(p.dim, ground));
+                if pk.filter.is_empty() { kit::text(buf, x, row.y, row.right(), hint, style(p.dim, ground)); } else { kit::text(buf, x, row.y, row.right(), &pk.filter, style(p.fg, ground).add_modifier(Modifier::BOLD)); }
+                let first = pk.at.saturating_sub(visible as usize - 1);
+                for (i, o) in shown.iter().enumerate().skip(first).take((body.height - 1) as usize) {
+                    let r = Rect::new(body.x, body.y + 1 + (i - first) as u16, body.width, 1);
+                    let st = if i == pk.at { kit::on(p) } else { style(if o.value.is_empty() { p.dim } else { p.fg }, ground) };
+                    buf.set_style(r, st);
+                    kit::text(buf, r.x + 1 + 2 * o.depth, r.y, r.right(), &o.label, st);
+                    g.picker_rows.push((r, i));
+                }
+                if shown.is_empty() { kit::text(buf, body.x + 1, body.y + 1, body.right(), "Nothing holds that", style(p.dim, ground)); }
+            }
+            g.picker = Some(outer);
         }
         // The kind menu of +: a menu over the tree, as the app's others.
         if let Some(at) = adding {

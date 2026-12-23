@@ -3,6 +3,9 @@ use super::*;
 use lenz_content::field_edit::Cursor;
 use std::hash::{Hash, Hasher};
 
+/// The field index of a Run/Debug Configurations list's filter, apart from the dialog's own fields.
+const PICKER_FIELD: usize = 1000;
+
 impl ReaderView {
     pub(super) fn popup_field_key(&self) -> Option<u64> {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -19,6 +22,8 @@ impl ReaderView {
             Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor, adding: None, .. } => {
                 // Each field its own, so the platform's text input starts afresh when the keys move to another.
                 let d = self.session.state().run_dialog()?;
+                // A field's open list takes what is typed, to narrow it.
+                if let Some(p) = &d.picker { return Some((p.filter.as_str(), Cursor::at(None, false, &p.filter), PICKER_FIELD)); }
                 let index = d.fields().iter().position(|f| f.id == *id).unwrap_or(0);
                 return Some((d.value(*id), *cursor, index));
             }
@@ -133,6 +138,11 @@ impl ReaderView {
             } else if let Some(Modal::Navigation { caret: at, .. }) = &mut self.modal {
                 *at = caret;
             }
+        } else if let Some(filter) = self.session.state().run_dialog().and_then(|d| d.picker.as_ref()).map(|p| p.filter.clone()) {
+            let mut text = filter;
+            let mut moved = cursor;
+            outcome = moved.execute(&mut text, command);
+            if outcome.changed { self.dispatch(Command::RunDialog(code_core::session::DialogCommand::PickerFilter(text)), cx); }
         } else if let Some(Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor: at, .. }) = &mut self.modal {
             let id = *id;
             let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
@@ -454,6 +464,12 @@ impl ReaderView {
             return Some(self.navigation_field());
         }
         // The Run/Debug Configurations dialog's focused field: its text row, as the dialog paints it.
+        if let Some(Modal::RunDialog { .. }) = &self.modal && let Some(pk) = self.run_dialog_layout().and_then(|l| l.picker) {
+            // A field's open list: its filter row.
+            let b = pk.filter?;
+            let k = ui_scale(1.0);
+            return Some(Bounds { origin: gpui::point(b.origin.x + px(28.0 * k), b.origin.y + (b.size.height - px(pop_h())) / 2.0), size: gpui::size(px((f32::from(b.size.width) - 36.0 * k).max(0.0)), px(pop_h())) });
+        }
         if let Some(Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), .. }) = &self.modal
             && let Some(l) = self.run_dialog_layout() && let Some(slot) = l.fields.iter().find(|s| s.view.id == *id) {
             let (k, lh, b) = (ui_scale(1.0), pop_h(), slot.field);

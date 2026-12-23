@@ -311,7 +311,8 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     key(&mut a, KeyCode::Down, KeyModifiers::ALT);
-    assert_eq!(value(&a, FieldId::Environment), "development");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(value(&a, FieldId::Environment), "development", "Alt+Down opens its list, Enter takes the first");
     // Insert opens the kinds; RSpec is the fifth.
     key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
     let screen = draw_screen(&mut a, 120, 30);
@@ -345,4 +346,76 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     assert_eq!(a.session.state().run_dialog().unwrap().tree().iter().filter(|r| r.entry.is_some()).count(), 1);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(code_core::run_config::read(dir.path()).unwrap().len(), 2, "Cancel removed nothing");
+}
+
+#[test]
+fn the_top_bar_runs_the_chosen_configuration_and_chooses_another() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    std::fs::write(dir.path().join(".lenz/run.toml"), "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n").unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    settle(&mut a, |a| a.session.state().run_selected().is_some());
+    let screen = draw_screen(&mut a, 140, 30);
+    let first = screen.lines().next().unwrap_or_default().to_owned();
+    assert!(first.contains(" Seed ▾ ") && first.contains(" ▶ ") && first.contains(" Debug ") && !first.contains(" ■ "), "{first}");
+    let cell = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, _)| *i == id).map(|(_, r)| *r).expect("the widget's cell");
+    let chooser = cell(&a, CommandId::ChooseRunConfiguration);
+    click(&mut a, chooser.x + 1, chooser.y);
+    settle(&mut a, |a| a.session.state().navigation().is_some_and(|n| n.scope == code_core::navigation::Scope::Configurations && !n.pending));
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("Edit Run Configurations…") && screen.contains("selected · "), "{screen}");
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    let before = a.session.status_message();
+    draw_screen(&mut a, 140, 30);
+    let run = cell(&a, CommandId::RunSelectedConfiguration);
+    click(&mut a, run.x + 1, run.y);
+    assert!(a.session.state().terminal().active().is_some_and(|t| t.label() == "Seed") || a.session.status_message() != before, "the click ran the chosen configuration");
+    // A narrow terminal leaves it out.
+    let screen = draw_screen(&mut a, 80, 30);
+    assert!(!screen.lines().next().unwrap_or_default().contains("Seed ▾"));
+}
+
+#[test]
+fn the_environment_and_working_directory_open_lists_to_choose_from() {
+    use code_core::session::FieldId;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    std::fs::create_dir_all(dir.path().join("config/environments")).unwrap();
+    std::fs::write(dir.path().join("config/environments/staging.rb"), "").unwrap();
+    std::fs::write(dir.path().join(".lenz/run.toml"), "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n").unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    settle(&mut a, |a| a.session.state().project().is_some_and(|p| p.dirs().any(|d| d == "app")));
+    a.run(CommandId::EditRunConfigurations);
+    draw_screen(&mut a, 120, 34);
+    let value = |a: &App, id| a.session.state().run_dialog().unwrap().value(id).to_owned();
+    let button = |a: &App, id| a.layout.run_dialog.fields.iter().find(|(_, f, _)| *f == id).and_then(|(_, _, c)| *c).expect("the field's button");
+    // Environment: its ▾ opens the list; the arrows and Enter set it.
+    let env = button(&a, FieldId::Environment);
+    click(&mut a, env.x + 1, env.y);
+    let screen = draw_screen(&mut a, 120, 34);
+    assert!(screen.contains("staging") && screen.contains("Type to filter"), "{screen}");
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(value(&a, FieldId::Environment), "staging");
+    assert!(a.session.state().run_dialog().unwrap().picker.is_none() && a.modal.is_some(), "Enter set it; the dialog stays");
+    // Working directory: … lists the folders; typing narrows, a click sets.
+    draw_screen(&mut a, 120, 34);
+    let cwd = button(&a, FieldId::Cwd);
+    click(&mut a, cwd.x + 1, cwd.y);
+    let screen = draw_screen(&mut a, 120, 34);
+    assert!(screen.contains("the project folder") && screen.contains("Type to filter the folders"), "{screen}");
+    for c in "app".chars() { key(&mut a, KeyCode::Char(c), KeyModifiers::NONE); }
+    draw_screen(&mut a, 120, 34);
+    let (row, _) = a.layout.run_dialog.picker_rows.first().copied().expect("a folder row");
+    click(&mut a, row.x + 2, row.y);
+    assert_eq!(value(&a, FieldId::Cwd), "app");
+    // F4 opens it from the keyboard; Escape closes the list, not the dialog.
+    a.run_focus(crate::run_dialog::RunFocus::Field(FieldId::Cwd));
+    key(&mut a, KeyCode::F(4), KeyModifiers::NONE);
+    assert!(a.session.state().run_dialog().unwrap().picker.is_some());
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.session.state().run_dialog().unwrap().picker.is_none() && a.modal.is_some());
+    for (w, h) in [(40, 12), (20, 6)] { draw_screen(&mut a, w, h); }
 }

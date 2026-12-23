@@ -803,6 +803,8 @@ impl Session {
     }
 
     pub(super) fn launch(&mut self, c: Configuration, debug: bool) -> Effect {
+        // What was started becomes the top bar's choice, as RubyMine's run widget follows the last run.
+        if self.state.run_names.contains(&c.name) { self.state.run_selected = Some(c.name.clone()); }
         if let Some(why) = self.launch_disabled(if debug { CommandId::DebugConfiguration } else { CommandId::RunConfiguration }) { return self.launch_refused(why) }
         if let Some(a) = &self.launches.active {
             return self.launch_refused(&format!("{} is still running; stop it first", a.label));
@@ -1507,6 +1509,7 @@ impl Session {
             if existing.iter().any(|e| e.name == c.name) { skipped.push((c.name, format!("already in {}", run_config::FILE))) } else { added.push(c) }
         }
         if !added.is_empty() && let Err(e) = run_config::add(&root, &added) { return self.launch_refused(&e) }
+        self.reread_run_names();
         let mut said = match added.len() {
             0 => "Imported no RubyMine run configurations".to_owned(),
             1 => format!("Imported “{}” from RubyMine into {}", added[0].name, run_config::FILE),

@@ -14,15 +14,26 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 Enter to start one. A Rails app (an executable `bin/rails`) offers **Rails server** and **Rails console** with no
 setup, and the list ends with the open Ruby file as a script (also **Run Current File** / **Debug Current File**).
 
+The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
+configurations to choose another, then **Edit Run Configurations…**), **▶ Run**, **Debug**, and **■ Stop** while
+something runs. The first configuration is chosen when a project opens, and whatever is started from anywhere becomes
+the choice; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration** are the
+same in the Run menu. It gives way first in a narrow window or terminal.
+
 **Run → Edit Run Configurations…** opens the Run/Debug Configurations dialog, laid out as RubyMine's: the project's
 configurations in a tree by kind (Rails, IRB / Rails console, Rake, Ruby, RSpec, Test::Unit / Minitest, Command) on
 the left, with **+** (a menu of the kinds; Insert or Ctrl+N), **−** (Delete in the tree) and **Copy** (Ctrl+D) above
 it, and the selected configuration's fields on the right, each labelled and in RubyMine's order for its kind. A Rails
-server has IP address, Port, Server arguments, Environment (development, test and production to choose from with
-Alt+Down or its ▾, or any name typed), Environment variables, Ruby arguments and Working directory; a Rake task its
+server has IP address, Port, Server arguments, Environment (development, test, production and the app's own
+`config/environments` to choose from in a list under the field, opened by its ▾ or Alt+Down (F4 in a terminal), or any
+name typed), Environment variables, Ruby arguments and Working directory; a Rake task its
 task and task arguments; RSpec and Minitest a spec or test file or folder (all of them when empty) and one example or
 test by name. Arguments are typed as in a shell (`--pid 'tmp/my pid'`), environment variables as `NAME=value` pairs,
-and Ruby arguments go to Ruby through `RUBYOPT`. A field that cannot take what is typed turns red and says why, and
+and Ruby arguments go to Ruby through `RUBYOPT`. Working directory's folder button (`…` in a terminal) lists the
+project's folders as a tree, the project folder first; typing in the list narrows it to the folders whose path holds
+what is typed. The fields edit as the app's others: a double-click takes a word, a triple-click all of it, and the
+platform's shortcuts copy, cut and paste. A Rails server's IP address, port or environment is not passed a second time
+when its Server arguments set it (`-b 'ssl://…'`). A field that cannot take what is typed turns red and says why, and
 the dialog then cannot apply. Below the fields, **Command** shows the command line as typed. Tab moves between the tree
 and the fields.
 
@@ -135,6 +146,10 @@ Lenz connects and the program runs until a breakpoint. Then:
   id: 3>`), in italics in a muted blue, as RubyMine's inline debugger does (up to 40 lines above, four values a line), and so does the caret's
   line anywhere in the stopped frame's file, like inline blame (eight values). The values are the frame's now, not
   when that line ran. **Show Values Inline** (Debug menu, remembered) turns them off and on;
+- Lenz comes forward, as RubyMine does, so a stop is seen while the browser that sent the request has the screen: the
+  desktop window comes to the front; a terminal, which cannot raise its window, rings its bell and sends a desktop
+  notification (OSC 9 and 777: iTerm2, kitty, WezTerm, foot, Ghostty and others). **Bring Lenz Forward on Breakpoint**
+  (Debug menu, remembered) turns it off;
 - resting the pointer on a variable shows its value and type in a popup, also with Documentation on Hover off, and
   **Quick Documentation** (Ctrl+Q in the desktop app, the command menu in a terminal) does the same at the caret.
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a

@@ -31,8 +31,37 @@ pub enum FieldId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldInput {
     Text,
-    /// Text, with values to choose from (Alt+Down, or the field's ▾).
+    /// Text, with values to choose from (Alt+Down, or the field's ▾ opens their list).
     Choice(&'static [&'static str]),
+    /// A folder of the project, typed or chosen from the project's folders (Alt+Down, or the field's folder button).
+    Folder,
+}
+
+/// One value a field's list offers: what it sets, what the list says, and how far in (a folder under its parent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldOption {
+    pub value: String,
+    pub label: String,
+    pub depth: u16,
+}
+
+/// The list open under a field: its values, the one highlighted, and what is typed to narrow it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picker {
+    pub field: FieldId,
+    options: Vec<FieldOption>,
+    pub at: usize,
+    pub filter: String,
+}
+
+impl Picker {
+    /// The values shown: all, or those whose value holds what is typed (shown by their whole path then).
+    pub fn shown(&self) -> Vec<FieldOption> {
+        let filter = self.filter.trim().to_lowercase();
+        if filter.is_empty() { return self.options.clone() }
+        self.options.iter().filter(|o| o.value.to_lowercase().contains(&filter))
+            .map(|o| FieldOption { label: if o.value.is_empty() { o.label.clone() } else { o.value.clone() }, depth: 0, ..o.clone() }).collect()
+    }
 }
 
 /// A field as shown: its label, its text, and what is wrong with it.
@@ -98,6 +127,15 @@ pub enum DialogCommand {
     ImportRubyMine,
     /// Close it and open the file itself.
     OpenFile,
+    /// Open the list of field `id`'s values under it (a choice's, or the project's folders).
+    OpenPicker(FieldId),
+    /// Highlight row `n` of the open list.
+    PickerSelect(usize),
+    /// Narrow the open list to what is typed.
+    PickerFilter(String),
+    /// Set the field to row `n` of the open list (the highlighted one when `None`), and close it.
+    PickerChoose(Option<usize>),
+    ClosePicker,
 }
 
 #[derive(Clone, Debug)]
@@ -122,9 +160,13 @@ pub struct RunDialog {
     pub error: Option<String>,
     /// What the last Apply or Import did.
     pub notice: Option<String>,
+    /// The list open under a field.
+    pub picker: Option<Picker>,
 }
 
 const ENVIRONMENTS: &[&str] = &["development", "test", "production"];
+/// The most folders the working directory's list offers.
+const PICKER_FOLDERS: usize = 2000;
 
 impl Entry {
     fn of(c: &Configuration) -> Self {
@@ -245,7 +287,7 @@ impl RunDialog {
     fn new(list: &[Configuration]) -> Self {
         let entries: Vec<Entry> = list.iter().filter(|c| c.origin != Origin::CurrentFile).map(Entry::of).collect();
         let selected = (!entries.is_empty()).then_some(0);
-        Self { entries, removed: Vec::new(), selected, error: None, notice: None }
+        Self { entries, removed: Vec::new(), selected, error: None, notice: None, picker: None }
     }
 
     /// The selected configuration's index.
@@ -280,7 +322,7 @@ impl RunDialog {
             id,
             label: Entry::label(e.kind, id),
             value: e.text(id).to_owned(),
-            input: if id == FieldId::Environment { FieldInput::Choice(ENVIRONMENTS) } else { FieldInput::Text },
+            input: match id { FieldId::Environment => FieldInput::Choice(ENVIRONMENTS), FieldId::Cwd => FieldInput::Folder, _ => FieldInput::Text },
             placeholder: Entry::placeholder(e.kind, id),
             error: e.error(id),
         }).collect()
@@ -358,6 +400,8 @@ impl Session {
             return repaint;
         }
         let Some(d) = self.state.run_dialog.as_mut() else { return Effect::default() };
+        // Anything else done in the dialog closes a field's open list.
+        if !matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_) | DialogCommand::PickerChoose(_) | DialogCommand::ClosePicker) { d.picker = None }
         d.notice = None;
         match command {
             DialogCommand::Open(_) => {}
@@ -399,6 +443,54 @@ impl Session {
                     e.changed = true;
                 }
             },
+            DialogCommand::OpenPicker(id) => if let Some(i) = d.selected() {
+                let current = d.entries[i].text(id).trim().to_owned();
+                let options: Vec<FieldOption> = match id {
+                    // The usual three, then the app's own (config/environments/staging.rb).
+                    FieldId::Environment => {
+                        let mut names: Vec<String> = ENVIRONMENTS.iter().map(|s| (*s).to_owned()).collect();
+                        let mut more: Vec<String> = std::fs::read_dir(root.join("config/environments")).into_iter().flatten().flatten()
+                            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".rb").map(str::to_owned)).filter(|n| !names.contains(n)).collect();
+                        more.sort();
+                        names.extend(more);
+                        names.into_iter().map(|n| FieldOption { label: n.clone(), value: n, depth: 0 }).collect()
+                    }
+                    // The project folder, then its folders as a tree (those the project's index holds: ignored ones never).
+                    FieldId::Cwd => {
+                        // Each folder once, with the folders above it (a tree has no gaps), in the tree's order.
+                        let mut dirs: std::collections::BTreeSet<Vec<String>> = std::collections::BTreeSet::new();
+                        for dir in self.state.project.as_ref().into_iter().flat_map(|p| p.dirs()) {
+                            let parts: Vec<String> = dir.split('/').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                            for n in 1..=parts.len() { dirs.insert(parts[..n].to_vec()); }
+                            if dirs.len() >= PICKER_FOLDERS { break }
+                        }
+                        std::iter::once(FieldOption { value: String::new(), label: "the project folder".into(), depth: 0 })
+                            .chain(dirs.into_iter().take(PICKER_FOLDERS).map(|parts| FieldOption {
+                                value: parts.join("/"),
+                                label: parts.last().cloned().unwrap_or_default(),
+                                depth: parts.len() as u16,
+                            })).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if !options.is_empty() {
+                    let at = options.iter().position(|o| o.value == current).unwrap_or(0);
+                    if let Some(d) = self.state.run_dialog.as_mut() { d.picker = Some(Picker { field: id, options, at, filter: String::new() }) }
+                }
+            },
+            DialogCommand::PickerSelect(n) => if let Some(p) = d.picker.as_mut() { p.at = n.min(p.shown().len().saturating_sub(1)) },
+            DialogCommand::PickerFilter(text) => if let Some(p) = d.picker.as_mut() { p.filter = text; p.at = 0 },
+            DialogCommand::PickerChoose(n) => if let Some(p) = d.picker.take() {
+                let shown = p.shown();
+                if let (Some(o), Some(i)) = (shown.get(n.unwrap_or(p.at)), d.selected()) {
+                    let e = &mut d.entries[i];
+                    if e.text(p.field) != o.value {
+                        if o.value.is_empty() { e.texts.remove(&p.field); } else { e.texts.insert(p.field, o.value.clone()); }
+                        e.changed = true;
+                    }
+                }
+            },
+            DialogCommand::ClosePicker => d.picker = None,
             DialogCommand::Cycle(id, forward) => if let Some(i) = d.selected() && id == FieldId::Environment {
                 let e = &mut d.entries[i];
                 let at = ENVIRONMENTS.iter().position(|v| *v == e.text(id).trim());
@@ -465,9 +557,13 @@ impl Session {
             return repaint;
         }
         let launch = d.selected().and_then(|i| d.entries[i].config().ok());
-        if d.changed() && let Err(e) = self.apply_run_dialog(root) {
-            if let Some(d) = self.state.run_dialog.as_mut() { d.error = Some(e) }
-            return repaint;
+        if d.changed() {
+            if let Err(e) = self.apply_run_dialog(root) {
+                if let Some(d) = self.state.run_dialog.as_mut() { d.error = Some(e) }
+                return repaint;
+            }
+            // The top bar's list and choice follow what was written.
+            self.reread_run_names();
         }
         match button {
             DialogButton::Apply => repaint,

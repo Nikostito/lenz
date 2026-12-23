@@ -76,6 +76,9 @@ fn button_icon(id: CommandId) -> Option<char> {
         CommandId::GitBranches => glyphs::GIT_BRANCH,
         CommandId::LocateFile => glyphs::TARGET,
         CommandId::SplitRight => glyphs::SPLIT_HORIZONTAL,
+        CommandId::RunSelectedConfiguration => glyphs::PLAY,
+        CommandId::DebugSelectedConfiguration => glyphs::BUG,
+        CommandId::StopLaunch => glyphs::STOP,
         #[cfg(feature = "ai")]
         CommandId::ShowAgentPanel => glyphs::SPARKLE,
         _ => return None,
@@ -133,6 +136,26 @@ impl ReaderView {
             let (id, enabled) = fits(CommandId::ShowAgentPanel);
             bar.buttons.push((right - icon_button(), right, id, enabled, String::new()));
             right -= icon_button() + gap;
+        }
+        // The run widget, as RubyMine's: the configuration Run and Debug start (a list to choose another), Run,
+        // Debug, and Stop while something runs; it gives way first in a narrow window.
+        if self.width >= 720.0 * k && self.session.state().project().is_some() && !self.session.state().hidden(CommandId::RunSelectedConfiguration) {
+            let running = self.session.disabled(CommandId::StopLaunch).is_none();
+            for id in [running.then_some(CommandId::StopLaunch), Some(CommandId::DebugSelectedConfiguration), Some(CommandId::RunSelectedConfiguration)].into_iter().flatten() {
+                let (id, enabled) = fits(id);
+                bar.buttons.push((right - icon_button(), right, id, enabled, String::new()));
+                right -= icon_button() + gap;
+            }
+            let name = self.session.state().run_selected().unwrap_or("Add Configuration…");
+            let around = (2.0 * ui::BUTTON_PAD + ui::ICON_GAP + 14.0) * k;
+            let room = (right - x - 380.0 * k - around).min(220.0 * k);
+            let label = self.ui.fit(name, ui_size(), false, room).into_owned();
+            if room > 40.0 * k && !label.is_empty() {
+                let w = around + self.ui.width(&label, ui_size(), false);
+                let (id, enabled) = fits(CommandId::ChooseRunConfiguration);
+                bar.buttons.push((right - w, right, id, enabled, label));
+                right -= w + 6.0 * k;
+            }
         }
         // In the middle of the window, or of the room left where the sides reach past it.
         let (from, to) = (x + 10.0 * k, right - 10.0 * k);
@@ -477,6 +500,24 @@ impl Bars {
             #[cfg(not(feature = "ai"))]
             let on = false;
             let hover = self.hover == Some(*id);
+            // The run widget's configuration: its name and a chevron, as it opens a list.
+            if *id == CommandId::ChooseRunConfiguration {
+                let (bh, text) = (ui_scale(ui::BUTTON_H), self.ui.width(label, ui_size(), false));
+                if hover { ui::round(window, x0 + from, y0 + (h - bh) / 2.0, text + (2.0 * ui::BUTTON_PAD + ui::ICON_GAP + 14.0) * k, bh, 5.0, c.hover); }
+                let at = x0 + from + ui::BUTTON_PAD * k;
+                self.ui.text(window, cx, at, y0, h, label, ui_size(), false, if *enabled { c.ink.strong } else { c.ink.disabled });
+                self.ui.icon(window, cx, at + text + ui::ICON_GAP * k, y0, h, glyphs::CHEVRON_DOWN, 14.0 * k, c.ink.secondary);
+                continue;
+            }
+            // Run and Debug in the green of things added, Stop in the error's red, as the run widgets of IDEs.
+            if matches!(id, CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration | CommandId::StopLaunch) && let Some(glyph) = button_icon(*id) {
+                let (side, icon) = (icon_button(), ui_scale(16.0));
+                if hover && *enabled { ui::round(window, x0 + from, y0 + (h - side) / 2.0, side, side, 5.0, c.hover); }
+                let tone = if *id == CommandId::StopLaunch { p.error } else { p.status[0] };
+                let color = if *enabled { p.readable_on(tone, c.bar) } else { c.ink.disabled };
+                self.ui.icon(window, cx, x0 + from + (side - icon) / 2.0, y0, h, glyph, icon, color);
+                continue;
+            }
             let Some(glyph) = button_icon(*id) else { continue };
             if label.is_empty() { self.icon(window, cx, x0 + from, y0, h, glyph, *enabled, on, hover); continue; }
             // The branch: its icon, its name, and a chevron, as it opens a list.

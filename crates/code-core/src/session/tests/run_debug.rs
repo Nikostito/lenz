@@ -855,3 +855,44 @@ fn the_top_bar_runs_the_chosen_configuration_and_its_chooser_lists_them_with_edi
     assert_eq!(s.state().terminal().active().map(|t| t.label().to_owned()).as_deref(), Some("App"));
     settle(&mut s, |s| s.state().messages.iter().any(|m| m.starts_with("App ended")));
 }
+
+#[test]
+fn a_fields_list_offers_the_apps_environments_and_the_projects_folders_and_sets_the_chosen_one() {
+    use crate::session::{FieldId, FieldInput};
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    std::fs::create_dir_all(d.path().join("config/environments")).unwrap();
+    std::fs::write(d.path().join("config/environments/staging.rb"), "").unwrap();
+    std::fs::write(d.path().join(crate::run_config::FILE), "[[configuration]]\nname = \"Web\"\nkind = \"rails-server\"\n").unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT), ("engines/billing/lib/b.rb", "")], "app/x.rb");
+    settle(&mut s, |s| s.state().project().is_some_and(|p| p.dirs().any(|d| d == "engines/billing/lib")));
+    s.dispatch(Command::RunDialog(DialogCommand::Open(Some("Web".into()))));
+    assert!(matches!(field(&s, FieldId::Cwd).input, FieldInput::Folder));
+    // The environments: the usual three, then the app's own.
+    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Environment)));
+    let shown = |s: &Session| dialog(s).picker.as_ref().map(|p| p.shown().into_iter().map(|o| (o.label, o.depth)).collect::<Vec<_>>()).unwrap_or_default();
+    assert_eq!(shown(&s).into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["development", "test", "production", "staging"]);
+    s.dispatch(Command::RunDialog(DialogCommand::PickerChoose(Some(3))));
+    assert_eq!(field(&s, FieldId::Environment).value, "staging");
+    assert!(dialog(&s).picker.is_none(), "choosing closes the list");
+    // The folders: the project first, then its folders as a tree; typing narrows them to paths.
+    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Cwd)));
+    let rows = shown(&s);
+    assert_eq!(rows.first(), Some(&("the project folder".to_owned(), 0)));
+    assert!(rows.contains(&("billing".to_owned(), 2)) && rows.contains(&("lib".to_owned(), 3)), "{rows:?}");
+    // Each once, its parents first (engines has no file of its own), in the tree's order.
+    let values: Vec<String> = dialog(&s).picker.as_ref().unwrap().shown().into_iter().map(|o| o.value).collect();
+    let mut unique = values.clone();
+    unique.dedup();
+    assert_eq!(unique, values, "each folder once");
+    let at: Vec<usize> = ["engines", "engines/billing", "engines/billing/lib"].iter().map(|c| values.iter().position(|v| v == c).expect("listed")).collect();
+    assert!(at.windows(2).all(|w| w[1] == w[0] + 1), "a parent right before its child: {values:?}");
+    s.dispatch(Command::RunDialog(DialogCommand::PickerFilter("billing/l".into())));
+    assert_eq!(shown(&s), [("engines/billing/lib".to_owned(), 0)]);
+    s.dispatch(Command::RunDialog(DialogCommand::PickerChoose(None)));
+    assert_eq!(field(&s, FieldId::Cwd).value, "engines/billing/lib");
+    // Anything else done closes an open list.
+    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Cwd)));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Port, "3001".into())));
+    assert!(dialog(&s).picker.is_none());
+}
