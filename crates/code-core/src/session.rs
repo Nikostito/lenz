@@ -73,7 +73,7 @@ pub use test_runs::RunScope;
 #[path = "session/run_debug.rs"]
 mod run_debug;
 mod run_dialog;
-pub use run_debug::{DebugCommand, DebugMark, DebugSession, DebugTool, DebugTab, EvaluateWindow, PaneRow, VarSource};
+pub use run_debug::{DebugCommand, DebugMark, DebugSession, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
 pub use run_dialog::{DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
@@ -445,6 +445,7 @@ pub enum Command {
     SetStickyScroll(bool),
     /// Show the path and the declarations at the caret above each pane's text (remembered).
     SetBreadcrumbs(bool),
+    SetToolWindowBar(bool),
     /// Show the ↑/↓ hierarchy markers beside declarations (remembered).
     SetHierarchyMarkers(bool),
     /// Click the active tab's hierarchy marker on 0-based `line`: ↑ (`up`) is Go to Super, ↓ lists the subtypes or
@@ -726,6 +727,8 @@ pub enum Command {
     /// A stop brings Lenz forward (the desktop window to the front; a terminal's bell and notification).
     SetFocusOnBreakpoint(bool),
     SetBreakpointsMuted(bool),
+    /// Show the tool window at the bottom, or hide it when it shows there (the left stripe's buttons).
+    ToggleToolWindow(ToolWindow),
     /// The condition (`None`: none) of the breakpoint on the active file's caret line, adding one there if needed.
     SetBreakpointCondition(Option<String>),
     /// Make the caret line's breakpoint a logpoint printing this (`None`: a breakpoint again), adding one if needed.
@@ -950,6 +953,8 @@ pub enum CommandId {
     StickyScroll,
     /// The path and declarations bar above each pane's text; remembered.
     Breadcrumbs,
+    /// The tool window buttons at the window's left edge (Terminal, Run, Debug); remembered.
+    ToolWindowBar,
     /// The ↑/↓ markers beside types and methods that extend, override or are overridden; remembered.
     HierarchyMarkers,
     /// Give the keys to the focused pane's breadcrumb bar (Ctrl+Shift+.).
@@ -1248,6 +1253,8 @@ pub enum CommandId {
     CopyDebugValue,
     MuteBreakpoints,
     ViewBreakpoints,
+    ShowRunWindow,
+    ShowDebugWindow,
     SelectThread,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
@@ -1405,7 +1412,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 373] = [
+    pub const ALL: [CommandId; 376] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1439,6 +1446,7 @@ impl CommandId {
         Self::RankNearbyFiles,
         Self::StickyScroll,
         Self::Breadcrumbs,
+        Self::ToolWindowBar,
         Self::HierarchyMarkers,
         Self::FocusBreadcrumbs,
         Self::Outline,
@@ -1564,6 +1572,8 @@ impl CommandId {
         Self::CopyDebugValue,
         Self::MuteBreakpoints,
         Self::ViewBreakpoints,
+        Self::ShowRunWindow,
+        Self::ShowDebugWindow,
         Self::SelectThread,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
@@ -1832,6 +1842,7 @@ impl CommandId {
             Self::VimMode => "Vim Editing",
             Self::StickyScroll => "Sticky Scroll",
             Self::Breadcrumbs => "Breadcrumbs",
+            Self::ToolWindowBar => "Tool Window Bar",
             Self::HierarchyMarkers => "Hierarchy Markers",
             Self::FocusBreadcrumbs => "Focus Breadcrumbs",
             Self::Outline => "File Outline",
@@ -2079,6 +2090,8 @@ impl CommandId {
             Self::CopyDebugValue => "Copy Value",
             Self::MuteBreakpoints => "Mute Breakpoints",
             Self::ViewBreakpoints => "View Breakpoints",
+            Self::ShowRunWindow => "Show / Hide Run",
+            Self::ShowDebugWindow => "Show / Hide Debug",
             Self::SelectThread => "Select Thread…",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
@@ -3517,10 +3530,13 @@ impl State {
         self.agent_share(if wider { columns + 4 } else { columns - 4 })
     }
     /// Which panels of terminals show at the bottom: side by side, or the one used last in a narrow or low window.
-    pub fn bottom_panels(&self, tall: bool) -> [bool; 2] {
-        if self.agent_dock().is_some() { return [self.terminal.view(crate::terminal::Panel::Shells).shown(), false]; }
+    pub fn bottom_panels(&self, tall: bool) -> [bool; 3] {
+        use crate::terminal::Panel;
+        // The Run tab of a debugged program shows in the Debug window, not here.
+        let run = self.terminal.view(Panel::Run).shown() && !self.run_hosted();
+        if self.agent_dock().is_some() { return [self.terminal.view(Panel::Shells).shown(), false, run]; }
         let both = tall && self.terminal.columns >= crate::terminal::BOTH_COLUMNS;
-        crate::terminal::Panel::ALL.map(|panel| self.terminal.visible(panel, both))
+        Panel::ALL.map(|panel| self.terminal.visible(panel, both) && (panel != Panel::Run || run))
     }
 
     pub fn annotation_cols(&self, tab: &Tab) -> usize {
@@ -3771,6 +3787,7 @@ impl State {
             CommandId::VimMode => Some(self.settings.vim_enabled),
             CommandId::StickyScroll => Some(self.settings.sticky_scroll),
             CommandId::Breadcrumbs => Some(self.settings.breadcrumbs),
+            CommandId::ToolWindowBar => Some(self.settings.tool_window_bar),
             CommandId::HierarchyMarkers => Some(self.settings.hierarchy_markers),
             CommandId::DocumentationOnHover => Some(self.settings.documentation_on_hover),
             CommandId::AutoCompletion => Some(self.settings.auto_completion),
@@ -3789,6 +3806,8 @@ impl State {
             CommandId::InlineValues => Some(self.settings.inline_values),
             CommandId::FocusOnBreakpoint => Some(self.settings.focus_on_breakpoint),
             CommandId::MuteBreakpoints => Some(self.breakpoints_muted),
+            CommandId::ShowRunWindow => Some(self.bottom_panels(true)[crate::terminal::Panel::Run as usize]),
+            CommandId::ShowDebugWindow => Some(self.debug_window_shown()),
             CommandId::RankNearbyFiles => Some(self.settings.rank_nearby_files),
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit => {
                 let indent = self.project_preferences()?.indent;
@@ -3909,6 +3928,8 @@ impl State {
 
     /// Bring Lenz Forward on Breakpoint is on.
     pub fn focus_on_breakpoint(&self) -> bool { self.settings.focus_on_breakpoint }
+    /// Whether the tool window buttons stand at the window's left edge (Tool Window Bar).
+    pub fn tool_window_bar(&self) -> bool { self.settings.tool_window_bar }
 
     pub fn inline_values(&self) -> bool {
         self.settings.inline_values
@@ -4829,7 +4850,7 @@ impl Session {
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
             CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
-            CommandId::TallerTerminal | CommandId::ShorterTerminal => (self.state.bottom_panels(true) == [false; 2]).then_some("The terminal is hidden"),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => (self.state.bottom_panels(true) == [false; 3]).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
                 (None, _) => Some("The file panel is not split"),
                 (_, None) => Some("No tab is open"),
@@ -4893,7 +4914,7 @@ impl Session {
                 Some((t, _)) if matches!(self.state.view(t.id).and_then(|v| v.rendering()), Some(Rendering::Preview(_) | Rendering::Pending)) => Some("The preview wraps already; Ctrl+Shift+V shows the source"),
                 _ => None,
             },
-            CommandId::StickyScroll | CommandId::Breadcrumbs | CommandId::HierarchyMarkers | CommandId::PersistentIndex => None,
+            CommandId::StickyScroll | CommandId::Breadcrumbs | CommandId::ToolWindowBar | CommandId::HierarchyMarkers | CommandId::PersistentIndex => None,
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit | CommandId::FormatOnSave => {
                 self.state.project.is_none().then_some("Open a folder to choose its editing preferences")
             }
@@ -5006,7 +5027,7 @@ impl Session {
             | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
             | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
-            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
+            | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::ShowRunWindow | CommandId::ShowDebugWindow | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
             | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::SelectThread => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
@@ -6739,6 +6760,11 @@ impl Session {
                 self.state.settings.sticky_scroll = on;
                 self.settings_changed_declarations()
             }
+            Command::SetToolWindowBar(on) => {
+                self.state.settings.tool_window_bar = on;
+                self.save_settings();
+                Effect { repaint: true, ..Effect::default() }
+            }
             Command::SetBreadcrumbs(on) => {
                 self.state.settings.breadcrumbs = on;
                 self.settings_changed_declarations()
@@ -7448,6 +7474,7 @@ impl Session {
                 Effect { repaint: true, ..Effect::default() }
             }
             Command::SetBreakpointsMuted(on) => self.set_breakpoints_muted(on),
+            Command::ToggleToolWindow(tool) => self.toggle_tool_window(tool),
             Command::SetFocusOnBreakpoint(on) => {
                 self.state.settings.focus_on_breakpoint = on;
                 self.save_settings();
@@ -13265,6 +13292,8 @@ struct Settings {
     inline_values: bool,
     /// A stop brings Lenz forward, as RubyMine's "Focus application on breakpoint".
     focus_on_breakpoint: bool,
+    /// The tool window buttons at the window's left edge.
+    tool_window_bar: bool,
     vim_enabled: bool,
     /// The enclosing declarations stay pinned at the top of each pane.
     sticky_scroll: bool,
@@ -13306,7 +13335,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, canvas_sheet: false, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, debug_exceptions: false, inline_values: true, focus_on_breakpoint: true, tool_window_bar: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, path: Vec::new(), keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 

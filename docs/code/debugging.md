@@ -119,18 +119,20 @@ shows as not set and says why. **Enable / Disable Breakpoint** keeps a breakpoin
 ![Lenz Code in a dark theme, paused after Step Over in a Rails controller: the breakpoint's line 10 tinted red, the stopped line 11 tinted blue, inline values after the lines above, the heading "Paused after a step" with buttons and their keys, the stack with each method before its dimmed place, a watch, the local variables with the return value, and the Rails log below](../images/code-debugger.png)
 
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
-runner's own command under the debugger and still records the test's result). The program starts in the Run tab;
-Lenz connects and the program runs until a breakpoint. Then:
+runner's own command under the debugger and still records the test's result). The program starts in the **Run**
+panel, apart from your own terminals; Lenz connects and the program runs until a breakpoint. Then:
 
 - the editor opens the stopped line, its whole width tinted blue (a breakpoint's line is tinted red), and the
-  **debug view** opens in the results panel, laid out as RubyMine's debugger. Its heading says what happened in plain
+  **Debug window** opens at the bottom, laid out as RubyMine's debugger: one window, its parts in tabs instead of
+  panels stacked on each other. Its heading says what happened in plain
   words and where: *Paused at a breakpoint · PostsController#index · posts_controller.rb:10* (or *Paused after a
   step*, *Paused on an exception: …*, *Running*, *Ended (exit code 0)*). On the left the thread shown (Enter or a
   click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method first and
   its place dimmed after it (a gem's name before its file: `actionpack · rendering.rb:199`; Ruby's own `ruby · …`),
-  frames outside the project dimmed whole (Enter or a click on one shows its variables and opens its line); on the
-  right the tabs **Threads & Variables**, **Console** and **Breakpoints** (Alt+1, Alt+2,
-  Alt+3, or a click);
+  frames outside the project dimmed whole (Enter or a click on one shows its variables and opens its line), and beside
+  them the variables. A row of tabs under the heading switches the window: **Threads & Variables** (the frames and the
+  variables), **Console**, **Breakpoints** and **Output**, the program's own terminal (the Rails log, and the place
+  to type into a Rails console) (Alt+1…Alt+4, or a click). Console, Breakpoints and Output take the whole window;
 - at the top of the variables, the **evaluate line**: type an expression and Enter evaluates it in the selected frame,
   its answer the first row, a tree to open (`= user {User} #<User id: 3>`); Shift+Enter (Alt+Enter in a terminal) adds
   it as a watch instead. Below it the watches (◉), each a tree to open too, then the frame's scopes (locals with their
@@ -204,6 +206,17 @@ environment, which is how a server started by `bin/dev` (Foreman) is debugged: p
 
 **Stop** ends a debugged program through the debugger (no question asked). The debug view stays after the program
 ends, with its console, until the next Debug; **Show Debugger** brings it back after another list replaced it.
+
+## Tool windows
+
+As in RubyMine, the windows at the bottom take turns there instead of stacking: the **Terminal** (your shells, as
+many tabs as you open, each its own), **Run** (the programs Lenz starts: Run configurations and test runs) and
+**Debug**. Showing one hides the others; the Debug window shows its program's output on its Output tab, so a debugged
+program's log is never a second panel. The **tool window bar** at the window's left edge has a button for each, the
+Explorer at its top: a click shows that window, a second click hides it, the one showing is filled, and the pointer
+on one names it and its keys. **Show / Hide Run** and **Show / Hide Debug** do the same from the menus and Find
+Action, and **Tool Window Bar** (View menu, remembered) turns the bar off. A terminal draws the bar as a column of
+signs from 100 columns on and names the one under the pointer beside it.
 
 ## Requirements and limits
 

@@ -3658,7 +3658,8 @@ impl App {
             self.drag = None;
             return;
         }
-        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && y + 1 == self.layout.results.y && self.layout.results.height > 0
+        // The results panel's heading (above the Debug window's tabs too) drags its height.
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && y == self.layout.results_panel.y && self.layout.results_panel.height > 0
             && x >= self.layout.reading.x && x < self.layout.reading.right() && !self.layout.controls.iter().any(|(_, c)| c.contains(point))
         {
             let main = self.layout.reading.union(self.layout.results);
@@ -3726,7 +3727,10 @@ impl App {
                 .and_then(|_| self.layout.find_marks.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id));
             self.find_hover = find_hover;
             self.breakpoint_hover = if self.modal.is_none() { self.breakpoint_target(x, y) } else { None };
-            self.tool_hover = if self.modal.is_none() { self.layout.controls.iter().find(|(id, r)| r.contains(point) && code_core::session::DebugTool::of(*id).is_some()).map(|(id, _)| *id) } else { None };
+            self.tool_hover = if self.modal.is_none() {
+                self.layout.controls.iter().find(|(id, r)| r.contains(point) && code_core::session::DebugTool::of(*id).is_some()).map(|(id, _)| *id)
+                    .or_else(|| self.layout.stripe.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id))
+            } else { None };
             self.hover_at(x, y);
             return;
         }

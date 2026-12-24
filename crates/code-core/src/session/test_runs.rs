@@ -409,7 +409,7 @@ impl Session {
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd.clone(), label: plan.label.clone() };
         // The run shows in the terminal panel; the keys stay where they were, as in other editors' test runners.
         let keys = self.state.terminal.focused().then(|| self.state.terminal.active().map(|t| (t.id(), t.panel()))).flatten();
-        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
+        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE, crate::terminal::Panel::Run) {
             Ok(started) => started,
             Err(why) => return self.run_refused(&why),
         };

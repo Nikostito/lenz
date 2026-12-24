@@ -23,6 +23,8 @@ pub(crate) struct DebugPaneGeometry {
     pub evaluate: Option<Rect>,
     pub rows: Vec<(Rect, usize, u16)>,
     pub area: Rect,
+    /// The tabs' row across the Debug window.
+    pub tab_row: Rect,
     /// The tabs include Frames: one column.
     pub narrow: bool,
 }
@@ -64,7 +66,7 @@ impl App {
         if !self.debug_shown() { return false }
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         if alt && let KeyCode::Char(c @ '1'..='4') = key.code {
-            let tabs: Vec<DebugTab> = DebugTab::ALL.into_iter().filter(|t| *t != DebugTab::Frames || self.layout.debug_pane.narrow).collect();
+            let tabs: Vec<DebugTab> = self.session.state().debug_tabs(!self.layout.debug_pane.narrow);
             if let Some(t) = tabs.get(c as usize - '1' as usize) { self.debug(DebugCommand::Tab(*t)) }
             return true;
         }
@@ -125,9 +127,10 @@ impl App {
     pub(crate) fn debug_pane_click(&mut self, x: u16, y: u16, double: bool) -> bool {
         let at = ratatui::layout::Position::new(x, y);
         let g = &self.layout.debug_pane;
-        if !self.debug_shown() || !g.area.contains(at) { return false }
+        if !self.debug_shown() || !(g.area.contains(at) || g.tab_row.contains(at)) { return false }
         self.focus = Focus::Results;
         if let Some((_, t)) = g.tabs.iter().find(|(r, _)| r.contains(at)) { let t = *t; self.debug(DebugCommand::Tab(t)); return true }
+        if g.tab_row.contains(at) { return true }
         if let Some(r) = g.evaluate.filter(|r| r.contains(at)) {
             self.debug_focus = DebugFocus::Evaluate;
             let text = self.session.state().debug().map(|d| d.evaluate.clone()).unwrap_or_default();

@@ -942,3 +942,56 @@ fn mute_breakpoints_sends_none_while_on_dims_them_and_copy_value_copies_the_whol
     s.dispatch(Command::Debug(DebugCommand::PaneSelect(row)));
     assert!(matches!(s.action(CommandId::CopyDebugValue), crate::actions::CatalogAction::Command(Command::CopyText(v)) if v == "12"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_run_apart_from_the_shells_and_the_terminal_run_and_debug_windows_take_turns_at_the_bottom() {
+    use crate::session::ToolWindow;
+    use crate::terminal::{Command as T, Panel};
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with_fake_rdbg(d.path());
+    let bottom = |s: &Session| s.state().bottom_panels(true);
+    // A shell first, then Debug: the program goes to the Run panel, not among the shells, and its output shows in the
+    // Debug window (its Output tab), which takes the bottom from the Terminal.
+    s.dispatch(Command::Terminal(T::New));
+    assert_eq!(bottom(&s), [true, false, false]);
+    s.dispatch(Command::Launch { name: "App".into(), debug: true });
+    wait(&mut s, "the debug session", |s| s.state().debug().is_some());
+    assert_eq!(s.state().terminal().view(Panel::Shells).tabs().count(), 1, "the user's shell alone");
+    assert_eq!(s.state().terminal().view(Panel::Run).tabs().map(|t| t.label().to_owned()).collect::<Vec<_>>(), ["Debug App"]);
+    assert!(s.state().run_hosted() && s.state().debug_window_shown());
+    assert_eq!(bottom(&s), [false, false, false], "the Debug window holds the bottom; its program's tab is inside it");
+    assert!(s.state().debug_tabs(true).contains(&DebugTab::Output) && !s.state().debug_tabs(true).contains(&DebugTab::Frames));
+    assert_eq!(s.state().tool_windows().into_iter().filter(|(t, _)| *t != ToolWindow::Agents).collect::<Vec<_>>(), [(ToolWindow::Terminal, false), (ToolWindow::Debug, true)]);
+    // The Terminal's button: the shells come back and the Debug window gives way; the Debug button brings it back.
+    let c = match s.action(CommandId::ShowTerminal) { crate::actions::CatalogAction::Command(c) => c, other => panic!("{other:?}") };
+    s.dispatch(c);
+    assert!(!s.state().debug_window_shown() && bottom(&s) == [true, false, false]);
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Debug));
+    assert!(s.state().debug_window_shown() && bottom(&s) == [false, false, false]);
+    assert!(s.state().terminal().view(Panel::Run).shown(), "the hosted output can be drawn");
+    // Going to the program's tab (Run's button, or the tab itself) is its Output tab in the Debug window.
+    s.dispatch(Command::Debug(DebugCommand::Tab(DebugTab::Variables)));
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Run));
+    assert_eq!(s.state().debug().unwrap().tab, DebugTab::Output);
+    assert!(s.state().debug_window_shown());
+    // Its button again hides it.
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Debug));
+    assert!(!s.state().debug_window_shown() && bottom(&s) == [false, false, false]);
+    s.dispatch(Command::StopLaunch);
+    wait(&mut s, "the debugger's end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
+    s.dispatch(Command::StopLaunch);
+    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
+    // A plain Run reuses the Run tab, apart from the debugger: the Run panel shows at the bottom and the Debug window
+    // gives way; Run appears among the stripe's buttons.
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Debug));
+    s.dispatch(Command::Launch { name: "App".into(), debug: false });
+    assert!(!s.state().run_hosted() && !s.state().debug_window_shown());
+    assert_eq!(bottom(&s), [false, false, true]);
+    assert!(s.state().tool_windows().contains(&(ToolWindow::Run, true)));
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Run));
+    assert_eq!(bottom(&s), [false, false, false]);
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Terminal));
+    assert_eq!(bottom(&s), [true, false, false], "the shell is still there");
+}

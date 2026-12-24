@@ -317,6 +317,7 @@ impl Session {
             CommandId::SoftWrap => Command::SetSoftWrap(!state.soft_wrap()),
             CommandId::StickyScroll => Command::SetStickyScroll(!state.sticky_scroll()),
             CommandId::Breadcrumbs => Command::SetBreadcrumbs(!state.breadcrumbs()),
+            CommandId::ToolWindowBar => Command::SetToolWindowBar(!state.tool_window_bar()),
             CommandId::Animations => Command::SetAnimations(!state.animations()),
             CommandId::CanvasSheet => Command::SetCanvasSheet(!state.canvas_sheet()),
             CommandId::HierarchyMarkers => Command::SetHierarchyMarkers(!state.hierarchy_markers()),
@@ -498,6 +499,8 @@ impl Session {
             CommandId::StopOnExceptions => Command::SetStopOnExceptions(state.setting(CommandId::StopOnExceptions) != Some(true)),
             CommandId::InlineValues => Command::SetInlineValues(state.setting(CommandId::InlineValues) != Some(true)),
             CommandId::ViewBreakpoints => Command::Debug(crate::session::DebugCommand::ViewBreakpoints),
+            CommandId::ShowRunWindow => Command::ToggleToolWindow(crate::session::ToolWindow::Run),
+            CommandId::ShowDebugWindow => Command::ToggleToolWindow(crate::session::ToolWindow::Debug),
             CommandId::MuteBreakpoints => Command::SetBreakpointsMuted(state.setting(CommandId::MuteBreakpoints) != Some(true)),
             CommandId::FocusOnBreakpoint => Command::SetFocusOnBreakpoint(state.setting(CommandId::FocusOnBreakpoint) != Some(true)),
             CommandId::EditBreakpointCondition => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Condition)),
@@ -777,7 +780,7 @@ impl CommandId {
             Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::PinTab => return G::Tabs,
             Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison => return G::Compare,
             Self::SplitRight | Self::SplitDown | Self::Unsplit | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::ToggleExplorer | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog => return G::Layout,
-            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
+            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::ToolWindowBar | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
             Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports => return G::Folding,
             Self::DocumentationOnHover | Self::AutoCompletion | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting => return G::Hints,
             Self::LocateFile | Self::RunExplorerTests | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
@@ -807,7 +810,7 @@ impl CommandId {
             | Self::NewScratch | Self::ScratchFiles | Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::Close | Self::PinTab | Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp
             | Self::ReadOnlyMode | Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison
             | Self::ResolveExternalChange => G::File,
-            Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
+            Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::ToolWindowBar | Self::HierarchyMarkers | Self::Outline
             | Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports
             | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
@@ -847,7 +850,7 @@ impl CommandId {
             | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
-            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::SelectThread => G::Debug,
+            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread => G::Debug,
             Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::CloseWindow | Self::QuitAll

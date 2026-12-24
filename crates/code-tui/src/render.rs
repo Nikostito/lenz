@@ -75,6 +75,12 @@ pub(crate) struct Geometry {
     pub evaluate: crate::evaluate_window::EvaluateGeometry,
     /// The debug view's frames list, where it is not the panel's list area (one column: below the tabs, or none).
     pub debug_list: Option<Rect>,
+    /// Where the Debug window's Output tab shows the program's terminal.
+    pub run_hosted: Option<Rect>,
+    /// The tool window stripe's buttons at the left edge, with the commands they run.
+    pub stripe: Vec<(CommandId, Rect)>,
+    /// The Run panel's cells and tabs, as the Terminal's.
+    pub run: crate::terminal::Geometry,
     pub details_copy: Rect,
     /// The commit popup's Show Diff button.
     pub details_diff: Rect,
@@ -105,10 +111,10 @@ pub(crate) struct Geometry {
 
 impl Geometry {
     pub(crate) fn panel(&self, panel: Panel) -> &crate::terminal::Geometry {
-        match panel { Panel::Shells => &self.terminal, Panel::Agents => &self.agents }
+        match panel { Panel::Shells => &self.terminal, Panel::Agents => &self.agents, Panel::Run => &self.run }
     }
     fn panel_mut(&mut self, panel: Panel) -> &mut crate::terminal::Geometry {
-        match panel { Panel::Shells => &mut self.terminal, Panel::Agents => &mut self.agents }
+        match panel { Panel::Shells => &mut self.terminal, Panel::Agents => &mut self.agents, Panel::Run => &mut self.run }
     }
     pub(crate) fn invalidate_source(&mut self) {
         for pane in &mut self.panes {
@@ -219,7 +225,7 @@ struct SourceIdentity {
     split: Option<Split>,
     explorer: bool,
     results: bool,
-    terminals: [bool; 2],
+    terminals: [bool; 3],
     rendering: SourceRendering,
     image_source: bool,
     hints: Option<Arc<code_core::decor::Hints>>,
@@ -229,7 +235,7 @@ struct SourceIdentity {
 }
 
 /// Which panels of terminals take room from the files.
-fn panels(state: &code_core::session::State) -> [bool; 2] { Panel::ALL.map(|panel| state.terminal().view(panel).shown()) }
+fn panels(state: &code_core::session::State) -> [bool; 3] { Panel::ALL.map(|panel| state.terminal().view(panel).shown()) }
 
 fn same_arc<T>(held: Option<&Arc<T>>, current: Option<&Arc<T>>) -> bool {
     match (held, current) {
@@ -590,7 +596,8 @@ impl App {
             self.sync_prompts();
             return;
         }
-        let area = self.draw_agents(frame, &mut geometry, screen, p);
+        let area = self.draw_stripe(frame, &mut geometry, screen, p);
+        let area = self.draw_agents(frame, &mut geometry, area, p);
         // A host has its own two bars, across its whole window.
         let bars = !self.session.state().plain();
         if bars { self.draw_toolbar(frame, &mut geometry, row(area, 0), p); }
@@ -806,6 +813,12 @@ impl App {
             self.draw_completion(frame, &mut geometry, p);
             self.draw_code_actions(frame, &mut geometry, p);
         }
+        // The pointer on a stripe button: its name and keys beside it, over the rest.
+        if self.modal.is_none() && let Some(id) = self.tool_hover && let Some(&(_, r)) = geometry.stripe.iter().find(|(i, _)| *i == id) {
+            let tip = format!(" {} ", self.session.find_terminal_tooltip(id));
+            let w = (tip.width() as u16).min(screen.right().saturating_sub(r.right()));
+            line(frame.buffer_mut(), Rect::new(r.right(), r.y, w, 1), &tip, style(p.fg, p.status_bg));
+        }
         self.layout = geometry;
         for command in self.source_cache.borrow_mut().finish() { self.source_redraw |= self.session.dispatch(command).repaint; }
         self.sync_prompts();
@@ -974,18 +987,46 @@ impl App {
             list_width,
             area.height.saturating_sub(1),
         );
-        // The debug view: the frames list, and its second column beside it (or, one column, a tab of its own).
+        // The Debug window, as RubyMine's: a row of tabs under its heading; Threads & Variables has the frames (the list)
+        // beside the variables, Console and Breakpoints fill the window, and Output is the program's own terminal (the
+        // Run panel's tab); one column makes Frames a tab of its own.
         if results.is_debug() {
-            if list_width < area.width {
-                for y in list.y..list.bottom() {
-                    frame.buffer_mut()[(area.x + list_width, y)].set_symbol("│").set_style(style(p.border, p.sidebar_bg));
+            use code_core::session::DebugTab;
+            let narrow = list_width >= area.width;
+            let tab_row = Rect::new(area.x, area.y + 1, area.width, u16::from(area.height > 1));
+            let tabs = self.draw_debug_tabs(frame, tab_row, narrow, p);
+            let body = Rect::new(area.x, area.y + 1 + tab_row.height, area.width, area.height.saturating_sub(1 + tab_row.height));
+            let tab = self.session.state().debug().map_or(DebugTab::Breakpoints, |d| d.tab);
+            let hosted = tab == DebugTab::Output && self.session.state().run_hosted();
+            geometry.run_hosted = None;
+            match (narrow, tab) {
+                (_, DebugTab::Output) => {
+                    self.draw_debug_pane(frame, geometry, Rect::new(body.x, body.y, 0, 0), narrow, tab_row, tabs, p);
+                    if hosted {
+                        geometry.run_hosted = Some(body);
+                        if let Some(resized) = self.draw_terminal(frame, geometry, code_core::terminal::Panel::Run, body, false, p) { self.session.dispatch(Command::Terminal(resized)); }
+                    }
+                    geometry.debug_list = Some(Rect::new(body.x, body.y, body.width, 0));
+                    return;
                 }
-                let pane = Rect::new(area.x + list_width + 1, list.y, area.width.saturating_sub(list_width + 1), list.height);
-                self.draw_debug_pane(frame, geometry, pane, false, p);
-            } else {
-                match self.draw_debug_pane(frame, geometry, list, true, p) {
-                    Some(rest) => { list = rest; geometry.debug_list = Some(rest); }
-                    None => { geometry.debug_list = Some(Rect::new(list.x, list.y, list.width, 0)); return; }
+                (false, DebugTab::Variables | DebugTab::Frames) => {
+                    list = Rect::new(body.x, body.y, list_width, body.height);
+                    for y in body.y..body.bottom() {
+                        frame.buffer_mut()[(area.x + list_width, y)].set_symbol("│").set_style(style(p.border, p.sidebar_bg));
+                    }
+                    let pane = Rect::new(area.x + list_width + 1, body.y, area.width.saturating_sub(list_width + 1), body.height);
+                    self.draw_debug_pane(frame, geometry, pane, narrow, tab_row, tabs, p);
+                    geometry.debug_list = Some(list);
+                }
+                (true, DebugTab::Frames) => {
+                    self.draw_debug_pane(frame, geometry, Rect::new(body.x, body.y, 0, 0), narrow, tab_row, tabs, p);
+                    list = body;
+                    geometry.debug_list = Some(list);
+                }
+                _ => {
+                    self.draw_debug_pane(frame, geometry, body, narrow, tab_row, tabs, p);
+                    geometry.debug_list = Some(Rect::new(body.x, body.y, body.width, 0));
+                    return;
                 }
             }
         }

@@ -168,6 +168,31 @@ pub struct DebugSession {
     pub evaluate: String,
     /// The second column's selected row.
     pub pane_at: Option<usize>,
+    /// The program's Run tab and its generation (none for a program Lenz attached to): its output is the Debug
+    /// window's Output tab.
+    pub(crate) program: Option<(crate::terminal::Id, u64)>,
+}
+
+/// The windows the left stripe switches at the bottom, as RubyMine's tool window buttons: each adapter draws its own
+/// icon for each, by an exhaustive match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolWindow {
+    Terminal,
+    Run,
+    Debug,
+    Agents,
+}
+
+impl ToolWindow {
+    /// The command its button runs: its name, keys and whether it shows come from it.
+    pub fn command(self) -> CommandId {
+        match self {
+            Self::Terminal => CommandId::ShowTerminal,
+            Self::Run => CommandId::ShowRunWindow,
+            Self::Debug => CommandId::ShowDebugWindow,
+            Self::Agents => CommandId::ShowAgentPanel,
+        }
+    }
 }
 
 /// The debug toolbar's controls, as RubyMine's, in their order: every one shown, those that cannot run now dimmed.
@@ -290,13 +315,15 @@ pub enum DebugTab {
     Variables,
     Console,
     Breakpoints,
+    /// The program's own output (its Run tab), as RubyMine's server log tab.
+    Output,
 }
 
 impl DebugTab {
-    pub const ALL: [Self; 4] = [Self::Frames, Self::Variables, Self::Console, Self::Breakpoints];
+    pub const ALL: [Self; 5] = [Self::Frames, Self::Variables, Self::Console, Self::Breakpoints, Self::Output];
 
     pub fn label(self) -> &'static str {
-        match self { Self::Frames => "Frames", Self::Variables => "Threads & Variables", Self::Console => "Console", Self::Breakpoints => "Breakpoints" }
+        match self { Self::Frames => "Frames", Self::Variables => "Threads & Variables", Self::Console => "Console", Self::Breakpoints => "Breakpoints", Self::Output => "Output" }
     }
 }
 
@@ -390,6 +417,38 @@ impl Drop for Launches {
 }
 
 impl State {
+    /// The Run tab whose program is debugged, while it is the Run panel's tab in front: the Debug window shows it (its
+    /// Output tab) and the Run panel does not show it at the bottom.
+    pub fn run_hosted(&self) -> bool {
+        let Some((id, generation)) = self.debug.as_ref().and_then(|d| d.program) else { return false };
+        self.terminal.view(crate::terminal::Panel::Run).active().is_some_and(|t| t.id() == id && t.generation() == generation)
+    }
+
+    /// The Debug window's tabs: Frames only where the window is too narrow for frames beside the variables, Output
+    /// only for a program Lenz started (not one it attached to).
+    pub fn debug_tabs(&self, two_columns: bool) -> Vec<DebugTab> {
+        let output = self.debug.as_ref().is_some_and(|d| d.program.is_some());
+        DebugTab::ALL.into_iter().filter(|t| match t { DebugTab::Frames => !two_columns, DebugTab::Output => output, _ => true }).collect()
+    }
+
+    /// Whether the Debug window shows at the bottom.
+    pub fn debug_window_shown(&self) -> bool {
+        self.results.as_ref().is_some_and(|r| r.is_debug() && !r.hidden)
+    }
+
+    /// The stripe's buttons, top to bottom, each with whether its window shows: the Terminal always, Run once
+    /// something ran outside the debugger, Debug once something was debugged (or has breakpoints), the agents' panel
+    /// with AI Features on.
+    pub fn tool_windows(&self) -> Vec<(ToolWindow, bool)> {
+        let run = self.terminal.view(crate::terminal::Panel::Run).tabs().next().is_some() && !self.run_hosted();
+        let debug = self.debug.is_some() || self.results.as_ref().is_some_and(|r| r.is_debug());
+        let mut tools = vec![(ToolWindow::Terminal, self.terminal.view(crate::terminal::Panel::Shells).shown())];
+        if run { tools.push((ToolWindow::Run, self.bottom_panels(true)[crate::terminal::Panel::Run as usize])) }
+        if debug { tools.push((ToolWindow::Debug, self.debug_window_shown())) }
+        if self.ai_on() { tools.push((ToolWindow::Agents, self.terminal.view(crate::terminal::Panel::Agents).shown())) }
+        tools
+    }
+
     /// Whether Mute Breakpoints is on: the debugger skips every breakpoint.
     pub fn breakpoints_muted(&self) -> bool {
         self.breakpoints_muted
@@ -451,6 +510,8 @@ impl State {
         let root = self.project.as_ref().map(|p| p.root().to_path_buf());
         let shown = |p: &Path| root.as_deref().and_then(|r| p.strip_prefix(r).ok()).unwrap_or(p).to_string_lossy().into_owned();
         match (tab, self.debug.as_ref()) {
+            // The program's output is its terminal tab, drawn by each adapter's terminal.
+            (DebugTab::Output, Some(_)) => Vec::new(),
             (DebugTab::Breakpoints, _) | (_, None) => {
                 let rows: Vec<PaneRow> = self.breakpoints.all().iter().enumerate().map(|(index, b)| {
                     let mut text = match (&b.log_message, &b.condition) {
@@ -684,7 +745,8 @@ impl Session {
             CommandId::EvaluateExpression | CommandId::AddWatch => (debug.is_none() || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
             CommandId::ShowDebugger => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
             CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints => None,
-            CommandId::ViewBreakpoints => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
+            CommandId::ViewBreakpoints | CommandId::ShowDebugWindow => (self.state.debug.is_none() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
+            CommandId::ShowRunWindow => self.state.terminal.view(crate::terminal::Panel::Run).active().is_none().then_some("Nothing was run yet"),
             CommandId::SelectThread => match self.state.debug.as_ref().map(|d| &d.debugger) {
                 Some(g) if g.selected_thread().is_some() && g.threads().len() > 1 => None,
                 Some(g) if g.selected_thread().is_some() => Some("The program has one thread"),
@@ -901,7 +963,7 @@ impl Session {
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd, label: label.clone() };
         // The program shows in the terminal panel; the keys stay where they were, as for test runs.
         let editing = !self.state.terminal.focused();
-        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
+        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE, crate::terminal::Panel::Run) {
             Ok(started) => started,
             Err(why) => return self.launch_refused(&why),
         };
@@ -932,7 +994,8 @@ impl Session {
         if self.state.settings.debug_exceptions { debugger.set_exception_filters(vec!["any".into()]) }
         debugger.set_muted(self.state.breakpoints_muted);
         debugger.note(&format!("Waiting for the debugger of {label}…"));
-        self.state.debug = Some(Box::new(DebugSession { label, id, debugger, tab: DebugTab::default(), evaluate: String::new(), pane_at: None }));
+        let program = self.launches.active.as_ref().filter(|a| a.id == id).and_then(|a| Some((a.terminal?, a.generation)));
+        self.state.debug = Some(Box::new(DebugSession { label, id, debugger, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program }));
         self.launches.shown_stop = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.launches.link = Some(Link { id, connection: None, cancel: cancel.clone() });
@@ -1174,6 +1237,27 @@ impl Session {
         self.breakpoints_changed(&[source]);
         self.save_breakpoints();
         Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// A stripe button: its window comes to the bottom (the others there give way), or goes when it shows.
+    pub(super) fn toggle_tool_window(&mut self, tool: ToolWindow) -> Effect {
+        use crate::terminal::{Command as T, Panel};
+        match tool {
+            ToolWindow::Terminal | ToolWindow::Agents => match self.terminal_action(tool.command()) {
+                crate::actions::CatalogAction::Command(c) => self.command(c),
+                _ => Effect::default(),
+            },
+            ToolWindow::Debug if self.state.debug_window_shown() => {
+                if let Some(r) = self.state.results.as_mut() { r.hidden = true }
+                Effect { repaint: true, ..Effect::default() }
+            }
+            ToolWindow::Debug => self.show_debug_view(),
+            ToolWindow::Run if self.state.bottom_panels(true)[Panel::Run as usize] => self.terminal_command(T::Hide(Panel::Run)),
+            ToolWindow::Run => match self.state.terminal.view(Panel::Run).active().map(|t| t.id()) {
+                Some(id) => self.terminal_command(T::Activate(id)),
+                None => self.launch_refused("Nothing was run yet"),
+            },
+        }
     }
 
     /// Mute Breakpoints: the debugger (this one and the next) skips every breakpoint and exception stop, so the program
@@ -1468,6 +1552,9 @@ impl Session {
     /// Show the debug view in the results panel (the list it replaces goes to the panel's history).
     pub(super) fn show_debug_view(&mut self) -> Effect {
         if self.state.debug.is_none() && self.state.breakpoints.is_empty() { return self.launch_refused("Nothing was debugged yet and there are no breakpoints") }
+        // The Debug window takes the bottom: the Terminal panel gives way, and the Run tab of the program it debugs
+        // shows inside it (on its Output tab).
+        if self.state.run_hosted() { self.state.terminal.host_run() } else { self.state.terminal.hide(crate::terminal::Panel::Shells); self.state.terminal.hide(crate::terminal::Panel::Run) }
         if self.state.results.as_ref().is_some_and(|r| r.kind == ResultsKind::Debug) {
             if let Some(r) = self.state.results.as_mut() { r.hidden = false }
             self.refresh_debug_view();
@@ -1679,6 +1766,16 @@ fn breakpoint_rows(breakpoints: &crate::breakpoints::Breakpoints, shown: &dyn Fn
 
 #[cfg(any(test, feature = "test-support"))]
 impl Session {
+    /// For adapter tests: `program` runs in the Run panel as the debug session's program (after
+    /// [`Session::debug_stop_for_tests`]), so the Debug window's Output tab shows its terminal.
+    pub fn debug_program_for_tests(&mut self, program: crate::terminal::Program) -> Effect {
+        let Ok((id, effect)) = self.run_in_terminal(program, "debug-test-program", crate::terminal::Panel::Run) else { return Effect::default() };
+        let generation = self.state.terminal.tabs.iter().find(|t| t.id == id).map_or(0, |t| t.generation());
+        if let Some(d) = self.state.debug.as_mut() { d.program = Some((id, generation)) }
+        self.show_debug_view();
+        effect
+    }
+
     /// For adapter tests: answer what the debugger asked since [`Session::debug_stop_for_tests`], each by `answer`
     /// (its command and arguments → the response's body), until it asks nothing more.
     pub fn debug_answer_for_tests(&mut self, answer: impl Fn(&str, &serde_json::Value) -> serde_json::Value) -> Effect {
@@ -1731,7 +1828,7 @@ impl Session {
         d.handle(&json!({"seq": 2, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true}}));
         drain(&mut d);
         self.launches.next += 1;
-        self.state.debug = Some(Box::new(DebugSession { label: "Debug Test".into(), id: self.launches.next, debugger: d, tab: DebugTab::default(), evaluate: String::new(), pane_at: None }));
+        self.state.debug = Some(Box::new(DebugSession { label: "Debug Test".into(), id: self.launches.next, debugger: d, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program: None }));
         self.launches.shown_stop = None;
         self.follow_stop();
         self.show_debug_view();

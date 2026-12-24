@@ -87,6 +87,8 @@ fn app(dir: &std::path::Path, dark: bool) -> App {
         serde_json::json!({"providers":settings,"trusted":[std::fs::canonicalize(std::env::temp_dir()).unwrap()]}).to_string(),
     )
     .unwrap();
+    // The tool window stripe moves the screen right: the tests that are about it turn it on.
+    if !dir.join("settings.json").exists() { std::fs::write(dir.join("settings.json"), r#"{"tool_window_bar":false}"#).unwrap(); }
     App::new(
         code_core::session::Config {
             themes: ThemePaths::under(&dir.join("config"), &dir.join("state"), "lenz-code"),

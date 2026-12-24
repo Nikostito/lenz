@@ -18,7 +18,9 @@ pub(super) enum DebugFocus {
 
 #[derive(Clone)]
 pub(super) struct DebugPaneLayout {
+    /// The window's tabs, in their row across it.
     pub tabs: Vec<(Bounds<Pixels>, DebugTab, bool)>,
+    pub tab_row: Bounds<Pixels>,
     pub evaluate: Option<Bounds<Pixels>>,
     pub rows: Vec<(Bounds<Pixels>, usize, PaneRow, bool)>,
     pub area: Bounds<Pixels>,
@@ -37,6 +39,8 @@ pub(super) struct DebugPaneLayout {
 
 /// The tabs' row, in the interface's size.
 fn tab_row_h() -> f32 { ui_scale(30.0).max(pop_h() + 8.0) }
+/// The Debug window's row of tabs under its heading.
+pub(super) fn window_tabs_h() -> f32 { tab_row_h() }
 /// A variables row: a code line and a little air.
 pub(super) fn pane_row_h() -> f32 { line_h() + ui_scale(4.0) }
 /// Where a variables row's chevron is, from the row's left: its depth's indent, then the chevron's 16.
@@ -118,36 +122,32 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(h.max(0.0))) }
 }
 
-/// The tabs of the second column; Frames only when the panel is too narrow for two columns.
-fn tabs(two_columns: bool) -> Vec<DebugTab> {
-    DebugTab::ALL.into_iter().filter(|t| *t != DebugTab::Frames || !two_columns).collect()
-}
-
 impl ReaderView {
     /// Whether the results panel shows the debug view.
     pub(super) fn debug_panel_shown(&self) -> bool {
         self.session.state().results().is_some_and(|r| r.is_debug())
     }
 
-    /// The second column, laid out in `area` (the preview's place).
-    pub(super) fn debug_pane_layout(&self, area: Bounds<Pixels>, two_columns: bool) -> Option<DebugPaneLayout> {
+    /// The Debug window's tabs in `tab_row`, and what its tab shows beside the frames or across the window in `area`
+    /// (empty where the frames or the program's output take the whole body).
+    pub(super) fn debug_pane_layout(&self, tab_row: Bounds<Pixels>, area: Bounds<Pixels>, two_columns: bool) -> Option<DebugPaneLayout> {
         if !self.debug_panel_shown() { return None }
         let state = self.session.state();
         let cw = self.char_w.max(1.0);
         let (x, y, w, h) = (f32::from(area.origin.x), f32::from(area.origin.y), f32::from(area.size.width), f32::from(area.size.height));
         let current = state.debug().map_or(DebugTab::Breakpoints, |d| d.tab);
         let k = ui_scale(1.0);
-        let tab_h = tab_row_h();
-        let mut tx = x + 6.0 * k;
-        let tabs = tabs(two_columns).into_iter().map(|t| {
+        let (tab_y, tab_h) = (f32::from(tab_row.origin.y), f32::from(tab_row.size.height));
+        let mut tx = f32::from(tab_row.origin.x) + 6.0 * k;
+        let tabs = state.debug_tabs(two_columns).into_iter().map(|t| {
             let tw = self.ui.width(t.label(), ui_size(), false) + 24.0 * k;
-            let b = rect(tx, y, tw, tab_h);
+            let b = rect(tx, tab_y, tw, tab_h);
             tx += tw;
             (b, t, t == current || (current == DebugTab::Frames && two_columns && t == DebugTab::Variables))
         }).collect();
-        let mut top = y + tab_h + 6.0 * k;
+        let mut top = y + 6.0 * k;
         let lh = pane_row_h();
-        let shows_variables = state.debug().is_some() && matches!(current, DebugTab::Variables) || current == DebugTab::Frames && two_columns && state.debug().is_some();
+        let shows_variables = h > 0.0 && (state.debug().is_some() && matches!(current, DebugTab::Variables) || current == DebugTab::Frames && two_columns && state.debug().is_some());
         let evaluate = shows_variables.then(|| { let b = rect(x + 8.0 * k, top, (w - 16.0 * k).max(0.0), line_h() + 10.0 * k); top += line_h() + 16.0 * k; b });
         let pane = state.debug_pane();
         let at = state.debug().and_then(|d| d.pane_at);
@@ -165,7 +165,8 @@ impl ReaderView {
         }).collect();
         let below = total.saturating_sub(first + rows.len());
         let text = state.debug().map(|d| d.evaluate.clone()).unwrap_or_default();
-        Some(DebugPaneLayout { tabs, evaluate, rows, area, first, fits, at, below, cursor: self.debug_eval_cursor, text, focus: self.debug_focus, focused: self.results_focus, char_w: cw })
+        let (rows, fits) = if h > 0.0 { (rows, fits) } else { (Vec::new(), 0) };
+        Some(DebugPaneLayout { tabs, tab_row, evaluate, rows, area, first, fits, at, below, cursor: self.debug_eval_cursor, text, focus: self.debug_focus, focused: self.results_focus, char_w: cw })
     }
 
     /// The wheel over the variables (and the console, the breakpoints): they scroll, a line at a time from a
@@ -220,8 +221,8 @@ impl ReaderView {
 
     fn debug_tab_keys(&mut self, key: &str, alt: bool, cx: &mut Context<Self>) -> bool {
         if !alt { return false }
-        let two = self.panel_list_w < self.width;
-        let tabs = tabs(two);
+        // As the window lays itself out: frames beside the variables from 520 px on.
+        let tabs = self.session.state().debug_tabs(self.width >= 520.0);
         let Some(i) = key.parse::<usize>().ok().filter(|i| (1..=tabs.len()).contains(i)) else { return false };
         self.debug(DebugCommand::Tab(tabs[i - 1]), cx);
         true
@@ -294,12 +295,13 @@ impl ReaderView {
     pub(super) fn debug_pane_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.debug_pane_drawn.take() else { return false };
         let point = ev.position;
-        let hit = l.area.contains(&point);
+        let hit = l.area.contains(&point) || l.tab_row.contains(&point);
         let result = (|| {
             if !hit { return false }
             self.results_focus = true;
             self.tree_focus = false;
             if let Some((_, t, _)) = l.tabs.iter().find(|(b, _, _)| b.contains(&point)) { self.debug(DebugCommand::Tab(*t), cx); return true }
+            if l.tab_row.contains(&point) { cx.notify(); return true }
             if let Some(b) = l.evaluate.filter(|b| b.contains(&point)) {
                 self.debug_focus = DebugFocus::Evaluate;
                 let k = ui_scale(1.0);
@@ -329,26 +331,34 @@ impl ReaderView {
 }
 
 impl DebugPaneLayout {
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metrics, p: &lenz_content::theme::Palette) {
+    /// Drawn at the view's origin `x0, y0` (the layout is in the view's own coordinates).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32) {
+        let at = |b: &Bounds<Pixels>| Bounds { origin: b.origin + gpui::point(px(x0), px(y0)), size: b.size };
         use lenz_gpui::icons as glyphs;
         let cw = self.char_w;
         let k = ui_scale(1.0);
         let ink = p.ink(p.bg);
-        let (ax, ay, aw, ah) = (f32::from(self.area.origin.x), f32::from(self.area.origin.y), f32::from(self.area.size.width), f32::from(self.area.size.height));
-        window.with_content_mask(Some(gpui::ContentMask { bounds: rect(ax, ay, aw, ah) }), |window| {
-            // The tabs: the interface's font, the shown one strong over an accent line, the pointer's on a hover fill.
+        let area = at(&self.area);
+        let (ax, ay, aw, ah) = (f32::from(area.origin.x), f32::from(area.origin.y), f32::from(area.size.width), f32::from(area.size.height));
+        // The window's tabs across it: the interface's font, the shown one strong over an accent line, the pointer's on
+        // a hover fill; a line below the row.
+        let tab_row = at(&self.tab_row);
+        let (rx, ry, rw, rh) = (f32::from(tab_row.origin.x), f32::from(tab_row.origin.y), f32::from(tab_row.size.width), f32::from(tab_row.size.height));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: tab_row }), |window| {
             let mouse = window.mouse_position();
             for (b, tab, current) in &self.tabs {
+                let b = &at(b);
                 let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                 if !*current && b.contains(&mouse) { lenz_gpui::ui::round(window, x + 2.0 * k, y + 3.0 * k, w - 4.0 * k, h - 6.0 * k, 5.0, lenz_content::theme::mix(p.bg, p.fg, 0.08)) }
                 if *current { lenz_gpui::fill(window, x + 8.0 * k, y + h - 2.0, w - 16.0 * k, 2.0, p.accent) }
                 ui.text(window, cx, x + 12.0 * k, y, h, tab.label(), ui_size(), *current, if *current { ink.strong } else { ink.secondary });
             }
-            if let Some((b, _, _)) = self.tabs.first() {
-                lenz_gpui::fill(window, ax, f32::from(b.origin.y) + f32::from(b.size.height), aw, 1.0, p.border);
-            }
+            lenz_gpui::fill(window, rx, ry + rh - 1.0, rw, 1.0, p.border);
+        });
+        window.with_content_mask(Some(gpui::ContentMask { bounds: rect(ax, ay, aw, ah) }), |window| {
             // The evaluate line: a field as the app's others, a search icon, the expression in the code's font.
-            if let Some(b) = self.evaluate {
+            if let Some(b) = self.evaluate.map(|b| at(&b)) {
                 let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                 let active = self.focused && self.focus == DebugFocus::Evaluate;
                 lenz_gpui::popup::field(window, x, y, w, h, if active { p.accent } else { p.border }, p.bg);
@@ -363,12 +373,13 @@ impl DebugPaneLayout {
             }
             let focused = self.focused && self.focus == DebugFocus::Pane;
             for (b, _, row, selected) in &self.rows {
+                let b = &at(b);
                 let bounds = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                 paint_pane_row(window, cx, ui, m, cw, p, bounds, row, selected.then_some(focused));
             }
             // More rows than shown: a scrollbar as the app's lists have.
             if let Some((first, _)) = self.rows.first().map(|(b, i, ..)| (*i, b)) {
-                let top = f32::from(self.rows[0].0.origin.y);
+                let top = f32::from(self.rows[0].0.origin.y) + y0;
                 let total = self.first + self.rows.len() + self.below;
                 lenz_gpui::popup::scrollbar(window, ax, top, aw, ay + ah - top, lenz_gpui::popup::Scrolled { total, first, visible: self.rows.len() }, p);
             }

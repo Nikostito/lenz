@@ -502,3 +502,66 @@ fn the_debug_toolbar_is_icons_named_on_hover_and_mutes_the_breakpoints() {
     assert_eq!(a.session.state().debug().unwrap().tab, code_core::session::DebugTab::Breakpoints);
     for (w, h) in [(60, 20), (30, 10), (12, 6)] { draw_screen(&mut a, w, h); }
 }
+
+#[test]
+fn the_stripe_switches_the_bottom_and_the_debug_window_has_tabs_across_it_with_the_programs_output() {
+    use code_core::session::{DebugTab, ToolWindow};
+    use code_core::terminal::Panel;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.dispatch(Command::SetToolWindowBar(true));
+    a.session.debug_stop_for_tests(&path, 2);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    let root = dir.path().to_path_buf();
+    let program = code_core::terminal::Program { program: "/bin/sh".into(), args: vec!["-c".into(), "printf 'Started GET /posts\\n'; exec cat".into()], env: vec![], cwd: root, label: "Debug Rails".into() };
+    a.session.debug_program_for_tests(program);
+    settle(&mut a, |a| a.session.state().terminal().view(Panel::Run).active().is_some_and(|t| t.frame().is_some()));
+    let screen = draw_screen(&mut a, 120, 34);
+    // The stripe at the left edge: the Explorer, then the Terminal and Debug at its foot.
+    let ids: Vec<CommandId> = a.layout.stripe.iter().map(|(id, _)| *id).filter(|id| *id != CommandId::ShowAgentPanel).collect();
+    assert_eq!(ids, [CommandId::ToggleExplorer, ToolWindow::Terminal.command(), ToolWindow::Debug.command()]);
+    assert!(a.layout.stripe.iter().all(|(_, r)| r.x == 0), "at the left edge");
+    // The Debug window's tabs in one row under its heading, Output among them.
+    let tabs: Vec<DebugTab> = a.layout.debug_pane.tabs.iter().map(|(_, t)| *t).collect();
+    assert_eq!(tabs, [DebugTab::Variables, DebugTab::Console, DebugTab::Breakpoints, DebugTab::Output]);
+    assert!(screen.contains("Output"), "{screen}");
+    let tab = |a: &App, t: DebugTab| a.layout.debug_pane.tabs.iter().find(|(_, x)| *x == t).unwrap().0;
+    // Console fills the window (no frames beside it).
+    let r = tab(&a, DebugTab::Console);
+    click(&mut a, r.x + 2, r.y);
+    draw_screen(&mut a, 120, 34);
+    assert_eq!(a.session.state().debug().unwrap().tab, DebugTab::Console);
+    assert_eq!(a.layout.debug_pane.area.x, a.layout.debug_pane.tab_row.x, "across the window");
+    // Output: the program's terminal in the body, no heading of its own; nothing stacked below.
+    let r = tab(&a, DebugTab::Output);
+    click(&mut a, r.x + 2, r.y);
+    draw_screen(&mut a, 120, 34);
+    let body = a.layout.run_hosted.expect("the output's place");
+    assert_eq!(a.layout.run.cells, body);
+    let printed = |a: &App| a.session.state().terminal().view(Panel::Run).active().and_then(|t| t.frame()).is_some_and(|f| f.cells.iter().map(|c| c.text.as_str()).collect::<String>().contains("Started GET /posts"));
+    settle(&mut a, printed);
+    let screen = draw_screen(&mut a, 120, 34);
+    assert!(screen.contains("Started GET /posts"), "{screen}");
+    assert_eq!(a.session.state().bottom_panels(true), [false, false, false]);
+    // A click in it gives the program the keys.
+    click(&mut a, body.x + 3, body.y + 1);
+    assert!({ let t = a.session.state().terminal(); t.focused() && t.panel() == Panel::Run });
+    // The Terminal's button: the shells take the bottom and the Debug window gives way; Debug's brings it back.
+    let button = |a: &App, id: CommandId| a.layout.stripe.iter().find(|(i, _)| *i == id).unwrap().1;
+    let t = button(&a, CommandId::ShowTerminal);
+    // The pointer on it names it and its keys.
+    a.handle(Event::Mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Moved, column: t.x, row: t.y, modifiers: KeyModifiers::NONE }));
+    let screen = draw_screen(&mut a, 120, 34);
+    assert!(screen.contains("Show / Hide Terminal"), "{screen}");
+    click(&mut a, t.x, t.y);
+    draw_screen(&mut a, 120, 34);
+    assert!(!a.session.state().debug_window_shown() && a.session.state().bottom_panels(true)[0]);
+    let d = button(&a, CommandId::ShowDebugWindow);
+    click(&mut a, d.x, d.y);
+    draw_screen(&mut a, 120, 34);
+    assert!(a.session.state().debug_window_shown() && !a.session.state().bottom_panels(true)[0]);
+    // Narrow: no stripe; tiny sizes draw.
+    draw_screen(&mut a, 80, 24);
+    assert!(a.layout.stripe.is_empty());
+    for (w, h) in [(40, 12), (12, 6)] { draw_screen(&mut a, w, h); }
+}

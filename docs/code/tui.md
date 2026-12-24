@@ -426,9 +426,11 @@ Configurations dialog as the desktop's: the tree by kind beside the labelled fie
 chooses an environment, Insert adds, Delete removes, Ctrl+D copies, Enter is OK, Esc Cancel, and Alt+R, Alt+D, Alt+A,
 Alt+I and Alt+O are Run, Debug, Apply, Import from RubyMine and the file; it stacks the tree above the fields in a
 narrow terminal. Ctrl-F8, Shift-F7 and the Alt-Shift F-keys arrive only from terminals that report modifiers on
-function keys; the F10 menu always works. See [Running and debugging Ruby](debugging.md). The debug view has the
-frames beside Threads & Variables, Console and Breakpoints (Alt+1…Alt+3; one column below 64 columns, the frames a tab
-of their own; the mouse wheel scrolls the variables, and a click on a line number adds or removes a breakpoint, a
+function keys; the F10 menu always works. See [Running and debugging Ruby](debugging.md). The Debug window has a
+row of tabs under its heading: Threads & Variables (the frames beside the variables), Console, Breakpoints and Output,
+the program's terminal (Alt+1…Alt+4; one column below 64 columns, the frames a tab of their own; the Terminal, Run
+and Debug windows take turns at the bottom, switched from the 3-column tool window bar at the left edge from 100
+columns on (Tool Window Bar, F10 View menu, turns it off) or Show / Hide Terminal, Run and Debug; the mouse wheel scrolls the variables, and a click on a line number adds or removes a breakpoint, a
 faint one under the pointer): Tab moves the keys to the evaluate line (Enter evaluates, Alt+Enter watches; F-keys and the F10 menu
 still work while it has them; Show Debugger gives it the keys) and the variables (arrows, Enter, Delete). The heading's
 buttons show their keys from 110 columns. Evaluate Expression… opens the Evaluate window: the code above its answer,

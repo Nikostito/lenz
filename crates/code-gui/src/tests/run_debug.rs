@@ -586,3 +586,65 @@ fn gui_the_debug_toolbar_is_icons_named_by_tooltips_and_mutes_the_breakpoints(cx
     // Narrow: the toolbar draws without panicking and keeps the title's start.
     for w in [500.0, 300.0, 120.0] { v.simulate_resize(size(px(w), px(500.0))); draw(&mut v); }
 }
+
+#[gpui::test]
+fn gui_the_stripe_switches_the_bottom_and_the_debug_window_has_tabs_across_it_with_the_programs_output(cx: &mut TestAppContext) {
+    use code_core::session::{DebugTab, ToolWindow};
+    use code_core::terminal::Panel;
+    let (f, root) = ruby_project(cx);
+    f.view.update(cx, |r, _| { r.session_mut_for_tests().dispatch(Command::SetToolWindowBar(true)); });
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(760.0)));
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    // Clicks are in the window's coordinates: the view starts right of the stripe.
+    let win = |v: &mut VisualTestContext, p: gpui::Point<Pixels>| f.view.read_with(v, |r, _| r.global(Bounds { origin: p, size: size(px(0.0), px(0.0)) }).origin);
+    let program = code_core::terminal::Program { program: "/bin/sh".into(), args: vec!["-c".into(), "printf 'Started GET /posts\\n'; exec cat".into()], env: vec![], cwd: root.clone(), label: "Debug Rails".into() };
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_program_for_tests(program); cx.notify(); });
+    draw(&mut v);
+    // The stripe at the left edge: the Explorer, then the Terminal and Debug at its foot, Debug pressed.
+    let stripe = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.stripe_buttons());
+    let items: Vec<(frame::StripeItem, bool)> = stripe(&mut v).into_iter().map(|(_, i, on)| (i, on)).filter(|(i, _)| *i != frame::StripeItem::Tool(ToolWindow::Agents)).collect();
+    assert_eq!(items, [(frame::StripeItem::Explorer, true), (frame::StripeItem::Tool(ToolWindow::Terminal), false), (frame::StripeItem::Tool(ToolWindow::Debug), true)]);
+    let button = |v: &mut VisualTestContext, item| f.view.read_with(v, |r, _| r.stripe_buttons().into_iter().find(|(_, i, _)| *i == item).unwrap().0.center());
+    assert!(f32::from(button(&mut v, frame::StripeItem::Explorer).x) < 0.0, "left of the view, which keeps its own coordinates");
+    let terminal = button(&mut v, frame::StripeItem::Tool(ToolWindow::Terminal));
+    assert!(f.view.read_with(&v, |r, _| r.button_tip(terminal)).is_some_and(|t| t.starts_with("Show / Hide Terminal")));
+    // The Debug window: its tabs in one row across it, Output among them; Threads & Variables has the frames beside.
+    let pane = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().unwrap());
+    assert_eq!(pane.tabs.iter().map(|(_, t, on)| (*t, *on)).collect::<Vec<_>>(), [(DebugTab::Variables, true), (DebugTab::Console, false), (DebugTab::Breakpoints, false), (DebugTab::Output, false)]);
+    assert!(f32::from(pane.tabs[0].0.left()) < 20.0 && f32::from(pane.area.left()) > 200.0, "the tabs start at the window's left, the variables beside the frames");
+    // Console fills the window; Output shows the program's terminal in its body, with no heading of its own.
+    let tab = |v: &mut VisualTestContext, t: DebugTab| f.view.read_with(v, |r, _| r.debug_pane_drawn.as_ref().unwrap().tabs.iter().find(|(_, x, _)| *x == t).unwrap().0.center());
+    let console = tab(&mut v, DebugTab::Console);
+    let console = win(&mut v, console);
+    v.simulate_click(console, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| f32::from(r.debug_pane_drawn.as_ref().unwrap().area.left())), 0.0);
+    let output = tab(&mut v, DebugTab::Output);
+    let output = win(&mut v, output);
+    v.simulate_click(output, Modifiers::default());
+    draw(&mut v);
+    let (area, layout) = f.view.read_with(&v, |r, _| (r.debug_output_area, r.terminal_layout(Panel::Run)));
+    let (area, layout) = (area.expect("the output's place"), layout.expect("the program's terminal"));
+    assert_eq!((layout.bounds, layout.header), (area, 0.0));
+    assert!(f.view.read_with(&v, |r, _| r.session().state().bottom_panels(true)) == [false, false, false], "nothing stacked below it");
+    // A click in it gives the program the keys (a Rails console takes what is typed).
+    let inside = win(&mut v, area.center());
+    v.simulate_click(inside, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| { let t = r.session().state().terminal(); t.focused() && t.panel() == Panel::Run }));
+    // The Terminal's button: the shells take the bottom and the Debug window gives way; Debug's brings it back.
+    let terminal = win(&mut v, terminal);
+    v.simulate_click(terminal, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| !r.session().state().debug_window_shown() && r.session().state().bottom_panels(true)[0]));
+    let debug = button(&mut v, frame::StripeItem::Tool(ToolWindow::Debug));
+    let debug = win(&mut v, debug);
+    v.simulate_click(debug, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().debug_window_shown() && !r.session().state().bottom_panels(true)[0]));
+    // A narrow window: no stripe, the view has the whole width.
+    v.simulate_resize(size(px(420.0), px(600.0)));
+    draw(&mut v);
+    assert!(stripe(&mut v).is_empty());
+}

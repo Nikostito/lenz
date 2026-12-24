@@ -328,6 +328,8 @@ pub struct ReaderView {
     host_tabs: Option<f32>,
     /// The side the agents' panel stood at when this view was last laid out, and its width there. It lies outside `0..width`.
     dock: Option<(code_core::terminal::Side, f32)>,
+    /// The tool window stripe's width at the window's left edge (0 when the window is too narrow for it).
+    stripe: f32,
     /// The columns its edge is dragged to.
     agent_drag: Option<usize>,
     open_path_request: usize,
@@ -516,6 +518,8 @@ pub struct ReaderView {
     debug_pane_wheel: f32,
     /// The Evaluate window's answer: its first row shown, the selection last brought into view, and the wheel's rest.
     evaluate_scroll: (usize, Option<usize>, f32),
+    /// Where the Debug window's Output tab shows the program's terminal, as last laid out.
+    debug_output_area: Option<Bounds<Pixels>>,
     debug_pane_drawn: Option<debug_panel::DebugPaneLayout>,
     /// The core's stops-that-ask-for-attention already answered by bringing the window forward.
     attention_seen: u64,
@@ -1027,7 +1031,7 @@ impl ReaderView {
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
         let ui = lenz_gpui::ui::Ui::new(cx);
-        let mut view = Self { session, ui, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, dock: None, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, evaluate_scroll: (0, None, 0.0), debug_pane_drawn: None, attention_seen: 0, #[cfg(feature = "test-support")] raised_for_test: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, ui, tab_hover: None, more_hover: false, bar_tip: None, frame: None, host_tabs: None, dock: None, stripe: 0.0, agent_drag: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_motions: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), debug_focus: Default::default(), debug_eval_cursor: Default::default(), debug_pane_scroll: 0, debug_pane_revealed: None, debug_pane_wheel: 0.0, evaluate_scroll: (0, None, 0.0), debug_output_area: None, debug_pane_drawn: None, attention_seen: 0, #[cfg(feature = "test-support")] raised_for_test: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), value_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, breakpoint_hover: None, value_hover: false, #[cfg(feature = "test-support")] painted_debug: Vec::new(), #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -4549,13 +4553,13 @@ impl ReaderView {
     /// The size this view lays itself out in: its host's frame, else the window's, without the agents' panel at a side.
     pub(crate) fn view_size(&self, window: &Window) -> gpui::Size<Pixels> {
         let full = self.full_size(window);
-        gpui::size(full.width - px(self.dock.map_or(0.0, |(_, width)| width)), full.height)
+        gpui::size(full.width - px(self.dock.map_or(0.0, |(_, width)| width) + self.stripe), full.height)
     }
     fn full_size(&self, window: &Window) -> gpui::Size<Pixels> { self.frame.map_or_else(|| window.viewport_size(), |f| f.size) }
 
     /// Where this view's own coordinates start in the window: right of an agents' panel at the left.
     fn origin(&self) -> gpui::Point<Pixels> {
-        let left = match self.dock { Some((code_core::terminal::Side::Left, width)) => width, _ => 0.0 };
+        let left = match self.dock { Some((code_core::terminal::Side::Left, width)) => width, _ => 0.0 } + self.stripe;
         self.frame.map_or_else(Default::default, |f| f.origin) + gpui::point(px(left), px(0.0))
     }
 
@@ -4583,6 +4587,7 @@ impl ReaderView {
         self.double_shift.interrupt();
         window.focus(&self.focus, cx);
         if self.field_click(ev, window, cx) { return; }
+        if self.modal.is_none() && self.stripe_click(ev.position, window, cx) { return; }
         if matches!(self.modal, Some(Modal::Branches { .. })) && !self.branch_hits_valid { return cx.notify(); }
         if matches!(self.modal, Some(Modal::Navigation { .. })) {
             return self.navigation_click(ev.position, window, cx);
@@ -7359,35 +7364,55 @@ impl Render for ReaderView {
         let side = self.width >= SIDE_PREVIEW_MIN_W || self.debug_panel_shown() && self.width >= 520.0;
         let list_share = self.layout.results_list_permille.map_or(0.45, |k| (k as f32 / 1000.0).clamp(0.15, 0.85));
         self.panel_list_w = if side { (self.width * list_share).round() } else { f32::MAX };
-        let list_rows = if side { panel_rows.saturating_sub(1) } else { panel_rows.saturating_sub(1).div_ceil(2) };
-        let preview_rows = if side { list_rows } else { panel_rows.saturating_sub(1 + list_rows) };
-        self.panel_list_rows = list_rows;
         // Its heading is as tall as the tabs; the files keep the whole lines left above it.
         let panel_h = if panel_rows > 0 { tabs_h + (panel_rows - 1) as f32 * line_h() } else { 0.0 };
         let panel_top = (self.body_bottom() - panel_h).max(body_top);
+        // The Debug window, as RubyMine's: a row of tabs under its heading. Threads & Variables has the frames (the
+        // list) beside the variables; Console and Breakpoints fill the window, and so does Output, the program's own
+        // terminal; in a narrow window Frames is a tab of its own.
+        let debug_window = self.debug_panel_shown() && panel_rows > 0;
+        let debug_tab = self.session.state().debug().map_or(code_core::session::DebugTab::Breakpoints, |d| d.tab);
+        let window_tabs = if debug_window { debug_panel::window_tabs_h() } else { 0.0 };
+        let window_body = (panel_h - tabs_h - window_tabs).max(0.0);
+        let (debug_list, debug_pane_on) = match (side, debug_tab) {
+            (_, code_core::session::DebugTab::Output) => (false, false),
+            (true, code_core::session::DebugTab::Variables | code_core::session::DebugTab::Frames) => (true, true),
+            (false, code_core::session::DebugTab::Frames) => (true, false),
+            _ => (false, true),
+        };
+        let (list_rows, preview_rows) = if debug_window {
+            let rows = (window_body / line_h()).floor().max(0.0) as usize;
+            self.panel_list_w = match (debug_list, debug_pane_on) { (true, true) => self.panel_list_w.min(self.width), (true, false) => self.width, _ => 0.0 };
+            (if debug_list { rows } else { 0 }, if debug_pane_on { rows } else { 0 })
+        } else {
+            let list_rows = if side { panel_rows.saturating_sub(1) } else { panel_rows.saturating_sub(1).div_ceil(2) };
+            (list_rows, if side { list_rows } else { panel_rows.saturating_sub(1 + list_rows) })
+        };
+        self.panel_list_rows = list_rows;
         let text_rows = ((panel_top - body_top) / line_h()).floor().max(0.0) as usize;
         self.tree_rows = ((panel_top - body_top) / tree_h()).floor().max(0.0) as usize;
         self.panel_top = if panel_rows > 0 { panel_top } else { f32::MAX };
-        self.panel_list_y = if panel_rows > 0 { panel_top + tabs_h } else { f32::MAX };
+        self.panel_list_y = if panel_rows > 0 { panel_top + tabs_h + window_tabs } else { f32::MAX };
         let status = self.session.results_header();
         let results_buttons = self.results_buttons();
         // The debug toolbar's icons: each with whether it can run now and whether it is on (Mute Breakpoints).
         let debug_tools: Vec<(CommandId, code_core::session::DebugTool, bool, bool)> = if self.debug_panel_shown() {
             results_buttons.iter().filter_map(|(_, id, _)| Some((*id, code_core::session::DebugTool::of(*id)?, self.session.disabled(*id).is_none(), *id == CommandId::MuteBreakpoints && self.session.state().breakpoints_muted()))).collect()
         } else { Vec::new() };
-        let list_w = self.panel_list_w;
+        let (list_w, list_y) = (self.panel_list_w, self.panel_list_y);
         let (list, preview) = self.panel_contents(list_rows, preview_rows.saturating_sub(1));
         let preview_title = self.session.state().results().and_then(|r| r.preview().and_then(|p| r.location(p.index)));
-        // The debug view's second column, in the preview's place.
-        let debug_pane = (panel_rows > 0).then(|| {
-            let lh = line_h();
-            let area = if side {
-                Bounds { origin: gpui::point(px(list_w + 1.0), px(self.panel_list_y)), size: gpui::size(px((self.width - list_w - 1.0).max(0.0)), px(list_rows as f32 * lh)) }
-            } else {
-                Bounds { origin: gpui::point(px(0.0), px(self.panel_list_y + list_rows as f32 * lh + 1.0)), size: gpui::size(px(self.width), px(preview_rows.saturating_sub(0) as f32 * lh)) }
-            };
-            self.debug_pane_layout(area, side)
+        // The Debug window's tabs and the part its tab shows: the variables beside the frames, or the whole body.
+        let debug_pane = debug_window.then(|| {
+            let tab_row = Bounds { origin: gpui::point(px(0.0), px(panel_top + tabs_h)), size: gpui::size(px(self.width), px(window_tabs)) };
+            let x = if debug_list && debug_pane_on { list_w + 1.0 } else { 0.0 };
+            let h = if debug_pane_on { window_body } else { 0.0 };
+            let area = Bounds { origin: gpui::point(px(x), px(self.panel_list_y)), size: gpui::size(px((self.width - x).max(0.0)), px(h)) };
+            self.debug_pane_layout(tab_row, area, side)
         }).flatten();
+        // Output: the program's terminal in the window's body (the Run panel's tab, which the core keeps off the bottom).
+        self.debug_output_area = (debug_window && debug_tab == code_core::session::DebugTab::Output && self.session.state().run_hosted())
+            .then(|| Bounds { origin: gpui::point(px(0.0), px(self.panel_list_y)), size: gpui::size(px(self.width), px(window_body)) });
         if let Some(l) = &debug_pane { (self.debug_pane_scroll, self.debug_pane_revealed) = (l.first, l.at); }
         self.debug_pane_drawn = debug_pane.clone();
         #[cfg(feature = "ai")]
@@ -7827,7 +7852,8 @@ impl Render for ReaderView {
         self.resize_terminal(cx);
         let terminals = code_core::terminal::Panel::ALL.map(|panel| self.terminal_paint(panel));
         let terminal_drop = cx.weak_entity();
-        let (beside, own_width) = (-self.span().0, self.width);
+        let (beside, own_width) = (self.stripe - self.span().0, self.width);
+        let stripe = self.stripe_paint();
         let text_input = {
             self.input_state.registered.set(false);
             ((self.field_target().is_some() || !self.log_focus && (self.terminal_active() || self.draft_target().is_some() || self.csv_field().is_some())) && self.focus.is_focused(window)).then(|| (self.focus.clone(), cx.entity().clone(), self.input_state.registered.clone()))
@@ -8036,8 +8062,10 @@ impl Render for ReaderView {
                                 }
                                 let list_pw = pw.min(list_w);
                                 let list_area = Bounds { origin: gpui::point(px(px0), px(top)), size: gpui::size(px(list_pw), panel.size.height) };
+                                // Below the heading, and below the Debug window's tabs.
+                                let list_top = top + (list_y - panel_top);
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: list_area }), |window| for (i, row) in list.iter().enumerate() {
-                                    let y = top + tabs_h + i as f32 * line_h();
+                                    let y = list_top + i as f32 * line_h();
                                     if row.selected {
                                         lenz_gpui::fill(window, px0, y, list_pw, line_h(), if results_focus { palette.selected_bg } else { palette.fold_bg });
                                     }
@@ -8056,11 +8084,12 @@ impl Render for ReaderView {
                                     lenz_gpui::colored_text(window, cx, m, fg, x, y, &row.label, row_fg, &bg);
                                 });
                                 // Beside the list in a wide window, else below it: a line, then the preview.
+                                let list_top = top + (list_y - panel_top);
                                 let (prev_x, prev_w, preview_top) = if list_w < pw {
-                                    lenz_gpui::fill(window, px0 + list_w, top + tabs_h, 1.0, f32::from(panel.size.height), palette.border);
-                                    (px0 + list_w + 1.0, pw - list_w - 1.0, top + tabs_h)
+                                    if list_w > 0.0 { lenz_gpui::fill(window, px0 + list_w, list_top, 1.0, f32::from(panel.size.height), palette.border); }
+                                    (px0 + list_w + 1.0, pw - list_w - 1.0, list_top)
                                 } else {
-                                    let preview_top = top + tabs_h + list.len().max(1) as f32 * line_h();
+                                    let preview_top = list_top + list.len().max(1) as f32 * line_h();
                                     lenz_gpui::fill(window, px0, preview_top, pw, 1.0, palette.border);
                                     (px0, pw, preview_top)
                                 };
@@ -8073,10 +8102,12 @@ impl Render for ReaderView {
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: pane }), |window| for row in &preview {
                                     lenz_gpui::paint_row(window, cx, m, &palette, pane, prev_x, prev_w, 0.0, row, palette.num_fg);
                                 });
-                                if let Some(d) = &debug_pane { d.paint(window, cx, ui, m, &palette); }
+                                if let Some(d) = &debug_pane { d.paint(window, cx, ui, m, &palette, x0, y0); }
                             });
                         }
                         for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos, &bars_paint); }
+                        // The tool window stripe at the window's left edge.
+                        if let Some(s) = &stripe { s.paint(window, cx, &palette, x0, y0, h); }
                         if let Some((tx, ty, tw, label)) = &run_tip {
                             lenz_gpui::popup::surface(window, x0 + tx, y0 + ty, *tw, tree_h() + 4.0, &palette);
                             ui.text(window, cx, x0 + tx + 8.0, y0 + ty, tree_h() + 4.0, label, ui_size(), false, palette.fg);

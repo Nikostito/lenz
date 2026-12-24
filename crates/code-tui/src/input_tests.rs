@@ -68,6 +68,8 @@ fn copied_selection(state: &code_core::session::State) -> Option<String> {
 }
 
 pub(crate) fn config(dir: &Path) -> Config {
+    // The tool window stripe moves the screen right: the tests that are about it turn it on.
+    { let settings = dir.join("config/settings.json"); if !settings.exists() { std::fs::create_dir_all(settings.parent().unwrap()).unwrap(); std::fs::write(&settings, r#"{"tool_window_bar":false}"#).unwrap(); } }
     Config {
         themes: ThemePaths::under(&dir.join("config"), &dir.join("state"), "lenz-code"),
         recent: dir.join("state/recent.json"),

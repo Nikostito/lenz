@@ -5,37 +5,43 @@ use code_core::session::{DebugTab, PaneRow, VarSource};
 use lenz_content::field_edit::Cursor;
 
 impl App {
-    /// Draw the second column in `area`; `narrow`: one column, Frames a tab of its own. Returns the area left for
-    /// the frames list when the Frames tab shows (narrow only).
-    pub(super) fn draw_debug_pane(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, narrow: bool, p: &Palette) -> Option<Rect> {
-        let mut g = DebugPaneGeometry { area, narrow, ..Default::default() };
-        if area.height == 0 || area.width == 0 { geometry.debug_pane = g; return None }
+    /// The Debug window's row of tabs across it (`narrow`: one column, Frames a tab of its own).
+    pub(super) fn draw_debug_tabs(&self, frame: &mut ratatui::Frame, row: Rect, narrow: bool, p: &Palette) -> Vec<(Rect, DebugTab)> {
+        let state = self.session.state();
+        let current = state.debug().map_or(DebugTab::Breakpoints, |d| d.tab);
+        let bg = p.sidebar_bg;
+        fill(frame.buffer_mut(), row, style(p.fg, bg));
+        let mut tabs = Vec::new();
+        let mut x = row.x + 1;
+        for (n, t) in state.debug_tabs(!narrow).into_iter().enumerate() {
+            let on = t == current || (current == DebugTab::Frames && !narrow && t == DebugTab::Variables);
+            // As Search Everywhere's tabs: the shown one on the selection's fill, its key dim after it where it fits.
+            let label = format!(" {} ", t.label());
+            let key = format!("Alt+{}", n + 1);
+            let wide = row.width >= 70;
+            let w = (label.chars().count() as u16 + if wide { key.len() as u16 + 1 } else { 0 }).min(row.right().saturating_sub(x));
+            if w == 0 { break }
+            let r = Rect::new(x, row.y, w, 1);
+            let end = lenz_terminal_ui::frame::text(frame.buffer_mut(), x, row.y, r.right(), &label, if on { lenz_terminal_ui::frame::on(p).add_modifier(Modifier::BOLD) } else { style(p.dim, bg) });
+            if wide { lenz_terminal_ui::frame::text(frame.buffer_mut(), end + 1, row.y, r.right(), &key, style(p.dim, bg)); }
+            tabs.push((r, t));
+            x += w + 2;
+        }
+        tabs
+    }
+
+    /// Draw what the Debug window's tab shows beside the frames or across it, in `area`: the evaluate line and the
+    /// variables, the console or the breakpoints.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_debug_pane(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, narrow: bool, tab_row: Rect, tabs: Vec<(Rect, DebugTab)>, p: &Palette) {
+        let mut g = DebugPaneGeometry { area, narrow, tab_row, tabs, ..Default::default() };
+        if area.height == 0 || area.width == 0 { geometry.debug_pane = g; return }
         let state = self.session.state();
         let current = state.debug().map_or(DebugTab::Breakpoints, |d| d.tab);
         let focused = self.focus == Focus::Results;
         let bg = p.sidebar_bg;
         fill(frame.buffer_mut(), area, style(p.fg, bg));
-        // The tabs.
-        let mut x = area.x + 1;
-        for (n, t) in DebugTab::ALL.into_iter().filter(|t| *t != DebugTab::Frames || narrow).enumerate() {
-            let on = t == current || (current == DebugTab::Frames && !narrow && t == DebugTab::Variables);
-            // As Search Everywhere's tabs: the shown one on the selection's fill, its key dim after it where it fits.
-            let label = format!(" {} ", t.label());
-            let key = format!("Alt+{}", n + 1);
-            let wide = area.width >= 70;
-            let w = (label.chars().count() as u16 + if wide { key.len() as u16 + 1 } else { 0 }).min(area.right().saturating_sub(x));
-            if w == 0 { break }
-            let r = Rect::new(x, area.y, w, 1);
-            let end = lenz_terminal_ui::frame::text(frame.buffer_mut(), x, area.y, r.right(), &label, if on { lenz_terminal_ui::frame::on(p).add_modifier(Modifier::BOLD) } else { style(p.dim, bg) });
-            if wide { lenz_terminal_ui::frame::text(frame.buffer_mut(), end + 1, area.y, r.right(), &key, style(p.dim, bg)); }
-            g.tabs.push((r, t));
-            x += w + 2;
-        }
-        let mut top = area.y + 1;
-        if narrow && current == DebugTab::Frames {
-            geometry.debug_pane = g;
-            return Some(Rect::new(area.x, top, area.width, area.bottom().saturating_sub(top)));
-        }
+        let mut top = area.y;
         let variables = state.debug().is_some() && (current == DebugTab::Variables || current == DebugTab::Frames);
         if variables && top < area.bottom() {
             let r = Rect::new(area.x + 1, top, area.width.saturating_sub(2), 1);
@@ -73,7 +79,6 @@ impl App {
             g.rows.push((r, i, depth));
         }
         geometry.debug_pane = g;
-        None
     }
 }
 

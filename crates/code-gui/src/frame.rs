@@ -24,6 +24,51 @@ pub(super) fn crumb_h() -> f32 { ui_scale(26.0) }
 pub(super) fn status_h() -> f32 { ui_scale(ui::STATUS_BAR_H) }
 /// An icon button's width.
 pub(super) fn icon_button() -> f32 { ui_scale(ui::BUTTON_H) }
+/// The tool window stripe: wide enough for a button and its air.
+pub(super) fn stripe_w() -> f32 { ui_scale(ui::BUTTON_H + 14.0) }
+/// Below this window width the stripe gives way.
+pub(super) const STRIPE_MIN_WINDOW: f32 = 480.0;
+
+/// A button of the stripe at the window's left edge, as RubyMine's tool window buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StripeItem {
+    Explorer,
+    Tool(code_core::session::ToolWindow),
+}
+
+/// The stripe, drawn left of the view: its width, buttons (with whether their window shows) and the bars' look.
+pub(super) struct StripePaint {
+    pub width: f32,
+    pub buttons: Vec<(Bounds<Pixels>, StripeItem, bool)>,
+    pub bars: Bars,
+}
+
+impl StripePaint {
+    /// Drawn at `x0, y0` (the view's origin): the strip in the bar's colour with a line at its right, each button's
+    /// icon, the shown ones on the accent, the pointer's on a hover fill.
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, p: &lenz_content::theme::Palette, x0: f32, y0: f32, h: f32) {
+        use code_core::session::ToolWindow as T;
+        let c = &self.bars.chrome;
+        let left = self.buttons.first().map_or(x0 - self.width, |(b, ..)| x0 + f32::from(b.left()) - (self.width - f32::from(b.size.width)) / 2.0);
+        lenz_gpui::fill(window, left, y0, self.width, h, c.bar);
+        lenz_gpui::fill(window, left + self.width - 1.0, y0, 1.0, h, c.line);
+        let mouse = window.mouse_position();
+        for (b, item, shown) in &self.buttons {
+            let (x, y, s) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width));
+            let at = Bounds { origin: gpui::point(px(x), px(y)), size: b.size };
+            if *shown { ui::round(window, x, y, s, s, 6.0, p.accent) } else if at.contains(&mouse) { ui::round(window, x, y, s, s, 6.0, c.hover) }
+            let glyph = match item {
+                StripeItem::Explorer => glyphs::FILES,
+                StripeItem::Tool(T::Terminal) => glyphs::TERMINAL,
+                StripeItem::Tool(T::Run) => glyphs::PLAY,
+                StripeItem::Tool(T::Debug) => glyphs::BUG,
+                StripeItem::Tool(T::Agents) => glyphs::SPARKLE,
+            };
+            let icon = ui_scale(16.0);
+            self.bars.ui.icon(window, cx, x + (s - icon) / 2.0, y, s, glyph, icon, if *shown { p.readable_on(0xffffff, p.accent) } else { c.ink.normal });
+        }
+    }
+}
 fn small() -> f32 { ui_scale(12.0) }
 
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -365,8 +410,51 @@ impl ReaderView {
         buttons
     }
 
+    /// The stripe's buttons, in this view's coordinates (left of 0): the Explorer at the top, the windows that share
+    /// the bottom (the core's list) at its foot, above the status bar.
+    pub(super) fn stripe_buttons(&self) -> Vec<(Bounds<Pixels>, StripeItem, bool)> {
+        if self.stripe <= 0.0 { return Vec::new() }
+        let left = -self.stripe - match self.dock { Some((code_core::terminal::Side::Left, w)) => w, _ => 0.0 };
+        let side = icon_button();
+        let x = left + (self.stripe - side) / 2.0;
+        let gap = ui_scale(6.0);
+        let mut out = vec![(rect(x, self.bar_h() + gap, side, side), StripeItem::Explorer, self.sidebar_w > 0.0)];
+        let tools = self.session.state().tool_windows();
+        let mut y = self.height - self.status_h() - gap - tools.len() as f32 * (side + gap);
+        for (tool, shown) in tools {
+            out.push((rect(x, y, side, side), StripeItem::Tool(tool), shown));
+            y += side + gap;
+        }
+        out
+    }
+
+    /// The command a stripe button runs.
+    fn stripe_command(item: StripeItem) -> CommandId {
+        match item { StripeItem::Explorer => CommandId::ToggleExplorer, StripeItem::Tool(t) => t.command() }
+    }
+
+    /// A click on the stripe: its window comes to the bottom or goes. True when it was there.
+    pub(super) fn stripe_click(&mut self, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.stripe <= 0.0 || f32::from(at.x) >= -match self.dock { Some((code_core::terminal::Side::Left, w)) => w, _ => 0.0 } { return false }
+        match self.stripe_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
+            Some((_, StripeItem::Tool(tool), _)) => self.dispatch(Command::ToggleToolWindow(tool), cx),
+            Some((_, item, _)) => self.run_command(Self::stripe_command(item), window, cx),
+            None => {}
+        }
+        cx.notify();
+        true
+    }
+
+    /// The stripe as it is drawn this frame.
+    pub(super) fn stripe_paint(&self) -> Option<StripePaint> {
+        (self.stripe > 0.0).then(|| StripePaint { width: self.stripe, buttons: self.stripe_buttons(), bars: self.bars() })
+    }
+
     /// What names the icon button at `at`: its command and keys, or why it cannot run now.
     pub(super) fn button_tip(&self, at: gpui::Point<Pixels>) -> Option<String> {
+        if let Some((_, item, _)) = self.stripe_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
+            return Some(self.session.find_tooltip(Self::stripe_command(item)));
+        }
         let (x, y) = (f32::from(at.x), f32::from(at.y));
         let over = |buttons: Vec<Button>| buttons.into_iter().find(|b| (b.0..b.1).contains(&x)).map(|b| self.session.find_tooltip(b.2));
         if (0.0..toolbar_h()).contains(&y) { return over(self.nav_buttons()); }
