@@ -648,3 +648,48 @@ fn gui_the_stripe_switches_the_bottom_and_the_debug_window_has_tabs_across_it_wi
     draw(&mut v);
     assert!(stripe(&mut v).is_empty());
 }
+
+#[gpui::test]
+fn gui_a_variables_right_click_menu_copies_watches_and_evaluates_and_copy_takes_the_selected_value(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(700.0)));
+    let path = root.join("app/x.rb");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
+    draw(&mut v);
+    let clipboard = |v: &mut VisualTestContext| v.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())).unwrap_or_default();
+    let menu = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| match &r.modal { Some(Modal::Context { entries, .. }) => entries.iter().filter_map(|e| match e { code_core::session::MenuEntry::Command(id) => Some(*id), _ => None }).collect::<Vec<_>>(), _ => Vec::new() });
+    // The debug view: a right-click on `zz3` selects it and opens its menu; Copy Value copies it.
+    let row = f.view.read_with(&v, |r, _| r.debug_pane_drawn.as_ref().unwrap().rows.iter().find(|(_, _, row, _)| matches!(row, code_core::session::PaneRow::Variable { name, .. } if name == "zz3")).map(|(b, ..)| b.center()).expect("zz3 shown"));
+    v.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: row, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    assert_eq!(menu(&mut v), [CommandId::CopyDebugValue, CommandId::CopyDebugName, CommandId::EvaluateDebugValue, CommandId::WatchDebugValue, CommandId::RemoveWatch]);
+    v.simulate_keystrokes("enter");
+    assert_eq!(clipboard(&mut v), "3");
+    // Copy (its keys) takes the selected value while the variables have the keys.
+    v.write_to_clipboard(gpui::ClipboardItem::new_string("old".into()));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::Copy, w, cx));
+    assert_eq!(clipboard(&mut v), "3");
+    // Evaluate Variable… opens the Evaluate window with it, evaluated.
+    v.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: row, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    v.simulate_keystrokes("down down enter");
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().evaluate_window().map(|w| w.text.clone())).as_deref(), Some("zz3"));
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Evaluate { .. }))));
+    // In the window: a right-click on the answer's row opens the same menu over it (the window still drawn); Copy
+    // Name copies its name; Escape returns to the window as it was.
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_answer_for_tests(|c, _| if c == "evaluate" { serde_json::json!({"result": "3", "type": "Integer", "variablesReference": 0}) } else { serde_json::json!({}) }); cx.notify(); });
+    draw(&mut v);
+    let answer = f.view.read_with(&v, |r, _| r.evaluate_layout().unwrap().rows[0].0.center());
+    v.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: answer, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    draw(&mut v);
+    assert_eq!(menu(&mut v).first(), Some(&CommandId::CopyDebugValue));
+    assert!(f.view.read_with(&v, |r, _| r.evaluate_layout().is_some()), "the window is drawn under its menu");
+    v.simulate_keystrokes("down enter");
+    assert_eq!(clipboard(&mut v), "zz3");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Evaluate { result_focus: true, .. }))), "back to the window, its answer with the keys");
+    v.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: answer, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Evaluate { .. }))));
+}

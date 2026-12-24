@@ -582,6 +582,8 @@ impl App {
 
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
         self.show_documentation();
+        // The Evaluate window follows the core's, also once a menu over it closed.
+        self.sync_evaluate_window();
         for pane in 0..2 { self.session.dispatch(Command::SetNativeContext { pane, context: 1 }); }
         self.source_cache.borrow_mut().begin(self.session.state());
         let screen = frame.area();
@@ -1382,6 +1384,10 @@ impl App {
         if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
             self.draw_evaluate(frame, geometry, p);
             return;
+        }
+        // A row's right-click menu over the Evaluate window: the window under it.
+        if self.evaluate_under.is_some() && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Context { .. })) {
+            self.draw_evaluate(frame, geometry, p);
         }
         if let Some(text) = self.form_text() {
             self.draw_form(frame, geometry, p, text);

@@ -995,3 +995,52 @@ fn programs_run_apart_from_the_shells_and_the_terminal_run_and_debug_windows_tak
     s.dispatch(Command::ToggleToolWindow(ToolWindow::Terminal));
     assert_eq!(bottom(&s), [true, false, false], "the shell is still there");
 }
+
+#[test]
+fn a_variables_expression_reads_it_from_its_parents_and_its_menu_copies_watches_and_evaluates_it() {
+    use crate::session::{run_debug::row_expression, PaneRow, VarSource};
+    let v = |depth: u16, name: &str, source: VarSource| PaneRow::Variable { depth, name: name.into(), value: "x".into(), kind: Some("T".into()), fold: debug_core::Fold::Leaf, key: vec![], source };
+    let rows = vec![
+        PaneRow::Variable { depth: 0, name: "Local variables".into(), value: String::new(), kind: None, fold: debug_core::Fold::Open, key: vec![], source: VarSource::Scope },
+        v(1, "custom_reports", VarSource::Scope),
+        v(2, "0", VarSource::Scope),
+        v(3, "\"group\"", VarSource::Scope),
+        v(4, "#length", VarSource::Scope),
+        v(2, "@cache", VarSource::Scope),
+        v(1, "return value", VarSource::Scope),
+        v(2, ":id", VarSource::Scope),
+        v(0, "user.posts", VarSource::Evaluated),
+        v(1, "1", VarSource::Evaluated),
+    ];
+    let e = |at| row_expression(&rows, at);
+    assert_eq!(e(1).as_deref(), Some("custom_reports"));
+    assert_eq!(e(2).as_deref(), Some("custom_reports[0]"));
+    assert_eq!(e(3).as_deref(), Some("custom_reports[0][\"group\"]"));
+    assert_eq!(e(4).as_deref(), Some("custom_reports[0][\"group\"].length"));
+    assert_eq!(e(5).as_deref(), Some("custom_reports.instance_variable_get(:@cache)"));
+    assert_eq!((e(6), e(7)), (None, None), "a method's return value has no name");
+    assert_eq!(e(9).as_deref(), Some("user.posts[1]"));
+    assert_eq!(e(0), None, "a scope's heading is no variable");
+
+    // Through the session: the stopped frame's `zz3`, selected, copies, watches and evaluates.
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    let file = d.path().join("app/x.rb");
+    s.debug_stop_for_tests(&file, 2);
+    let labels: Vec<CommandId> = s.state().debug_value_menu().into_iter().filter_map(|e| match e { crate::session::MenuEntry::Command(id) => Some(id), _ => None }).collect();
+    assert_eq!(labels, [CommandId::CopyDebugValue, CommandId::CopyDebugName, CommandId::EvaluateDebugValue, CommandId::WatchDebugValue, CommandId::RemoveWatch]);
+    assert!(s.disabled(CommandId::CopyDebugName).is_some() && s.disabled(CommandId::WatchDebugValue).is_some(), "nothing selected");
+    let row = s.state().debug_pane().iter().position(|r| matches!(r, PaneRow::Variable { name, .. } if name == "zz3")).unwrap();
+    s.dispatch(Command::Debug(DebugCommand::PaneSelect(row)));
+    let run = |s: &mut Session, id| match s.action(id) { crate::actions::CatalogAction::Command(c) => c, other => panic!("{id:?}: {other:?}") };
+    assert!(matches!(run(&mut s, CommandId::CopyDebugName), Command::CopyText(n) if n == "zz3"));
+    let watch = run(&mut s, CommandId::WatchDebugValue);
+    s.dispatch(watch);
+    assert!(s.state().debug().unwrap().debugger.watches().iter().any(|w| w.expression == "zz3"));
+    // The watch came in above: select `zz3` again.
+    let row = s.state().debug_pane().iter().rposition(|r| matches!(r, PaneRow::Variable { name, .. } if name == "zz3")).unwrap();
+    s.dispatch(Command::Debug(DebugCommand::PaneSelect(row)));
+    let evaluate = run(&mut s, CommandId::EvaluateDebugValue);
+    s.dispatch(evaluate);
+    assert_eq!(s.state().evaluate_window().map(|w| w.text.as_str()), Some("zz3"), "the Evaluate window opens with it, evaluated");
+}

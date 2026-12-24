@@ -283,6 +283,29 @@ impl ReaderView {
         }
     }
 
+    /// Whether a variables list (the debug view's, the Evaluate window's answer) has the keys on a selected row.
+    pub(super) fn debug_value_has_keys(&self) -> bool {
+        match &self.modal {
+            Some(Modal::Evaluate { result_focus, .. }) => *result_focus,
+            None => self.results_focus && self.debug_focus == DebugFocus::Pane && self.debug_panel_shown(),
+            _ => false,
+        }
+    }
+
+    /// A right-click on a variable's row in the debug view: it is selected and its menu opens. True when it was there.
+    pub(super) fn debug_pane_right_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(l) = self.debug_pane_drawn.as_ref() else { return false };
+        let Some(i) = l.rows.iter().find(|(b, _, row, _)| b.contains(&ev.position) && matches!(row, PaneRow::Variable { .. })).map(|(_, i, ..)| *i) else { return false };
+        self.results_focus = true;
+        self.tree_focus = false;
+        self.debug_focus = DebugFocus::Pane;
+        self.debug(DebugCommand::PaneSelect(i), cx);
+        let entries = self.session.state().debug_value_menu();
+        self.modal = Some(Modal::Context { entries, at: 0, x: f32::from(ev.position.x), y: f32::from(ev.position.y), scroll: 0.0 });
+        cx.notify();
+        true
+    }
+
     /// Copy Value: the selected variable's whole value, as the core gives it (the rows cut it to their width).
     pub(super) fn copy_debug_value(&mut self, cx: &mut Context<Self>) {
         match self.session.action(CommandId::CopyDebugValue) {

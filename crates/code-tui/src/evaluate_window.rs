@@ -22,13 +22,17 @@ impl App {
     pub(crate) fn sync_evaluate_window(&mut self) {
         if self.opening_run_dialog { return }
         let open = self.session.state().evaluate_window().is_some();
+        if !open { self.evaluate_under = None; }
         let shown = matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. }));
         if open && !shown && self.modal.is_none() {
+            // Back from a row's right-click menu as it was, its answer with the keys; else opened afresh.
+            let under = self.evaluate_under.take();
             self.opening_run_dialog = true;
-            self.prompt(Prompt::Evaluate { result_focus: false });
+            self.prompt(Prompt::Evaluate { result_focus: under.is_some() });
             self.opening_run_dialog = false;
             let text = self.window_text();
-            if let Some(m) = self.modal.as_mut() { m.editors[0] = Some(Cursor::at(None, true, &text)) }
+            let cursor = under.flatten().unwrap_or_else(|| Cursor::at(None, true, &text));
+            if let Some(m) = self.modal.as_mut() { m.editors[0] = Some(cursor) }
         } else if !open && shown {
             self.modal = None;
         }
@@ -109,6 +113,25 @@ impl App {
                 }
             },
         }
+        true
+    }
+
+    /// A right-click on one of the answer's rows: it is selected and its menu opens (the window comes back as it was
+    /// when the menu closes). True when the window is open.
+    pub(crate) fn evaluate_right_click(&mut self, x: u16, y: u16) -> bool {
+        let Some(Modal { kind: Prompt::Evaluate { .. }, editors, .. }) = self.modal.as_ref() else { return false };
+        let cursor = editors[0];
+        let at = ratatui::layout::Position::new(x, y);
+        let Some(i) = self.layout.evaluate.rows.iter().find(|(r, ..)| r.contains(at)).map(|(_, i, _)| *i) else { return true };
+        if !matches!(self.session.state().evaluate_rows().get(i), Some(PaneRow::Variable { .. })) { return true }
+        self.debug_command(DebugCommand::WindowSelect(i));
+        self.evaluate_under = Some(cursor);
+        // The window is not reopened in the moment between it and its menu.
+        self.opening_run_dialog = true;
+        self.modal = None;
+        let entries = self.session.state().debug_value_menu();
+        self.prompt(Prompt::Context { x, y, entries });
+        self.opening_run_dialog = false;
         true
     }
 

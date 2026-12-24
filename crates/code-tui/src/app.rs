@@ -307,6 +307,8 @@ pub(crate) struct App {
     pub(crate) copied: bool,
     /// The Run/Debug Configurations dialog is being opened (its prompt dispatches; the sync must not run again).
     pub(crate) opening_run_dialog: bool,
+    /// The Evaluate window's caret while a row's right-click menu stands over it.
+    pub(crate) evaluate_under: Option<Option<lenz_content::field_edit::Cursor>>,
     /// The debug view: which part has the keys, the evaluate line's caret, the second column's first row shown.
     pub(crate) debug_focus: crate::debug_panel::DebugFocus,
     pub(crate) debug_eval: Option<lenz_content::field_edit::Cursor>,
@@ -397,6 +399,7 @@ impl App {
             preview_selection: None,
             copied: false,
             opening_run_dialog: false,
+            evaluate_under: None,
             debug_focus: Default::default(),
             debug_eval: None,
             debug_pane_top: 0,
@@ -779,6 +782,8 @@ impl App {
     pub fn run(&mut self, id: CommandId) {
         // A command the host hides runs from no button, key or menu either.
         if self.session.state().hidden(id) { return; }
+        // Copy copies the selected variable's value while a variables list has the keys.
+        let id = if id == CommandId::Copy && self.debug_value_has_keys() { CommandId::CopyDebugValue } else { id };
         if matches!(id, CommandId::CopyRevision | CommandId::CopyActivityLog | CommandId::CopyServerDetails) && self.session.disabled(id).is_none() {
             self.run_command(id);
             self.copied = true;
@@ -3746,6 +3751,7 @@ impl App {
             }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && self.evaluate_right_click(point.x, point.y) { return; }
             // The wheel in the Evaluate window scrolls its answer; drawing keeps it in range.
             if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
                 self.evaluate_top.0 = if event.kind == MouseEventKind::ScrollDown { self.evaluate_top.0.saturating_add(3) } else { self.evaluate_top.0.saturating_sub(3) };
@@ -4476,6 +4482,16 @@ impl App {
     }
 
     fn context_menu(&mut self, x: u16, y: u16) {
+        // A variable's row in the debug view: selected, with its menu.
+        if self.debug_shown() && let Some(i) = self.layout.debug_pane.rows.iter().find(|(r, ..)| r.contains((x, y).into())).map(|(_, i, _)| *i)
+            && matches!(self.session.state().debug_pane().get(i), Some(code_core::session::PaneRow::Variable { .. })) {
+            self.focus = Focus::Results;
+            self.debug_focus = crate::debug_panel::DebugFocus::Pane;
+            self.dispatch(Command::Debug(code_core::session::DebugCommand::PaneSelect(i)));
+            let entries = self.session.state().debug_value_menu();
+            self.prompt(Prompt::Context { x, y, entries });
+            return;
+        }
         if let Some((pane, tab)) = self.layout.panes.iter().find_map(|p| p.tabs.iter().find(|(_, r)| r.contains((x, y).into())).map(|(id, _)| (p.pane, *id))) {
             self.dispatch(Command::FocusPane(pane));
             self.dispatch(Command::ActivateTab(tab));

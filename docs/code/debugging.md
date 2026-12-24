@@ -166,8 +166,11 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   stop, to go on using the app without removing them: they stay, dimmed in the gutter, and come back when it is
   turned off. It holds for the next debug session too, until Lenz quits; **Run to Cursor** still stops at the caret's
   line;
-- a variable's row, in the variables view or the Evaluate window, is selected with a click; Ctrl+C (Cmd+C on macOS)
-  or **Copy Value** copies its whole value, which the row cuts to its width. The Evaluate window's answer scrolls
+- a variable's row, in the variables view or the Evaluate window, is selected with a click; Ctrl+C (Cmd+C on macOS),
+  Copy in the Edit menu or **Copy Value** copies its whole value, which the row cuts to its width. A right-click on a
+  row opens its menu, as RubyMine's: **Copy Value**, **Copy Name**, **Evaluate Variable…** (the Evaluate window with
+  the expression that reads it, such as `custom_reports[0]["group"]`, evaluated), **Add to Watches** and **Remove
+  Watch**; over the Evaluate window the menu leaves the window as it was. The Evaluate window's answer scrolls
   with the wheel.
 
 | Command | IntelliJ preset | VS Code preset |

@@ -30,6 +30,15 @@ pub(crate) struct DebugPaneGeometry {
 }
 
 impl App {
+    /// Whether a variables list (the debug view's, the Evaluate window's answer) has the keys.
+    pub(crate) fn debug_value_has_keys(&self) -> bool {
+        match self.modal.as_ref().map(|m| &m.kind) {
+            Some(crate::app::Prompt::Evaluate { result_focus }) => *result_focus,
+            None => self.focus == Focus::Results && self.debug_focus == DebugFocus::Pane && self.debug_shown(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn debug_shown(&self) -> bool {
         self.session.state().results().is_some_and(|r| r.is_debug())
     }

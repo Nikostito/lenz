@@ -7,13 +7,18 @@ use lenz_content::field_edit::Cursor;
 
 impl App {
     pub(super) fn draw_evaluate(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let Some(Modal { kind: Prompt::Evaluate { result_focus }, editors, .. }) = self.modal.as_ref() else { return };
-        let (result_focus, cursor) = (*result_focus, editors[0]);
+        // Under a row's right-click menu it is still drawn, its answer with the keys.
+        let (result_focus, cursor) = match (self.modal.as_ref(), self.evaluate_under) {
+            (Some(Modal { kind: Prompt::Evaluate { result_focus }, editors, .. }), _) => (*result_focus, editors[0]),
+            (Some(Modal { kind: Prompt::Context { .. }, .. }), Some(cursor)) => (true, cursor),
+            _ => return,
+        };
+        let under_menu = !matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. }));
         let state = self.session.state();
         let Some(window) = state.evaluate_window() else { return };
         let screen = frame.area();
         let area = centered(screen, screen.width.saturating_sub(2).min(100), screen.height.saturating_sub(2).min(30));
-        geometry.modal = area;
+        if !under_menu { geometry.modal = area; }
         let mut g = EvaluateGeometry::default();
         if area.is_empty() { geometry.evaluate = g; return }
         lenz_terminal_ui::frame::dialog(frame.buffer_mut(), area, "Evaluate", p);

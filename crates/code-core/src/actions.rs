@@ -514,6 +514,18 @@ impl Session {
                 Some(value) => Command::CopyText(value),
                 None => return CatalogAction::Disabled("Select a variable in the debug view or the Evaluate window"),
             },
+            CommandId::CopyDebugName => match self.selected_debug_variable() {
+                Some((name, _)) => Command::CopyText(name),
+                None => return CatalogAction::Disabled("Select a variable in the debug view or the Evaluate window"),
+            },
+            CommandId::WatchDebugValue => match self.selected_debug_variable().and_then(|(_, e)| e) {
+                Some(expression) => Command::Debug(crate::session::DebugCommand::AddWatch(expression)),
+                None => return CatalogAction::Disabled("Select a variable that has an expression in the debug view or the Evaluate window"),
+            },
+            CommandId::EvaluateDebugValue => match self.selected_debug_variable().and_then(|(_, e)| e) {
+                Some(expression) => Command::Debug(crate::session::DebugCommand::EvaluateIn(expression)),
+                None => return CatalogAction::Disabled("Select a variable that has an expression in the debug view or the Evaluate window"),
+            },
             CommandId::RemoveWatch => match self.selected_watch() {
                 Some(i) => Command::Debug(crate::session::DebugCommand::RemoveWatch(i)),
                 None => return CatalogAction::Disabled("Select a watch in the debug view"),
@@ -850,7 +862,7 @@ impl CommandId {
             | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
-            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread => G::Debug,
+            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread => G::Debug,
             Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::CloseWindow | Self::QuitAll

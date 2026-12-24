@@ -34,9 +34,16 @@ impl ReaderView {
         let open = self.session.state().evaluate_window().is_some();
         match (open, &self.modal) {
             (true, None) => {
-                let text = self.session.state().evaluate_window().map(|w| w.text.clone()).unwrap_or_default();
-                self.modal = Some(Modal::Evaluate { cursor: Cursor::at(None, true, &text), result_focus: false });
+                // Back from a row's right-click menu as it was; else opened afresh.
+                self.modal = Some(match self.evaluate_under.take() {
+                    Some((cursor, result_focus)) => Modal::Evaluate { cursor, result_focus },
+                    None => {
+                        let text = self.session.state().evaluate_window().map(|w| w.text.clone()).unwrap_or_default();
+                        Modal::Evaluate { cursor: Cursor::at(None, true, &text), result_focus: false }
+                    }
+                });
             }
+            (false, Some(Modal::Context { .. })) => self.evaluate_under = None,
             (false, Some(Modal::Evaluate { .. })) => self.modal = None,
             _ => {}
         }
@@ -111,7 +118,12 @@ impl ReaderView {
     }
 
     pub(super) fn evaluate_layout(&self) -> Option<EvaluateLayout> {
-        let Some(Modal::Evaluate { cursor, result_focus }) = self.modal.clone() else { return None };
+        // Under a row's right-click menu it is still drawn, as it was.
+        let (cursor, result_focus) = match (&self.modal, self.evaluate_under) {
+            (Some(Modal::Evaluate { cursor, result_focus }), _) => (*cursor, *result_focus),
+            (Some(Modal::Context { .. }), Some(under)) => under,
+            _ => return None,
+        };
         let state = self.session.state();
         let window = state.evaluate_window()?;
         // The interface's font and sizes for its frame, the code's for the code and the answer.
@@ -153,6 +165,7 @@ impl ReaderView {
 
     /// The wheel in the window scrolls the answer, a line at a time from a trackpad's pixels: true when it is open.
     pub(super) fn evaluate_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.modal, Some(Modal::Evaluate { .. })) { return false }
         let Some(l) = self.evaluate_layout() else { return false };
         self.evaluate_scroll.2 += match ev.delta { gpui::ScrollDelta::Pixels(p) => -f32::from(p.y) / debug_panel::pane_row_h(), gpui::ScrollDelta::Lines(l) => -l.y * 3.0 };
         let lines = self.evaluate_scroll.2.trunc();
@@ -165,7 +178,23 @@ impl ReaderView {
     }
 
     /// A click in the window: true when it is open.
+    /// A right-click on one of the answer's rows: it is selected and its menu opens over the window (Copy Value,
+    /// Copy Name, Evaluate Variable…, Add to Watches). True when the window is open.
+    pub(super) fn evaluate_right_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let Some(Modal::Evaluate { cursor, .. }) = self.modal.clone() else { return false };
+        let Some(l) = self.evaluate_layout() else { return false };
+        if let Some((_, i, PaneRow::Variable { .. }, _)) = l.rows.iter().find(|(b, ..)| b.contains(&ev.position)) {
+            self.dispatch(Command::Debug(DebugCommand::WindowSelect(*i)), cx);
+            self.evaluate_under = Some((cursor, true));
+            let entries = self.session.state().debug_value_menu();
+            self.modal = Some(Modal::Context { entries, at: 0, x: f32::from(ev.position.x), y: f32::from(ev.position.y), scroll: 0.0 });
+        }
+        cx.notify();
+        true
+    }
+
     pub(super) fn evaluate_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.modal, Some(Modal::Evaluate { .. })) { return false }
         let Some(l) = self.evaluate_layout() else { return false };
         let point = ev.position;
         if let Some((_, label)) = l.buttons.iter().find(|(b, _)| b.contains(&point)) {

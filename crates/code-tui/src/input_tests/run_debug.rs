@@ -565,3 +565,49 @@ fn the_stripe_switches_the_bottom_and_the_debug_window_has_tabs_across_it_with_t
     assert!(a.layout.stripe.is_empty());
     for (w, h) in [(40, 12), (12, 6)] { draw_screen(&mut a, w, h); }
 }
+
+#[test]
+fn a_variables_right_click_menu_copies_watches_and_evaluates_and_copy_takes_the_selected_value() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = ruby_project(dir.path());
+    a.session.debug_stop_for_tests(&path, 2);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    draw_screen(&mut a, 120, 34);
+    let right = |a: &mut App, x: u16, y: u16| a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: x, row: y, modifiers: KeyModifiers::NONE }));
+    let menu = |a: &App| match a.modal.as_ref().map(|m| &m.kind) { Some(Prompt::Context { entries, .. }) => entries.iter().filter_map(|e| match e { MenuEntry::Command(id) => Some(*id), _ => None }).collect::<Vec<_>>(), _ => Vec::new() };
+    // The debug view: a right-click on `zz3` selects it and opens its menu; Copy Value copies it.
+    let i = a.session.state().debug_pane().iter().position(|r| matches!(r, code_core::session::PaneRow::Variable { name, .. } if name == "zz3")).unwrap();
+    let (r, ..) = *a.layout.debug_pane.rows.iter().find(|(_, x, _)| *x == i).expect("zz3 shown");
+    right(&mut a, r.x + 6, r.y);
+    assert_eq!(menu(&a), [CommandId::CopyDebugValue, CommandId::CopyDebugName, CommandId::EvaluateDebugValue, CommandId::WatchDebugValue, CommandId::RemoveWatch]);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(a.copy.as_deref(), Some("3"));
+    // Copy (from the menus) takes the selected value while the variables have the keys.
+    a.copy = None;
+    a.run(CommandId::Copy);
+    assert_eq!(a.copy.as_deref(), Some("3"));
+    // Evaluate Variable… opens the window with it, evaluated.
+    draw_screen(&mut a, 120, 34);
+    right(&mut a, r.x + 6, r.y);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    draw_screen(&mut a, 120, 34);
+    assert_eq!(a.session.state().evaluate_window().map(|w| w.text.clone()).as_deref(), Some("zz3"));
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })));
+    // In the window: the same menu on the answer's row, the window still drawn under it; Copy Name; then back.
+    a.session.debug_answer_for_tests(|c, _| if c == "evaluate" { serde_json::json!({"result": "3", "type": "Integer", "variablesReference": 0}) } else { serde_json::json!({}) });
+    draw_screen(&mut a, 120, 34);
+    let (row, _, _) = a.layout.evaluate.rows[0];
+    right(&mut a, row.x + 4, row.y);
+    let screen = draw_screen(&mut a, 120, 34);
+    assert_eq!(menu(&a).first(), Some(&CommandId::CopyDebugValue));
+    assert!(screen.contains("Evaluate"), "the window under its menu: {screen}");
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(a.copy.as_deref(), Some("zz3"));
+    draw_screen(&mut a, 120, 34);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { result_focus: true })), "back to the window, its answer with the keys: {:?}", a.modal_title());
+    for (w, h) in [(40, 12), (12, 6)] { draw_screen(&mut a, w, h); }
+}

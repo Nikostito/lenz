@@ -103,6 +103,8 @@ pub(super) struct DebugHover {
 pub enum DebugCommand {
     /// The debug view on its Breakpoints tab (the toolbar's View Breakpoints).
     ViewBreakpoints,
+    /// The Evaluate window with this expression, evaluated (a variable's Evaluate Variable…).
+    EvaluateIn(String),
     Resume,
     Pause,
     Step(Step),
@@ -193,6 +195,35 @@ impl ToolWindow {
             Self::Agents => CommandId::ShowAgentPanel,
         }
     }
+}
+
+/// The Ruby expression that reads the variable of row `at`: its parents' expression and how a child is reached from
+/// it (`custom_reports[0]["group"]`, `user.instance_variable_get(:@name)`, `name.length` for the gem's `#length`).
+/// None where Ruby cannot name it (a method's return value, a raised exception).
+pub(crate) fn row_expression(rows: &[PaneRow], at: usize) -> Option<String> {
+    let (depth, name, source) = match rows.get(at)? {
+        PaneRow::Variable { depth, name, source, .. } => (*depth, name.as_str(), source),
+        _ => return None,
+    };
+    // A scope's variables (under their scope's heading at depth 0) are named by themselves; an evaluation's or a
+    // watch's top row by its expression.
+    let base = if matches!(source, VarSource::Scope) { 1 } else { 0 };
+    if depth == base {
+        return match name { "return value" | "raised exception" => None, _ => Some(name.to_owned()) };
+    }
+    if depth < base { return None }
+    let parent = rows[..at].iter().rposition(|r| matches!(r, PaneRow::Variable { depth: d, .. } if *d == depth - 1))?;
+    let parent = row_expression(rows, parent)?;
+    let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
+    Some(if name.starts_with('@') {
+        format!("{parent}.instance_variable_get(:{name})")
+    } else if let Some(method) = name.strip_prefix('#').filter(|m| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+        format!("{parent}.{method}")
+    } else if name.parse::<i64>().is_ok() || quoted || name.starts_with(':') {
+        format!("{parent}[{name}]")
+    } else {
+        return None;
+    })
 }
 
 /// The debug toolbar's controls, as RubyMine's, in their order: every one shown, those that cannot run now dimmed.
@@ -429,6 +460,12 @@ impl State {
     pub fn debug_tabs(&self, two_columns: bool) -> Vec<DebugTab> {
         let output = self.debug.as_ref().is_some_and(|d| d.program.is_some());
         DebugTab::ALL.into_iter().filter(|t| match t { DebugTab::Frames => !two_columns, DebugTab::Output => output, _ => true }).collect()
+    }
+
+    /// The right-click menu of a variable's row (the debug view's, the Evaluate window's), as RubyMine's.
+    pub fn debug_value_menu(&self) -> Vec<crate::session::MenuEntry> {
+        use crate::session::MenuEntry::{Command as C, Separator};
+        vec![C(CommandId::CopyDebugValue), C(CommandId::CopyDebugName), Separator, C(CommandId::EvaluateDebugValue), C(CommandId::WatchDebugValue), C(CommandId::RemoveWatch)]
     }
 
     /// Whether the Debug window shows at the bottom.
@@ -754,6 +791,8 @@ impl Session {
             },
             CommandId::RemoveWatch => self.selected_watch().is_none().then_some("Select a watch in the debug view"),
             CommandId::CopyDebugValue => self.selected_debug_value().is_none().then_some("Select a variable in the debug view or the Evaluate window"),
+            CommandId::CopyDebugName => self.selected_debug_variable().is_none().then_some("Select a variable in the debug view or the Evaluate window"),
+            CommandId::WatchDebugValue | CommandId::EvaluateDebugValue => self.selected_debug_variable().and_then(|(_, e)| e).is_none().then_some("Select a variable that has an expression in the debug view or the Evaluate window"),
             CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount => self.launch_disabled(CommandId::ToggleBreakpoint),
             CommandId::ToggleBreakpointEnabled => match self.caret_breakpoint() {
                 None => Some("There is no breakpoint on the caret's line"),
@@ -1270,6 +1309,24 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
+    /// The rows the variable commands act on, and the selected one: the Evaluate window's while it is open, else the
+    /// debug view's.
+    fn debug_rows_and_selection(&self) -> Option<(Vec<PaneRow>, usize)> {
+        match self.state.evaluate_window() {
+            Some(w) => Some((self.state.evaluate_rows(), w.at?)),
+            None => Some((self.state.debug_pane(), self.state.debug.as_ref()?.pane_at?)),
+        }
+    }
+
+    /// The selected variable's name and, when it has one, the Ruby expression that reads it (for Add to Watches and
+    /// Evaluate Variable…).
+    pub(crate) fn selected_debug_variable(&self) -> Option<(String, Option<String>)> {
+        let (rows, at) = self.debug_rows_and_selection()?;
+        let PaneRow::Variable { name, value, kind, .. } = rows.get(at)? else { return None };
+        if value.is_empty() && kind.is_none() { return None }
+        Some((name.clone(), row_expression(&rows, at)))
+    }
+
     /// The value of the variable (or answer) selected in the Evaluate window while it is open, else in the debug view:
     /// all of it, as the rows cut it to their width.
     pub(crate) fn selected_debug_value(&self) -> Option<String> {
@@ -1357,6 +1414,11 @@ impl Session {
                 self.state.evaluate_window = Some(EvaluateWindow { text, at: None });
                 return repaint;
             }
+            DebugCommand::EvaluateIn(expression) => {
+                if self.state.debug.is_none() { return self.launch_refused("Nothing was debugged yet") }
+                self.state.evaluate_window = Some(EvaluateWindow { text: expression.clone(), at: None });
+                return self.debug_command(DebugCommand::EvaluateWindow);
+            }
             DebugCommand::SetWindowText(text) => {
                 if let Some(w) = self.state.evaluate_window.as_mut() { w.text = text.clone() }
                 return repaint;
@@ -1442,7 +1504,7 @@ impl Session {
                 if resumed { self.launches.run_to = Some((source, line)) }
                 resumed
             }
-            DebugCommand::Show | DebugCommand::ViewBreakpoints => true,
+            DebugCommand::Show | DebugCommand::ViewBreakpoints | DebugCommand::EvaluateIn(_) => true,
             DebugCommand::Tab(_) | DebugCommand::SetEvaluate(_) | DebugCommand::EvaluateLine | DebugCommand::WatchLine | DebugCommand::PaneSelect(_) | DebugCommand::PaneActivate(_) | DebugCommand::ToggleThreads
             | DebugCommand::OpenEvaluate | DebugCommand::SetWindowText(_) | DebugCommand::EvaluateWindow | DebugCommand::CloseEvaluate | DebugCommand::WindowSelect(_) | DebugCommand::WindowActivate(_) => true,
         };

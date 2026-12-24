@@ -1251,6 +1251,9 @@ pub enum CommandId {
     AttachToDebugger,
     RemoveWatch,
     CopyDebugValue,
+    CopyDebugName,
+    WatchDebugValue,
+    EvaluateDebugValue,
     MuteBreakpoints,
     ViewBreakpoints,
     ShowRunWindow,
@@ -1412,7 +1415,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 376] = [
+    pub const ALL: [CommandId; 379] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1570,6 +1573,9 @@ impl CommandId {
         Self::AttachToDebugger,
         Self::RemoveWatch,
         Self::CopyDebugValue,
+        Self::CopyDebugName,
+        Self::WatchDebugValue,
+        Self::EvaluateDebugValue,
         Self::MuteBreakpoints,
         Self::ViewBreakpoints,
         Self::ShowRunWindow,
@@ -2088,6 +2094,9 @@ impl CommandId {
             Self::AttachToDebugger => "Attach to Debugger…",
             Self::RemoveWatch => "Remove Watch",
             Self::CopyDebugValue => "Copy Value",
+            Self::CopyDebugName => "Copy Name",
+            Self::WatchDebugValue => "Add to Watches",
+            Self::EvaluateDebugValue => "Evaluate Variable…",
             Self::MuteBreakpoints => "Mute Breakpoints",
             Self::ViewBreakpoints => "View Breakpoints",
             Self::ShowRunWindow => "Show / Hide Run",
@@ -5028,7 +5037,7 @@ impl Session {
             | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
             | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::ShowRunWindow | CommandId::ShowDebugWindow | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
-            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::SelectThread => self.launch_disabled(id),
+            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::CopyDebugName | CommandId::WatchDebugValue | CommandId::EvaluateDebugValue | CommandId::SelectThread => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
