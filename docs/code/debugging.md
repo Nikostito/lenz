@@ -116,7 +116,7 @@ shows as not set and says why. **Enable / Disable Breakpoint** keeps a breakpoin
 
 ## Debugging
 
-![Lenz Code in a dark theme, paused after Step Over in a Rails controller: the breakpoint's line 10 tinted red, the stopped line 11 tinted blue, inline values after the lines above, the heading "Paused after a step" with buttons and their keys, the stack with each method before its dimmed place, a watch, the local variables with the return value, and the Rails log below](../images/code-debugger.png)
+![Lenz Code in a dark theme, paused at a breakpoint in a Rails controller: the tool window bar at the left edge, the stopped line tinted blue with the values of the lines above after their text, and below it the Debug window with its heading and icon toolbar, the tabs Threads & Variables, Console, Breakpoints and Output, the thread and its whole stack beside the evaluate line and the local variables](../images/code-debugger.png)
 
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
 runner's own command under the debugger and still records the test's result). The program starts in the **Run**
