@@ -283,6 +283,8 @@ impl Entry {
     /// What is wrong with field `f` as typed.
     fn error(&self, f: &Field) -> Option<&'static str> {
         let t = self.text(f.key).trim();
+        // Of two fields that stand for each other, the first says what is wrong with both.
+        if let Some(why) = f.instead_error(|key| !self.text(key).trim().is_empty()) { return Some(why) }
         if t.is_empty() { return f.missing }
         match f.input {
             Input::Port if t.parse::<u16>().is_err() => Some("A port is a number up to 65535"),
@@ -590,7 +592,7 @@ impl Session {
                 let options: Vec<FieldOption> = match e.field(id).map(|f| f.input) {
                     // The usual ones, then the project's own.
                     Some(Input::Choice { usual, more }) => {
-                        let place = Place { root: root.clone(), cwd: root.join(e.text(CWD.key).trim()), env: Vec::new() };
+                        let place = Place { root: root.clone(), cwd: root.join(e.text(CWD.key).trim()), env: run_config::Env::default() };
                         let mut names: Vec<String> = usual.iter().map(|s| (*s).to_owned()).collect();
                         names.extend(more(&place).into_iter().filter(|n| !usual.contains(&n.as_str())));
                         names.into_iter().map(|n| FieldOption { label: n.clone(), value: n, depth: 0 }).collect()

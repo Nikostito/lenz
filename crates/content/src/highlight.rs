@@ -53,6 +53,7 @@ mod json;
 mod xml;
 mod yaml_erb;
 mod go_tests;
+mod python_tests;
 mod ruby_tests;
 
 pub use go_tests::test_prefix as go_test_prefix;
@@ -669,6 +670,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
     let tests = match lang {
         Language::Ruby if want.tests => Some(ruby_tests::find(text, &syntax.tree, current)?),
         Language::Go if want.tests => Some(go_tests::find(text, &syntax.tree, current)?),
+        Language::Python if want.tests => Some(python_tests::find(text, &syntax.tree, current)?),
         _ => None,
     };
     let declarations = match tags {
@@ -1271,7 +1273,7 @@ struct Tags {
 /// Whether [`declarations_while`] supports `lang`.
 /// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's RSpec and Minitest, and Go's.
 pub fn has_tests(lang: Language) -> bool {
-    matches!(lang, Language::Ruby | Language::Go)
+    matches!(lang, Language::Ruby | Language::Go | Language::Python)
 }
 
 /// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.

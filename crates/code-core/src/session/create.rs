@@ -137,7 +137,7 @@ impl Session {
         if !crate::create::is_relative(target) { return Some(format!("{target} is not a path inside the project")); }
         if let Some(why) = target.split('/').find_map(crate::create::name_refusal) { return Some(why); }
         let made = self.state.active().and_then(|t| run_config::new_tests(&self.project_relative(&t.source)));
-        if let Some(tests) = made.filter(|t| !target.ends_with(t.ending)) { return Some(tests.refusal.into()); }
+        if let Some(tests) = made.filter(|t| !(t.named)(target)) { return Some(tests.refusal.into()); }
         let root = self.state.project.as_ref()?.root();
         if std::fs::symlink_metadata(root.join(target)).is_ok() { return Some(format!("{target} already exists")); }
         None

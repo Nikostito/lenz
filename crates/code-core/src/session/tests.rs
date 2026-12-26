@@ -5,8 +5,14 @@ mod test_items;
 mod test_runs;
 #[cfg(unix)]
 mod go_tests;
+#[cfg(unix)]
+mod python_tests;
 #[cfg(target_os = "linux")]
 mod go_debug;
+#[cfg(target_os = "linux")]
+mod python_debug;
+#[cfg(target_os = "linux")]
+mod languages;
 #[cfg(unix)]
 mod run_debug;
 mod explorer_history;

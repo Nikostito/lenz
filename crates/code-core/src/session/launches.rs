@@ -5,7 +5,7 @@
 use super::*;
 use crate::run_config::{self, COMPOUND, Configuration, Contents, Origin};
 use crate::terminal::{self, Panel};
-use run_debug::DebugHover;
+use run_debug::{DebugHover, Reach};
 
 /// The reuse key of a configuration's Run tab starts so; its folder and name follow.
 const REUSE: &str = "lenz-run";
@@ -92,7 +92,7 @@ pub(super) struct Launched {
     pub(super) of: Option<(PathBuf, String)>,
     /// None for a program Lenz attached to.
     pub(super) again: Option<Again>,
-    /// The program's terminal tab; none for a program Lenz attached to.
+    /// The program's terminal tab; none for a program Lenz attached to, nor before a debugger's adapter asks for it.
     pub(super) terminal: Option<terminal::Id>,
     pub(super) generation: u64,
     pub(super) label: String,
@@ -149,6 +149,11 @@ impl Launched {
     /// A program that starts now, of no configuration and in no tab.
     pub(super) fn new(id: u64, label: String) -> Self {
         Self { id, of: None, again: None, terminal: None, generation: 0, label, tests: false, over: false, restart: false }
+    }
+
+    /// It runs in `tab`, as which of its programs.
+    pub(super) fn in_tab(self, tab: Option<(terminal::Id, u64)>) -> Self {
+        Self { terminal: tab.map(|t| t.0), generation: tab.map_or(0, |t| t.1), ..self }
     }
 
     fn name(&self) -> &str {
@@ -484,10 +489,10 @@ impl Session {
         if c.kind == &COMPOUND { return self.launch_all(c, debug, false) }
         // Tests report their results, and run beside a program, as those run from the editor.
         if c.kind.tests.is_some() {
-            let before = self.test_runs.tab();
+            let before = self.test_runs.run_id();
             let effect = self.run_test_configuration(c.clone(), debug);
             // What was refused is not what Rerun runs.
-            if self.test_runs.tab() != before { self.launches.last = Some(Again::Configuration(Box::new(c), debug)) }
+            if self.test_runs.run_id() != before { self.launches.last = Some(Again::Configuration(Box::new(c), debug)) }
             return effect;
         }
         match self.start_program(c, debug) {
@@ -566,25 +571,18 @@ impl Session {
             Err(why) if debug => return Err(why.to_owned()),
             with => with.ok().filter(|_| debug),
         };
-        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings());
+        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
         let mut plan = run_config::plan(&c, &root, &env)?;
         self.launches.next += 1;
         let id = self.launches.next;
-        let debugger = match with {
-            Some(with) => {
-                let socket = self.socket_path(id)?;
-                plan = (with.start)(plan, &root, &socket)?;
-                Some((with, socket))
-            }
-            None => None,
+        let key = tab_key(&root, &c.name);
+        let own = plan.env.clone();
+        let debugger = match with { Some(with) => Some((with, self.reach(with, id, &mut plan, &root, own, &key)?)), None => None };
+        let (tab, mut effect) = match &debugger {
+            Some((_, Reach::Adapter { .. })) => (None, Effect::default()),
+            _ => { let (tab, effect) = self.run_plan(&plan, &key, true)?; (Some(tab), effect) }
         };
         let label = plan.label.clone();
-        let program = terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd, label: label.clone(), tap: None };
-        // The program shows in the terminal panel; the keys stay where they were, as for test runs.
-        let editing = !self.state.terminal.focused();
-        let (tab, mut effect) = self.run_in_terminal(program, &tab_key(&root, &c.name), Panel::Run)?;
-        if editing { self.terminal_command(terminal::Command::Focus(false)); }
-        let generation = self.state.terminal.tabs.iter().find(|t| t.id() == tab).map_or(0, |t| t.generation());
         let said = match &plan.from {
             Some(from) => format!("{} ({from})", c.name),
             None => c.name.clone(),
@@ -592,10 +590,28 @@ impl Session {
         let of = Some((root, c.name.clone()));
         let again = Again::Configuration(Box::new(c), debug);
         self.launches.last = Some(again.clone());
-        self.add_program(Launched { of, again: Some(again), terminal: Some(tab), generation, ..Launched::new(id, label.clone()) });
-        if let Some((with, socket)) = debugger { self.start_debugger(with, id, label, socket) }
+        self.add_program(Launched { of, again: Some(again), ..Launched::new(id, label.clone()).in_tab(tab) });
+        if let Some((with, reach)) = debugger { self.start_debugger(with, id, label, reach) }
         effect.repaint = true;
         Ok((said, effect))
+    }
+
+    /// Runs `plan` in the Run tab of `key`, which comes to the `front`: the tab, and which of its programs this is. The keys
+    /// stay where they were, as in other editors.
+    pub(super) fn run_plan(&mut self, plan: &crate::test_run::Plan, key: &str, front: bool) -> Result<((terminal::Id, u64), Effect), String> {
+        let program = terminal::Program { program: plan.program.clone(), args: plan.args.clone(), env: plan.env.clone(), cwd: plan.cwd.clone(), label: plan.label.clone(), tap: plan.tap.clone() };
+        let keys = self.state.terminal.focused().then(|| self.state.terminal.active().map(|t| (t.id(), t.panel()))).flatten();
+        let (tab, effect) = if front {
+            let started = self.run_in_terminal(program, key, Panel::Run)?;
+            match keys {
+                None => { self.terminal_command(terminal::Command::Focus(false)); }
+                Some((agent, Panel::Agents)) => { self.terminal_command(terminal::Command::Activate(agent)); }
+                Some(_) => {}
+            }
+            started
+        } else { self.run_behind(program, key, Panel::Run)? };
+        let generation = self.state.terminal.tabs.iter().find(|t| t.id() == tab).map_or(0, |t| t.generation());
+        Ok(((tab, generation), effect))
     }
 
     /// Configurations of `root` got other names (from, to): their programs and tabs, the chosen one and what Rerun
@@ -693,21 +709,26 @@ impl Session {
     fn restart_when_over(&mut self, id: u64) -> Effect {
         let waits = self.launches.program(id).is_some_and(|p| p.restart);
         let effect = if waits { Effect { repaint: true, ..Effect::default() } } else { self.stop_program(id) };
-        if let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) { p.restart = true }
-        effect
+        match self.launches.programs.iter_mut().find(|p| p.id == id) {
+            // It had no tab yet: nothing is left to wait for.
+            Some(Launched { over: true, again: Some(again), .. }) => { let again = again.clone(); self.start_again(again) }
+            Some(p) => { p.restart = true; effect }
+            None => effect,
+        }
     }
 
     /// Stop program `id`: a debugged one is told to end through the debugger; anything else, and one that did not end when
     /// it was told so before, with its tab's program.
-    fn stop_program(&mut self, id: u64) -> Effect {
+    pub(super) fn stop_program(&mut self, id: u64) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
         let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) else { return repaint };
         p.restart = false;
         let terminal = p.terminal;
         if let Some(d) = self.state.session_mut(id) {
-            if d.connection.is_some() && !d.ended() && !std::mem::replace(&mut d.stopping, true) {
+            let attached = d.debugger.attached();
+            // An adapter that has not asked for the tab yet has no program to end: it goes itself.
+            if d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
                 // A program Lenz attached to goes on: Stop detaches from it.
-                let attached = d.debugger.attached();
                 d.debugger.disconnect(!attached);
                 d.debugger.note(if attached { "Detaching…" } else { "Stopping the program…" });
                 self.flush_debugger();
@@ -718,9 +739,9 @@ impl Session {
         match terminal {
             Some(tab) => self.stop_terminal(tab),
             None => {
-                if let Some(d) = self.state.session_mut(id) { d.debugger.closed() }
-                if let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) { p.over = true }
-                self.refresh_debug_view();
+                let label = p.label.clone();
+                let attached = self.state.session_mut(id).is_some_and(|d| d.debugger.attached());
+                return self.program_over(id, true, &if attached { format!("Detached from {label}") } else { format!("{label} ended") });
             }
         }
         repaint
@@ -732,19 +753,30 @@ impl Session {
         let Some((id, generation)) = self.launches.programs.iter().find(|p| !p.over && p.terminal == Some(terminal)).map(|p| (p.id, p.generation)) else { return Effect::default() };
         let Some(exit) = self.terminal_over(terminal, generation) else { return Effect::default() };
         // Its tab closed, or another folder opened: that ends a Rerun too.
-        let open = self.state.terminal.tabs.iter().any(|t| t.id() == terminal) && self.launches.program(id).is_some_and(|p| self.of_this_folder(p));
-        let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) else { return Effect::default() };
+        let open = self.state.terminal.tabs.iter().any(|t| t.id() == terminal);
+        let label = self.launches.program(id).map_or("", |p| &p.label);
+        let ended = match exit { Some(e) => format!("{label} ended: {e}"), None => format!("{label} ended") };
+        self.program_over(id, open, &ended)
+    }
+
+    /// Program `id` is over, as `ended` says: say so, or start it again for a Rerun that waited for this while its tab is
+    /// `open`. Tests say it with their results.
+    pub(super) fn program_over(&mut self, id: u64, open: bool, ended: &str) -> Effect {
+        let open = open && self.launches.program(id).is_some_and(|p| self.of_this_folder(p));
+        let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id && !p.over) else { return Effect::default() };
         p.over = true;
         let again = if p.restart && open { p.again.clone() } else { None };
-        let ended = match exit { Some(e) => format!("{} ended: {e}", p.label), None => format!("{} ended", p.label) };
-        let said = !p.tests && again.is_none();
+        let (tests, tab) = (p.tests, p.terminal.is_some());
         self.forget_socket(id);
         if let Some(d) = self.state.session_mut(id) {
             d.cancel.store(true, Ordering::Relaxed);
+            // An adapter goes with its connection.
+            d.connection = None;
             d.debugger.closed();
-            d.debugger.note(&ended);
+            d.debugger.note(ended);
         }
-        if said { self.state.messages.push(ended) }
+        if tests && !tab { self.tests_without_tab(ended); }
+        if !tests && again.is_none() { self.state.messages.push(ended.to_owned()) }
         self.refresh_debug_view();
         let Some(again) = again else { return Effect { repaint: true, ..Effect::default() } };
         // Started again with its compound: Rerun still means the compound.

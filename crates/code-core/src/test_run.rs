@@ -12,7 +12,7 @@
 //! is laid over Lenz's own, `bundle`, `ruby` and `rspec` are looked up on its `PATH`, and a runner's
 //! `#!/usr/bin/env ruby` finds the same Ruby. Without one, the run has Lenz's environment as it is.
 
-use crate::run_config::{Kind, ruby::RSPEC};
+use crate::run_config::{Env, Kind, ruby::RSPEC};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -66,6 +66,8 @@ pub struct Plan {
     pub tap: Option<crate::test_report::Tap>,
     /// For a debugger that builds the program itself.
     pub build: Option<Build>,
+    /// How many of `args` are its interpreter's own options: the program follows them.
+    pub own: usize,
 }
 
 /// What a debugger that builds the program itself is given in place of the command.
@@ -183,7 +185,7 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
         [one] => located(one),
         many => format!("{} tests", many.len()),
     };
-    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(ruby), tap: None, build: None })
+    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), own: None }), tap: None, build: None, own: 0 })
 }
 
 /// Requires the reporter in every Ruby process of `plan` through `RUBYOPT`, after the options the run has there already
@@ -306,7 +308,7 @@ mod tests {
         // The provider's, then the configuration's own, which holds the provider's too (see `ruby_options`).
         for (set, expected) in [(&["-W0"][..], "-W0 -r/r.rb"), (&["-W0", "-W0 -rprofile"], "-W0 -rprofile -r/r.rb")] {
             let env = set.iter().map(|o| ("RUBYOPT".into(), o.into())).collect();
-            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None };
+            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None, own: 0 };
             super::report(&mut p, Path::new("/r.rb"), Path::new("/run/report.jsonl"));
             assert_eq!(p.env, [("RUBYOPT".into(), expected.into()), ("LENZ_TEST_REPORT".into(), "/run/report.jsonl".into())]);
         }

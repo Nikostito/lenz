@@ -7,6 +7,7 @@
 //! belong to an earlier stop are dropped by generation: a `variablesReference` is only valid while stopped.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -74,7 +75,8 @@ pub struct Frame {
     pub path: Option<PathBuf>,
     /// 1-based, as the adapter counts (`linesStartAt1`).
     pub line: u32,
-    /// Not the program's own (Go's runtime): a stop shows the first frame that is.
+    /// Not the program's own (Go's runtime, a Python library): a stop that no line of it asked for shows the first frame
+    /// that is.
     pub subtle: bool,
 }
 
@@ -313,6 +315,10 @@ pub struct Debugger {
     inspect_latest: HashMap<Slot, u64>,
     /// How many indexed children (an Array's elements) a node has, at this stop: they are asked for apart.
     indexed: HashMap<i64, i64>,
+    /// What the adapter asks to run, until it is taken, and the number of its request, until it is answered.
+    run: Option<RunRequest>,
+    run_asked: Option<i64>,
+    failure: Option<&'static str>,
 }
 
 /// `text` cut to [`TEXT_LIMIT`] bytes on a character boundary, with `…` when cut.
@@ -327,9 +333,20 @@ fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// The error a Python traceback ends with, without the frames that led there.
+fn untraced(text: String) -> String {
+    match text.rsplit_once("Traceback (most recent call last):") {
+        Some((_, frames)) => match frames.trim().lines().skip_while(|l| l.starts_with(' ') || l.starts_with("File ")).collect::<Vec<_>>() {
+            error if error.is_empty() => text,
+            error => error.join("\n"),
+        },
+        None => text,
+    }
+}
+
 /// An error's own words: what `body.error` says, its `{name}` places filled, without the summary (`message`) it repeats.
 fn error_words(m: &Value) -> String {
-    let message = string(m, "message").filter(|s| !s.is_empty());
+    let message = string(m, "message").filter(|s| !s.is_empty()).map(untraced);
     let Some(error) = m.pointer("/body/error") else { return message.unwrap_or_else(|| "Failed".into()) };
     let Some(format) = string(error, "format").filter(|s| !s.is_empty()) else { return message.unwrap_or_else(|| "Failed".into()) };
     let mut words = String::new();
@@ -371,23 +388,52 @@ pub struct Adapter {
     pub update: &'static str,
     /// Why a thread's stack may be unreadable.
     pub threads: &'static str,
+    /// It asks Lenz to run the program in a terminal ([`Debugger::take_run`]).
+    pub terminal: bool,
+    /// The exceptions a stop passes by, by the last part of their names, for an adapter whose `text` at a stop is the
+    /// exception's name and `description` its message; `None` for one whose `text` says it all.
+    pub no_errors: Option<&'static [&'static str]>,
+}
+
+/// What an adapter asks Lenz to run in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRequest {
+    pub args: Vec<OsString>,
+    pub cwd: Option<PathBuf>,
+}
+
+/// Why Lenz gives up an adapter that opens a port to more than its own processes: whoever connects there can debug
+/// anything of the user's.
+pub const OPEN_PORT: &str = "Lenz cannot keep this version of debugpy closed to other programs, so it does not start it: install debugpy 1.8.23";
+
+/// `text` without its colour codes.
+fn plain(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts { plain.push_str(part.split_once(|c: char| c.is_ascii_alphabetic()).map_or("", |(_, rest)| rest)) }
+    plain
 }
 
 impl Debugger {
-    /// A session about to start: its first request (`initialize`) is already in the outbox.
-    pub fn new(adapter: &'static Adapter, paths: &Paths) -> Self {
+    /// A session about to start: its first request (`initialize`) is already in the outbox. `program` is laid over the
+    /// arguments the adapter always gets.
+    pub fn new(adapter: &'static Adapter, paths: &Paths, program: Value) -> Self {
+        let mut launch = (adapter.launch)(paths);
+        if let (Some(launch), Value::Object(program)) = (launch.as_object_mut(), program) { launch.extend(program) }
         let mut d = Self {
-            adapter, begin: (adapter.begin, (adapter.launch)(paths)),
+            adapter, begin: (adapter.begin, launch),
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened_default: false,
             console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false, capabilities: Capabilities::default(), thread: None, unreadable: None,
             quiet: HashMap::new(), quiet_epoch: 0, inspected: HashMap::new(), inspect_seq: 0, inspect_latest: HashMap::new(), indexed: HashMap::new(),
+            run: None, run_asked: None, failure: None,
         };
         d.request("initialize", json!({
             "clientID": "lenz", "clientName": "Lenz", "adapterID": adapter.id, "pathFormat": "path",
             "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true,
+            "supportsRunInTerminalRequest": adapter.terminal,
         }), Pending::Initialize);
         d
     }
@@ -395,7 +441,7 @@ impl Debugger {
     /// A session for a program already running under its debugger (Ruby's `rdbg --open`): it attaches, and the program
     /// goes on as soon as the configuration is done.
     pub fn attach(adapter: &'static Adapter, paths: &Paths) -> Self {
-        Self { attached: true, begin: ("attach", (adapter.attach)()), ..Self::new(adapter, paths) }
+        Self { attached: true, begin: ("attach", (adapter.attach)()), ..Self::new(adapter, paths, Value::Null) }
     }
 
     /// What the adapter can do with breakpoints, once it answered `initialize`.
@@ -428,6 +474,29 @@ impl Debugger {
     /// The requests to send now, in order.
     pub fn take_outbox(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.outbox)
+    }
+
+    /// What the adapter wants run in a terminal: given once, to be answered with [`Self::ran`].
+    pub fn take_run(&mut self) -> Option<RunRequest> {
+        self.run.take()
+    }
+
+    /// The program the adapter asked for runs, or why it does not.
+    pub fn ran(&mut self, result: Result<(), &str>) {
+        self.run = None;
+        if let Some(seq) = self.run_asked.take() { self.reply(seq, "runInTerminal", result) }
+    }
+
+    fn reply(&mut self, to: i64, command: &str, result: Result<(), &str>) {
+        self.seq += 1;
+        let mut answer = json!({"seq": self.seq, "type": "response", "request_seq": to, "command": command, "success": result.is_ok(), "body": {}});
+        if let Err(why) = result { answer["message"] = json!(why) }
+        self.outbox.push(answer);
+    }
+
+    /// Why Lenz gave the adapter up, when it did: the session is over.
+    pub fn failure(&self) -> Option<&'static str> {
+        self.failure
     }
 
     /// Bumped whenever anything shown may have changed.
@@ -981,8 +1050,18 @@ impl Debugger {
         match message.get("type").and_then(Value::as_str) {
             Some("response") => self.response(message),
             Some("event") => self.event(message),
+            Some("request") => self.asked(message),
             _ => {}
         }
+    }
+
+    fn asked(&mut self, m: &Value) {
+        let Some(seq) = m.get("seq").and_then(Value::as_i64) else { return };
+        let command = string(m, "command").unwrap_or_default();
+        let args = m.pointer("/arguments/args").and_then(Value::as_array).filter(|_| self.adapter.terminal && command == "runInTerminal" && self.run_asked.is_none());
+        let Some(args) = args else { return self.reply(seq, &command, Err("not supported")) };
+        self.run = Some(RunRequest { args: args.iter().filter_map(Value::as_str).map(Into::into).collect(), cwd: m.pointer("/arguments/cwd").and_then(Value::as_str).map(PathBuf::from) });
+        self.run_asked = Some(seq);
     }
 
     fn response(&mut self, m: &Value) {
@@ -1001,7 +1080,11 @@ impl Debugger {
                 let (command, arguments) = self.begin.clone();
                 self.request(command, arguments, Pending::Launch);
             }
-            Pending::Launch => if !ok { self.refused(self.begin.0, &message) },
+            Pending::Launch => if !ok {
+                self.refused(self.begin.0, &message);
+                // An adapter that starts the program itself has none now.
+                if self.adapter.terminal { self.ended() }
+            },
             Pending::Breakpoints { path, version, sent } => {
                 let Some(entry) = self.breakpoints.get_mut(&path).filter(|e| e.version == version) else { return };
                 if !ok {
@@ -1054,7 +1137,9 @@ impl Debugger {
                     self.request("stackTrace", json!({"threadId": thread, "startFrame": next, "levels": FRAME_PAGE}), Pending::StackTrace { generation, start: next, thread });
                 }
                 if start == 0 {
-                    self.selected = self.frames.iter().position(|f| !f.subtle).unwrap_or(0);
+                    // A step or a breakpoint in a library shows the line it reached.
+                    let own = self.stop.as_ref().is_some_and(|s| matches!(s.reason.as_str(), "exception" | "pause"));
+                    self.selected = self.frames.iter().position(|f| !own || !f.subtle).unwrap_or(0);
                     if let Some(frame) = self.selected_frame().map(|f| f.id) {
                         self.request("scopes", json!({"frameId": frame}), Pending::Scopes { generation, frame });
                     }
@@ -1186,15 +1271,23 @@ impl Debugger {
                 self.configured = true;
             }
             "stopped" => {
+                let thread = body.get("threadId").and_then(Value::as_i64).unwrap_or(1);
+                let reason = string(&body, "reason").unwrap_or_default();
+                let mut description = string(&body, "text").or_else(|| string(&body, "description"));
+                if let (Some(no_errors), "exception") = (self.adapter.no_errors, reason.as_str()) {
+                    // debugpy's `text` goes on with a note after the name.
+                    let name = description.as_deref().and_then(|d| d.split_whitespace().next()).unwrap_or_default();
+                    if name.rsplit('.').next().is_some_and(|n| no_errors.contains(&n)) {
+                        return self.request("continue", json!({"threadId": thread}), Pending::Control);
+                    }
+                    // What debugpy says where there is no message.
+                    let message = plain(&string(&body, "description").filter(|d| d != "exception: no description").unwrap_or_default());
+                    description = Some(if message.trim().is_empty() { name.to_owned() } else { format!("{name}: {}", message.trim()) });
+                }
                 self.generation += 1;
                 self.clear_stop();
                 self.status = Status::Stopped;
-                let thread = body.get("threadId").and_then(Value::as_i64).unwrap_or(1);
-                self.stop = Some(Stop {
-                    thread,
-                    reason: string(&body, "reason").unwrap_or_default(),
-                    description: string(&body, "text").or_else(|| string(&body, "description")).map(|d| bounded(d.trim())),
-                });
+                self.stop = Some(Stop { thread, reason, description: description.map(|d| bounded(d.trim())) });
                 let generation = self.generation;
                 self.request("threads", json!({}), Pending::Threads);
                 self.request("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": FRAME_PAGE}), Pending::StackTrace { generation, start: 0, thread });
@@ -1224,6 +1317,14 @@ impl Debugger {
             "exited" => {
                 self.exit_code = body.get("exitCode").and_then(Value::as_i64);
                 self.changed();
+            }
+            // debugpy's list of the ports it listens on: `internal` ones are for its own processes.
+            "debugpySockets" => {
+                let internal = |s: &Value| s.get("internal").and_then(Value::as_bool) == Some(true);
+                if self.status == Status::Ended || body.get("sockets").and_then(Value::as_array).is_none_or(|s| s.iter().all(internal)) { return }
+                self.failure = Some(OPEN_PORT);
+                self.disconnect(true);
+                self.ended();
             }
             "terminated" => {
                 let told = self.pending.values().any(|p| matches!(p, Pending::Disconnect));

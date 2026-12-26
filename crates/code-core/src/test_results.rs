@@ -340,8 +340,10 @@ impl TestResults {
         let within = |name, prefix| within(name, prefix, naming.apart);
         let name = test.item.name.as_str();
         let entry = entry_in(entries, test, naming.exact);
+        // A test's cases have results of their own, where a name says whose they are.
+        let holds = test.is_group() || naming.exact;
         if let Some(running) = &self.running {
-            let targeted = running.targets.get(file).is_some_and(|names| names.iter().any(|target| target.as_deref().is_none_or(|t| within(name, t) || (test.is_group() && within(t, name)))));
+            let targeted = running.targets.get(file).is_some_and(|names| names.iter().any(|target| target.as_deref().is_none_or(|t| within(name, t) || (holds && within(t, name)))));
             let done = entry.is_some_and(|e| e.run == running.run);
             if targeted && (!done || test.is_group()) {
                 return Mark::Running;
@@ -352,7 +354,7 @@ impl TestResults {
             let failed = e.extent == Extent::Outer && entries.iter().any(|e| e.outcome.failed() && e.name != name && within(&e.name, name));
             return Mark::Ended(if failed { Outcome::Failed } else { e.outcome });
         }
-        if !test.is_group() { return Mark::NotRun; }
+        if !holds { return Mark::NotRun; }
         let mut any = false;
         let mut outcome = Outcome::Passed;
         for e in entries.iter().filter(|e| within(&e.name, name)) {
@@ -530,6 +532,30 @@ mod tests {
         r.record(file.into(), entry("TestTotal/wrong", 3, Outcome::Passed, 3));
         r.record(file.into(), outer(Outcome::Passed, 3));
         assert_eq!(marks(&r, file, &t), [(2, '✓'), (3, '✓'), (9, '▶')]);
+    }
+
+    const PRICES_TEST: &str = "def test_prices(n):\n    pass\n\ndef test_total():\n    pass\n\ndef test_total_tax():\n    pass\n\nclass TestCart:\n    def test_method(self):\n        pass\n\n    def test_other(self):\n        pass\n";
+
+    #[test]
+    fn a_case_marks_its_test() {
+        let items = parse_with(Language::Python, PRICES_TEST.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).unwrap();
+        let (file, t) = (Path::new("/p/tests/test_cart.py"), TabTests::new(Arc::new(items), 1));
+        let mut r = TestResults::default();
+        r.start(1, vec![(file.into(), None)]);
+        for (name, outcome) in [("test_prices[two]", Outcome::Failed), ("test_prices[one: a[b]]", Outcome::Passed), ("test_total_tax", Outcome::Passed), ("TestCart::test_method", Outcome::Passed), ("TestCart::test_other", Outcome::Skipped)] {
+            r.record(file.into(), entry(name, 1, outcome, 1));
+        }
+        assert_eq!(marks(&r, file, &t), [(0, '●'), (3, '●'), (6, '✓'), (9, '●'), (10, '✓'), (13, '○')]);
+        r.finish(1);
+        assert_eq!(marks(&r, file, &t), [(0, '✗'), (3, '▶'), (6, '✓'), (9, '○'), (10, '✓'), (13, '○')]);
+        // Only the case that failed runs again.
+        r.start(2, vec![(file.into(), Some("test_prices[two]".into()))]);
+        assert_eq!(marks(&r, file, &t)[..2], [(0, '●'), (3, '▶')]);
+        r.record(file.into(), entry("test_prices[two]", 1, Outcome::Passed, 2));
+        r.finish(2);
+        assert_eq!(marks(&r, file, &t)[0], (0, '✓'));
+        r.start(3, vec![(file.into(), Some("test_prices".into()))]);
+        assert!(!r.entries(file).iter().any(|e| e.name.starts_with("test_prices")), "all its cases run again");
     }
 
     #[test]

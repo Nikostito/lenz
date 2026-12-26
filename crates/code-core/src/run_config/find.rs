@@ -119,7 +119,7 @@ mod tests {
         assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: backend/lib/a.rb", Some("backend"), Some("lib/a.rb")));
         let c = open_file(d.path(), &d.path().join("tools/b.rb"), "").unwrap();
         assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: tools/b.rb", None, Some("tools/b.rb")));
-        assert_eq!(open_file(d.path(), &d.path().join("main.py"), ""), Err("Lenz cannot run this kind of file yet"));
+        assert_eq!(open_file(d.path(), &d.path().join("main.zig"), ""), Err("Lenz cannot run this kind of file yet"));
     }
 
     #[test]

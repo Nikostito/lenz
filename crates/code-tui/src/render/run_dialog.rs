@@ -51,7 +51,9 @@ impl App {
         let body = Rect::new(content.x, content.y, content.width, content.height.saturating_sub(4));
         let status_y = content.bottom().saturating_sub(3);
         let status = d.error.clone().map(|e| (e, true)).or_else(|| d.notice.clone().map(|n| (n, false)))
-            .or_else(|| d.fields().into_iter().find(|f| f.error.is_some() && focus == RunFocus::of(f)).map(|f| (f.error.unwrap_or_default().to_owned(), true)));
+            // The reason of the field with the keys, else of the first that has one, by its name.
+            .or_else(|| d.fields().into_iter().filter_map(|f| Some((focus != RunFocus::of(&f), f.label, f.error?))).min_by_key(|(other, ..)| *other)
+                .map(|(other, label, why)| (if other { format!("{label}: {why}") } else { why.to_owned() }, true)));
         if let Some((text, error)) = status {
             line(buf, Rect::new(content.x + 1, status_y, content.width.saturating_sub(2), 1), &text, style(if error { p.readable_on(p.error, ground) } else { p.dim }, ground));
         }

@@ -13,7 +13,7 @@ use debug_core::{Adapter, Connection, ConsoleKind, Debugger, Fold, Incoming, Pat
 
 static GEM: Adapter = Adapter {
     id: "rdbg", begin: "launch", launch: |_| serde_json::json!({}), lingers: false, attach: || serde_json::json!({"nonstop": true}), name: "debug gem",
-    update: "update it (gem \"debug\")", threads: "it is not paused in Ruby code",
+    update: "update it (gem \"debug\")", threads: "it is not paused in Ruby code", terminal: false, no_errors: None,
 };
 
 fn paths() -> Paths {
@@ -55,7 +55,7 @@ impl Driver {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.rx.recv_timeout(left) {
                 Ok(Incoming::Message(m)) => self.d.handle(&m),
-                Ok(Incoming::Closed { stray }) => { self.closed = true; self.stray = stray; self.d.closed() }
+                Ok(Incoming::Closed { stray, .. }) => { self.closed = true; self.stray = stray; self.d.closed() }
                 Err(_) => panic!("timed out waiting for {what}; console: {:?}", self.d.console().collect::<Vec<_>>()),
             }
             self.flush();
@@ -79,7 +79,7 @@ fn a_breakpoint_stops_a_ruby_script_and_its_state_can_be_read_and_stepped() {
     let started = Instant::now();
     // As soon as the socket accepts: the reader tolerates the gem's console lines before the first frame.
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), serde_json::json!({}));
     d.set_breakpoints(&script, vec![Spec { line: 2, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
 
@@ -150,7 +150,7 @@ fn a_rails_server_stops_at_a_breakpoint_answers_and_ends_every_time() {
             .current_dir(&app).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("bundle on PATH"));
         let (tx, rx) = mpsc::channel();
         let c = Connection::connect(&sock, Duration::from_secs(60), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-        let mut d = Debugger::new(&GEM, &paths());
+        let mut d = Debugger::new(&GEM, &paths(), serde_json::json!({}));
         d.set_breakpoints(&controller, vec![Spec { line: 7, ..Spec::default() }]);
         let mut run = Driver { d, c, rx, closed: false, stray: 0 };
         run.until("the configuration", |d| *d.status() == Status::Running);
@@ -176,7 +176,7 @@ fn a_rails_server_stops_at_a_breakpoint_answers_and_ends_every_time() {
         // The reader's count of stray lines arrives with the connection's end.
         while !run.closed {
             match run.rx.recv_timeout(Duration::from_secs(10)) {
-                Ok(Incoming::Closed { stray }) => { run.closed = true; run.stray = stray }
+                Ok(Incoming::Closed { stray, .. }) => { run.closed = true; run.stray = stray }
                 Ok(_) => {}
                 Err(_) => break,
             }
@@ -240,7 +240,7 @@ fn a_hit_count_stops_on_that_hit() {
         .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), serde_json::json!({}));
     d.set_breakpoints(&script, vec![Spec { line: 2, hit_condition: Some("3".into()), ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the configuration", |d| *d.status() != Status::Starting);
@@ -274,7 +274,7 @@ fn another_thread_shows_where_it_waits() {
         .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), serde_json::json!({}));
     d.set_breakpoints(&script, vec![Spec { line: 12, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the stop and the threads", |d| d.selected_frame().is_some_and(|f| f.line == 12) && d.threads().len() >= 3);
@@ -313,7 +313,7 @@ fn values_are_read_quietly_for_hover() {
         .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), serde_json::json!({}));
     d.set_breakpoints(&script, vec![Spec { line: 7, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the stop", |d| d.local("total").is_some());

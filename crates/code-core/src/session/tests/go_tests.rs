@@ -22,10 +22,10 @@ pub(super) fn go_project(root: &Path, more: &[(&str, &str)]) -> Session {
     std::fs::create_dir_all(root.join("tools")).unwrap();
     std::fs::write(root.join("tools/go"), format!("#!/bin/sh\necho \"${{PWD##*/}}\" >> '{0}/ran'\nfor a in \"$@\"; do echo \"$a\" >> '{0}/ran'; done\n[ ! -e '{0}/out' ] || cat '{0}/out'\nexit 1\n", root.display())).unwrap();
     std::fs::set_permissions(root.join("tools/go"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut files = vec![("x.py", "def x(): pass\n"), ("api/go.mod", "module example.com/api\n"), ("api/store/cart.go", "package store\n\nfunc TestNot(t *testing.T) {}\n"), ("api/store/cart_test.go", CART_TEST),
+    let mut files = vec![("x.js", "function x() {}\n"), ("api/go.mod", "module example.com/api\n"), ("api/store/cart.go", "package store\n\nfunc TestNot(t *testing.T) {}\n"), ("api/store/cart_test.go", CART_TEST),
         ("api/internal/tax/more_test.go", "package tax\n\nfunc TestMore(t *testing.T) {}\n"), ("api/internal/tax/tax_test.go", "package tax\n\nfunc TestRate(t *testing.T) {}\n")];
     files.extend(more);
-    let mut s = project_with(root, &files, "x.py");
+    let mut s = project_with(root, &files, "x.js");
     let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
     test_runs::provider_env(&mut s, root, "gopls", serde_json::json!({"PATH": path}));
     open_go(&mut s, &root.join("api/store/cart_test.go"));

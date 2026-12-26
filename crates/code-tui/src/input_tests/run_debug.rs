@@ -145,6 +145,94 @@ fn a_go_stop_shows_values_and_goroutines_as_go_writes_them() {
     assert_eq!(buf[(x, y)].fg, crate::render::color(palette.readable_on(palette.fg, palette.bg)));
 }
 
+/// A project whose Python answers nothing: a debugger's adapter that never asks for the program's tab.
+#[cfg(target_os = "linux")]
+fn python_project(dir: &Path) -> (App, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    for sub in [".lenz", ".venv/bin", ".venv/lib/python3.14/site-packages", "shop"] { std::fs::create_dir_all(dir.join(sub)).unwrap() }
+    let dir = dir.canonicalize().unwrap();
+    for (file, text) in [("seed.py", "def main():\n    size = 2\n    print(size, items)  # both\n\nmain()\n"), (".gitignore", ".venv\n"), (".venv/pyvenv.cfg", "version = 3.14.0\n"), (".venv/bin/python", "#!/bin/sh\nexec cat > /dev/null\n"),
+        (".lenz/run.toml", "[[configuration]]\nname = \"Seed\"\nkind = \"python\"\nscript = \"seed.py\"\n")] { std::fs::write(dir.join(file), text).unwrap() }
+    std::fs::set_permissions(dir.join(".venv/bin/python"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = dir.join("seed.py");
+    let mut a = app(&dir);
+    a.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut a, |a| a.session.state().run_selected() == Some("Seed") && a.session.state().current_source().is_some_and(|d| d.source() == path));
+    (a, path)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_python_stop_shows_values_as_python_writes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = python_project(dir.path());
+    buffer(&mut a, 180, 30);
+    click_line(&mut a, 1);
+    let buf = buffer(&mut a, 180, 30);
+    assert_eq!(column(&a, &buf), [(1, "●".to_owned())]);
+    a.session.debug_stop_for_tests(&path, 3);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("# both  size = 2  items = ['tea  x']"), "beside the line, the names the frame has: {screen}");
+    assert!(screen.contains("items = ['tea  x']") && screen.contains("cart = <shop.cart.Cart object at 0x7fc397adde80>") && screen.contains("size = {Size} 2"), "a type only where the value does not say it: {screen}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_python_form_is_filled_by_mouse_and_by_keys() {
+    use code_core::session::DialogButton;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = python_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 120, 40);
+    assert!(screen.contains("Rails server"), "{screen}");
+    let program = a.session.state().run_dialog().unwrap().choices().iter().position(|c| c.label() == "Python script or module").unwrap();
+    for _ in 0..program { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    // By keys: the name, then the script; by the mouse: the module, which it cannot have too.
+    a.handle(Event::Paste("Shop".into()));
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    a.handle(Event::Paste("seed.py".into()));
+    let buf = buffer(&mut a, 120, 40);
+    let (x, y) = (0..40u16).find_map(|y| { let line: String = (0..120).map(|x| buf[(x, y)].symbol()).collect(); line.find("Module ").map(|i| (line[..i].chars().count() as u16, y)) }).expect("its label");
+    click(&mut a, x + 30, y);
+    a.handle(Event::Paste("shop".into()));
+    let dialog = |a: &App| { let d = a.session.state().run_dialog().unwrap(); (d.fields().iter().find_map(|f| f.error), d.disabled(DialogButton::Ok).is_some()) };
+    let (why, refused) = dialog(&a);
+    let why = why.expect("one of the two");
+    assert!(refused && why.contains("script") && why.contains("module"), "{why}");
+    let screen = draw_screen(&mut a, 120, 40);
+    assert!(screen.contains(why), "{screen}");
+    // A narrow terminal still shows it, and the keys mend it.
+    let screen = draw_screen(&mut a, 60, 20);
+    assert!(screen.contains("Module") && screen.contains("shop"), "{screen}");
+    key(&mut a, KeyCode::BackTab, KeyModifiers::SHIFT);
+    for _ in 0.."seed.py".len() { key(&mut a, KeyCode::Backspace, KeyModifiers::NONE); }
+    assert_eq!(dialog(&a), (None, false));
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let list = code_core::run_config::read(dir.path()).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("script"), c.text("module"))).collect::<Vec<_>>(), [("Seed", Some("seed.py"), None), ("Shop", None, Some("shop"))]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_debugged_program_shows_as_starting_before_its_tab_is_there() {
+    use code_core::terminal::Panel;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = python_project(dir.path());
+    draw_screen(&mut a, 140, 30);
+    let cell = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, r)| *i == id && r.y == 0).map(|(_, r)| *r);
+    let debug = cell(&a, CommandId::DebugSelectedConfiguration).unwrap();
+    click(&mut a, debug.x + 1, debug.y);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("Starting…") && a.session.state().terminal().view(Panel::Run).tabs().next().is_none(), "{screen}");
+    assert_eq!(a.session.disabled(CommandId::ShowRunWindow), Some("The program is starting"));
+    let stop = cell(&a, CommandId::StopLaunch).expect("a Stop at once");
+    click(&mut a, stop.x + 1, stop.y);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("Ended") && !runs(&a, "Seed") && cell(&a, CommandId::StopLaunch).is_none(), "{screen}");
+}
+
 #[test]
 fn the_debug_view_and_execution_point_show_after_a_stop() {
     let dir = tempfile::tempdir().unwrap();

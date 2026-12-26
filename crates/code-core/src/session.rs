@@ -13239,6 +13239,8 @@ impl Drop for Session {
         self.layouts.cancel_all();
         self.projections.cancel_all();
         self.rx.close();
+        // A debugger's adapter goes with its connection, which may wait here: its reader keeps the channel until then.
+        while self.rx.try_recv().is_ok() {}
         self.navigation_latest.fetch_add(1, Ordering::Relaxed);
         self.branches_requests.fetch_add(1, Ordering::Relaxed);
         self.root_generation.fetch_add(1, Ordering::Relaxed);

@@ -9,7 +9,7 @@ use std::{io::BufReader, os::unix::fs::PermissionsExt};
 const SHOP: &str = "package main\n\nfunc main() {\n\tprintln(1)\n}\n";
 
 /// A program at `path` that anyone may run.
-fn tool(path: &Path, script: &str) {
+pub(super) fn tool(path: &Path, script: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -17,7 +17,7 @@ fn tool(path: &Path, script: &str) {
 
 /// The Go project with its program `api: shop`, and a stand-in `dlv` that notes its arguments in `told`, writes what it was
 /// asked to build and waits until [`Delve`] was told to go; it then ends with 0, as the real one does.
-fn debug_project(root: &Path, more: &[(&str, &str)]) -> Session {
+pub(super) fn debug_project(root: &Path, more: &[(&str, &str)]) -> Session {
     tool(&root.join("tools/dlv"), &format!("for a in \"$@\"; do\n  echo \"$a\" >> '{0}/told'\n  case \"$a\" in --listen=unix:*) sock=${{a#--listen=unix:}} ;; --output=*) echo built > \"${{a#--output=}}\" ;; esac\ndone\n[ ! -e '{0}/out' ] || cat '{0}/out'\nwhile [ ! -e \"$sock.done\" ]; do [ ! -e \"$sock.kill\" ] || kill -9 $$; sleep 0.02; done", root.display()));
     let mut files = vec![("api/cmd/shop/main.go", SHOP)];
     files.extend(more);
@@ -27,7 +27,7 @@ fn debug_project(root: &Path, more: &[(&str, &str)]) -> Session {
 }
 
 /// The other end of the socket: Delve, saying the events it is told to and noting what it is asked.
-struct Delve {
+pub(super) struct Delve {
     requests: Arc<std::sync::Mutex<Vec<Value>>>,
     tell: std::sync::mpsc::Sender<(&'static str, Value)>,
     socket: PathBuf,
@@ -35,12 +35,12 @@ struct Delve {
 
 impl Delve {
     /// Serves the session just started, which stops where a `stopped` event says (`file` and `line` in its body).
-    fn serve(s: &Session) -> Self {
+    pub(super) fn serve(s: &Session) -> Self {
         let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         Self::at(PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--listen=unix:")).unwrap_or_else(|| panic!("{args:?}"))))
     }
 
-    fn at(socket: PathBuf) -> Self {
+    pub(super) fn at(socket: PathBuf) -> Self {
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (tell, told) = std::sync::mpsc::channel::<(&'static str, Value)>();
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -90,34 +90,34 @@ impl Delve {
         Self { requests, tell, socket }
     }
 
-    fn says(&self, event: &'static str, body: Value) { self.tell.send((event, body)).unwrap() }
+    pub(super) fn says(&self, event: &'static str, body: Value) { self.tell.send((event, body)).unwrap() }
 
     /// The program ends itself with `code`; Delve stays.
-    fn exits(&self, code: i32) {
+    pub(super) fn exits(&self, code: i32) {
         self.says("exited", json!({"exitCode": code}));
         self.says("terminated", json!({}));
     }
 
     /// The arguments of each `command` it was sent.
-    fn asked(&self, command: &str) -> Vec<Value> {
+    pub(super) fn asked(&self, command: &str) -> Vec<Value> {
         self.requests.lock().unwrap().iter().filter(|r| r["command"] == command).map(|r| r["arguments"].clone()).collect()
     }
 
     /// The files whose breakpoints it was sent, from `root`.
-    fn breakpoint_files(&self, root: &Path) -> Vec<String> {
+    pub(super) fn breakpoint_files(&self, root: &Path) -> Vec<String> {
         let mut files: Vec<String> = self.asked("setBreakpoints").iter().map(|a| Path::new(a["source"]["path"].as_str().unwrap()).strip_prefix(root).unwrap().display().to_string()).collect();
         files.sort();
         files
     }
 
     /// What it built is there, or the socket.
-    fn left(&self) -> bool {
+    pub(super) fn left(&self) -> bool {
         self.socket.exists() || PathBuf::from(format!("{}.bin", self.socket.display())).exists()
     }
 }
 
 /// Debugs `name` and waits until its program runs.
-fn debug(s: &mut Session, name: &str) -> Delve {
+pub(super) fn debug(s: &mut Session, name: &str) -> Delve {
     s.dispatch(Command::Launch { name: name.into(), debug: true });
     running(s)
 }
@@ -128,7 +128,7 @@ fn running(s: &mut Session) -> Delve {
     delve
 }
 
-fn over(s: &Session) -> bool {
+pub(super) fn over(s: &Session) -> bool {
     s.disabled(CommandId::StopLaunch) == Some("Nothing is running")
 }
 
@@ -199,8 +199,8 @@ fn a_session_gets_only_its_debuggers_breakpoints() {
     tool(&root.join("tools/rdbg"), "exec sleep 30");
     let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
     let run = format!("[[configuration]]\nname = \"App\"\nkind = \"command\"\nprogram = \"bin/app\"\nenv = {{ PATH = \"{path}\" }}\n");
-    let mut s = debug_project(&root, &[(crate::run_config::FILE, &run), ("app.rb", "a = 1\nputs a\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n")]);
-    for (file, line) in [("app.rb", 1), ("bin/worker", 1), ("api/cmd/shop/main.go", 3)] {
+    let mut s = debug_project(&root, &[(crate::run_config::FILE, &run), ("app.rb", "a = 1\nputs a\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n"), ("app.py", "a = 1\nprint(a)\n")]);
+    for (file, line) in [("app.rb", 1), ("bin/worker", 1), ("app.py", 1), ("api/cmd/shop/main.go", 3)] {
         open_go(&mut s, &root.join(file));
         let tab = s.state().active().unwrap().id();
         assert!(s.state().has_debug_column(tab) && s.disabled(CommandId::ToggleBreakpoint).is_none(), "{file}");
@@ -401,84 +401,6 @@ fn the_delve_installed_debugs_a_program_and_its_tests() {
     assert_eq!(marks(&s).iter().filter(|(_, c)| *c == '✗').map(|(l, _)| *l).collect::<Vec<_>>(), [4, 10]);
     assert!(s.state().messages.iter().any(|m| m.ends_with("1 passed, 1 failed")), "{:?}", s.state().messages);
     assert_eq!(built(&s), 0);
-}
-
-const RUBYS: [&str; 6] = ["Ruby", "Rails", "RSpec", "Minitest", "gem", "rdbg"];
-
-#[test]
-fn a_go_project_says_nothing_of_ruby() {
-    use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugTab, DialogCommand}};
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().canonicalize().unwrap();
-    let mut s = debug_project(&root, &[("api/broken/broken_test.go", "package broken\n\nfunc TestIt(t *testing.T) {}\n"), ("api/README.md", "# API\n")]);
-    let (main, test) = (root.join("api/cmd/shop/main.go"), root.join("api/store/cart_test.go"));
-    let mut said: Vec<String> = Vec::new();
-    // Every command of both menus and why it cannot run: on nothing, text, a program, a test, a stop.
-    let menus = |s: &Session, said: &mut Vec<String>| for id in CommandId::ALL.iter().copied().filter(|id| [CommandGroup::Run, CommandGroup::Debug].contains(&id.group()) && !s.state().hidden(*id)) {
-        said.push(s.find_tooltip(id));
-        said.extend(s.disabled(id).map(str::to_owned));
-    };
-    menus(&s, &mut said);
-    for (file, line) in [(root.join("api/README.md"), 0), (main.clone(), 3), (test.clone(), 3)] {
-        open_go(&mut s, &file);
-        s.dispatch(Command::ToggleBreakpoint { line: Some(line) });
-        menus(&s, &mut said);
-        let tab = s.state().active().unwrap().id();
-        for line in 0..6 { said.extend(s.state().debug_mark_tooltip(tab, line).into_iter().chain(s.state().test_control_tooltip(tab, line))) }
-        // Nothing starts and nothing is written from a text file.
-        if line == 0 { s.dispatch(Command::LaunchFile { debug: true }); s.dispatch(Command::CreateTest); }
-    }
-    // The choosers, and the form of everything found here.
-    for scope in [Scope::Run, Scope::Debug, Scope::Configurations] {
-        for r in run_debug::choices(&mut s, scope) { said.extend([r.label, r.detail, r.disabled.unwrap_or_default().to_owned()]) }
-        s.dispatch(Command::CloseSearchEverywhere);
-    }
-    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
-    let choices = s.state().run_dialog().unwrap().choices();
-    let here: Vec<Choice> = choices.iter().enumerate().take_while(|(i, c)| *i == 0 || c.heading.is_none()).map(|(_, c)| c.clone()).collect();
-    assert!(here.len() >= 2, "{here:?}");
-    for c in here.into_iter().chain(choices.iter().rev().take(2).cloned()) {
-        said.push(c.label());
-        s.dispatch(Command::RunDialog(DialogCommand::Add { kind: c.kind, folder: c.folder }));
-        for f in s.state().run_dialog().unwrap().fields() {
-            said.extend([f.label, f.placeholder, f.error.unwrap_or_default()].map(str::to_owned));
-            s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(f.id)));
-            said.extend(s.state().run_dialog().unwrap().picker.iter().flat_map(|p| p.shown()).map(|o| o.label));
-        }
-        let dialog = s.state().run_dialog().unwrap();
-        said.extend(dialog.command_line().into_iter().chain(dialog.tree().into_iter().map(|r| r.label)));
-        said.extend(crate::session::DialogButton::ALL.iter().filter_map(|b| dialog.disabled(*b)).map(|w| w.to_string()));
-    }
-    s.dispatch(Command::RunDialog(DialogCommand::Press(crate::session::DialogButton::Cancel)));
-    // The Debug window: empty, running, paused and ended.
-    let window = |s: &mut Session, said: &mut Vec<String>| {
-        s.dispatch(Command::Debug(DebugCommand::Show));
-        for tab in DebugTab::ALL {
-            s.dispatch(Command::Debug(DebugCommand::Tab(tab)));
-            said.extend(s.state().debug_pane().into_iter().map(|r| format!("{r:?}")));
-        }
-        said.extend(s.state().debug_headline().into_iter().flat_map(|(a, b)| [a, b]));
-        said.extend(s.state().results().into_iter().flat_map(|r| r.hits().iter().map(|h| h.text.to_string()).chain(r.provider.clone())));
-        menus(s, said);
-    };
-    window(&mut s, &mut said);
-    let delve = debug(&mut s, "api: shop");
-    window(&mut s, &mut said);
-    delve.says("stopped", json!({"reason": "exception", "description": "panic", "text": "\"boom\"", "threadId": 1, "file": main, "line": 4}));
-    wait(&mut s, "the stop", |s| at(s, &main, 4));
-    window(&mut s, &mut said);
-    delve.exits(2);
-    wait(&mut s, "its end", over);
-    window(&mut s, &mut said);
-    // What is refused: several packages, no Delve, no Go.
-    s.dispatch(Command::Launch { name: "api: go test".into(), debug: true });
-    let none = root.join("none");
-    test_runs::provider_env(&mut s, &root, "gopls", json!({"PATH": none, "GOBIN": none, "GOPATH": none, "HOME": none}));
-    for debug in [true, false] { s.dispatch(Command::Launch { name: "api: shop".into(), debug }) ; s.dispatch(Command::RunTests(RunScope::Line(3))); }
-    said.extend(s.state().messages.iter().cloned());
-    assert!(said.iter().any(|t| t.contains("Delve")) && said.len() > 200, "{}", said.len());
-    let named: Vec<_> = said.iter().filter(|t| RUBYS.iter().any(|w| t.contains(w))).collect();
-    assert!(named.is_empty(), "{named:#?}");
 }
 
 #[test]

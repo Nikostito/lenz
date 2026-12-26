@@ -1,6 +1,6 @@
 # Running tests
 
-Lenz Code runs Ruby's RSpec and Minitest tests and [Go's tests](#go) from the editor, in both the desktop and the terminal editor. A run
+Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go) and [Python's](#python) from the editor, in both the desktop and the terminal editor. A run
 control sits in the gutter next to every test, the run happens in its own terminal tab, and when a test fails
 because two values differ, **Show Test Difference** opens them side by side in Lenz Diff.
 
@@ -29,7 +29,7 @@ top of the text menu (the tab menu offers the last two for a project file). The 
 a test file runs whole, a source file runs its test, as Go to Test finds it, and a folder runs every test file in
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
-Lenz recognises (Go's are [below](#go)):
+Lenz recognises (Go's are [below](#go), and so are [Python's](#python)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
   `example` / `scenario` / `its` examples, with their `x` and `f` forms. `shared_examples` bodies get no control.
@@ -68,7 +68,7 @@ skipped) and passes them to one command, named `RSpec: spec/models (12 files)` i
 same files again. A folder with no tests says so, an unsaved test file in it is refused like a file's, and so is a
 folder whose paths would pass 256 KiB of arguments.
 
-Files of another runner or of another project (a nested `Gemfile` or `go.mod`, an engine) cannot share a command: each group runs
+Files of another runner or of another project (a nested `Gemfile`, `go.mod` or `pyproject.toml`, an engine) cannot share a command: each group runs
 by its own, one after the other, the largest first, for a folder and for the changes commands. It is one run: every
 file shows as running from the start, the failures are one list, each group has its own tab in the Run window, and a
 last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that cannot start does not hold the next.
@@ -81,7 +81,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest or `go test` is a test run too: started from the top
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test` or pytest is a test run too: started from the top
 bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and Show Test Difference.
 It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program repeat
 them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved edits
@@ -89,7 +89,7 @@ is refused like a file's run.
 
 ## How a run starts
 
-In Ruby (Go's is [below](#how-a-go-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or `gems.rb` (inside the open folder); without one,
+In Ruby (below are [Go's](#how-a-go-run-starts) and [Python's](#how-a-python-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or `gems.rb` (inside the open folder); without one,
 the folder holding `spec/` or `test/`. Lenz starts the program directly in a terminal tab named **Tests** (no
 shell, so nothing is quoted or expanded), and the keyboard stays in the editor.
 
@@ -114,7 +114,7 @@ file not run with them: engines/billing (RSpec); run it separately`).
 
 ## Results and Show Difference
 
-Lenz adds a small reporter to the run through `RUBYOPT` (`-r<Lenz's cache>/lenz-test-reporter-<hash>.rb`, appended
+Lenz adds a small reporter to the run through `RUBYOPT` (`-r<Lenz's cache>/lenz-reporter-<hash>/lenz_test_reporter.rb`, appended
 to a `RUBYOPT` the provider or Lenz's environment already sets, never replacing it) and
 `LENZ_TEST_REPORT=<private file>`. It never changes what the run prints, which formatter prints it, or its exit
 status; it loads no gem or library into the tests; and it does nothing in processes the tests start themselves.
@@ -171,8 +171,46 @@ Lenz reads the results from the run's own text in its tab, so nothing is added t
 test` prints. `-v=test2json` puts a mark before the lines that are Go's own; a line your test prints that only looks like
 a result does not count. This needs **Go 1.20 or newer**; an older `go` refuses the flag, and the tab shows its message.
 
-Go says no expected and actual values, so Show Test Difference and Lenz Diff on a mismatch are for Ruby's tests. What a
+Go says no expected and actual values, so Show Test Difference and Lenz Diff on a mismatch are for Ruby's and Python's tests. What a
 test logged (`cart_test.go:12: total = 30, want 25`) is its message, with its line to open.
+
+## Python
+
+Lenz runs Python's tests with **pytest**, which must be installed in the project's environment; it runs `unittest` classes
+too. A test file (`test_*.py`, `*_test.py`, `tests.py`) has a control beside every test function, every class of tests and
+every method in it, with `async` ones and those in `if`, `try` and `with`.
+
+- A test with **cases** (`@pytest.mark.parametrize`) counts as its cases, and the mark beside it is what they add up to.
+  One with **subtests** (`subtests`, `self.subTest`) counts as one test, which fails when one of them fails.
+- A test marked `xfail` that fails counts as skipped; one that passes is what the project's settings say.
+- An inherited test shows its result at the class that inherits it, or in the base class when both are in one file.
+- **Show Test Difference** works for a failed `assert a == b` and `assertEqual`, with both values whole.
+- Results are the same with pytest-xdist's workers, which stay as the project's settings have them. [While
+  debugging](debugging.md#debugpy) workers and coverage are off.
+- A test that ends the whole run (`os._exit`, a crash) counts as an error; those after it did not run.
+- A file that cannot be read or imported is one error at its line.
+
+[Create Test](README.md) proposes `tests/shop/test_cart.py` for `shop/cart.py`, where the project keeps its other
+tests, with the import and a first `test_cart`.
+
+### How a Python run starts
+
+The run's folder is the nearest one above the test with a `pyproject.toml`, `manage.py`, `setup.py`, `setup.cfg`,
+`requirements.txt`, `Pipfile`, `pytest.ini` or `tox.ini`, and Python is [the project's own](debugging.md#python):
+
+| What runs | Command |
+| --- | --- |
+| One test | `python -m pytest tests/test_cart.py::TestCart::test_total` |
+| A file | `python -m pytest tests/test_cart.py` |
+| Several | the same, with each after the other |
+
+Lenz adds a small plugin to the run through `PYTHONPATH` and `PYTEST_PLUGINS`, before and after what your environment sets
+there, and `LENZ_TEST_REPORT=<private file>`. As Ruby's reporter it changes neither what the run prints nor its exit
+status. A configuration that gives Python itself `-E` or `-I` runs without results beside the tests, since Python then
+does not read `PYTHONPATH`; the message says so.
+
+A `TestCase` of Django's needs pytest-django in the environment. Django's own `manage.py test` and doctests have no
+controls; a configuration of a Python script (`manage.py`, with `test` as its argument) runs the former.
 
 ## Limits
 
@@ -185,5 +223,6 @@ test logged (`cart_test.go:12: total = 30, want 25`) is its message, with its li
   and what a fuzz test found.
 - Two Go files that define one test for different systems are told apart by their names (`_linux`, `_arm64`), not by a
   `//go:build` line.
-- Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1 and Go 1.27 on Linux. Other versions and native macOS are
+- Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11 to
+  3.14 on Linux. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Other versions and native macOS are
   unverified.

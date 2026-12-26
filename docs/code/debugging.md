@@ -9,6 +9,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | --- | --- | --- | --- |
 | [Ruby](#ruby) | Rails server and console, Rake, Ruby scripts, RSpec, Minitest | [RSpec, Minitest](testing.md) | the `debug` gem |
 | [Go](#go) | Programs (`go run`), tests (`go test`) | [`go test`](testing.md#go) | Delve |
+| [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -17,7 +18,7 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 
 **Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
 Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's
-programs and tests), and the list ends with the open file, when Lenz can run its kind (also **Run Current File** / **Debug Current File**).
+programs and tests, a Django project's server), and the list ends with the open file, when Lenz can run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
 configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run** and
@@ -54,7 +55,8 @@ Alt+O (the file).
 ### Several projects in one folder
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
-`Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go), in the project's file list, so ignored folders are left out. What one in
+`Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt`
+or the like for Python), in the project's file list, so ignored folders are left out. What one in
 a subfolder offers carries the folder's name, `backend: Rails server`, and runs from there;
 at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
@@ -108,6 +110,9 @@ configurations = ["API", "web"]
 | `rspec`, `minitest` | `path`, `test`, `environment`, `ruby_args` |
 | `go` | `package`, `build_args` |
 | `go-test` | `package`, `test`, `build_args` |
+| `python` | `script` or `module`, `python_args` |
+| `django` | `host`, `port`, `python_args` |
+| `pytest` | `path`, `test`, `python_args` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -119,7 +124,7 @@ save, delete or import in the dialog.
 ### Where a program runs
 
 The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
-settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`). Each configuration has its own tab, which its next run takes again.
+settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -176,8 +181,9 @@ message gets no such breakpoint: it shows as not set and says why. **Enable / Di
 in place without sending it. **Show Debugger** lists every breakpoint (with no debug session too); Enter on one opens
 its line.
 
-**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised. Go has no such choice: it always
-stops at a [panic that ends the program](#delve).
+**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one
+[leaves the project's code](#debugpy) in Python. Go has no such choice: it always stops at a [panic that ends the
+program](#delve).
 
 ## Debugging
 
@@ -197,7 +203,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   step*, *Paused on an exception: …*, *Running*, *Ended (exit code 0)*), after a dot in the desktop app that says the
   same by its colour. On the left the thread shown (Enter or a
   click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method first and
-  its place dimmed after it (a library's name before its file: `actionpack · rendering.rb:199`, `chi · mux.go:71`),
+  its place dimmed after it (a library's name before its file: `actionpack · rendering.rb:199`, `chi · mux.go:71`, `django · base.py:199`),
   frames outside the project dimmed whole (Enter or a click on one shows its variables and opens its line), and beside
   them the variables. A row of tabs under the heading switches the window: **Threads & Variables** (the frames and the
   variables), **Console**, **Breakpoints** and **Output**, the program's own terminal (the Rails log, and the place
@@ -229,7 +235,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   **Quick Documentation** (Ctrl+Q in the desktop app, the command menu in a terminal) does the same at the caret.
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
   method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view:
-  a Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it;
+  a Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it, a Python one as its `repr`;
 - the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
   and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
   **Watch…**; **View Breakpoints** and **Mute Breakpoints**. Resting the pointer on one names it and its key, or why it
@@ -407,3 +413,85 @@ take minutes, and Stop ends it.
 - The protocol findings behind this, with measurements, are in
   [the research note](../research/ruby-debugger-dap.md); startup, input, idle and memory against the release before
   this work are in [the performance comparison](../research/ruby-debugger-performance.md) (no measurable change).
+
+## Python
+
+A folder with a `manage.py` offers its **Django server**, and one with pytest's settings, a `conftest.py` or test files
+offers **pytest** for all its tests. A **Python script or module** has a Script (a file) or a Module (as after
+`python -m`), Program arguments, Environment variables, Python arguments (for Python itself: `-X dev`) and a Working
+directory; a Django server has an IP address, a Port and Server arguments; **pytest** has a Test file or folder, a Test
+name (`TestCart::test_total` in a file, else a part of a name) and Pytest arguments:
+
+```toml
+[[configuration]]
+name = "Import"
+kind = "python"
+cwd = "backend"
+script = "scripts/import.py"     # or module = "shop.worker"
+args = ["--all"]
+
+[[configuration]]
+name = "Web"
+kind = "django"
+cwd = "backend"
+port = 8001
+
+[[configuration]]
+name = "Cart tests"
+kind = "pytest"
+cwd = "backend"
+path = "tests/test_cart.py"
+test = "TestCart::test_total"
+```
+
+**Run Current File** runs the open file as a script, and a package's `__main__.py` as its package (`python -m shop`). A
+test file's tests have [their own buttons](testing.md#python).
+
+Programs run with the project's own Python: the environment set for Pyright (`venv` in `pyrightconfig.json` or
+`[tool.pyright]`, or `pythonPath` in Lenz's provider settings), else the nearest `.venv` or `venv` folder from the
+working directory up to the opened folder, else `python3` on the `PATH` in the environment of `providers.pyright`. The
+message at the start names it (`Python: backend/.venv/bin/python`). An environment that the project names and that is
+gone is said, and no other Python runs in its place.
+
+### debugpy
+
+Debugging uses [debugpy](https://github.com/microsoft/debugpy), which must be installed in the project's environment;
+Debug says how when it is not there:
+
+```sh
+uv add --dev debugpy                        # in a project of uv's
+.venv/bin/python -m pip install debugpy     # in any other
+```
+
+The program starts once debugpy is ready, in about half a second: the Debug window says *Starting…* until then, and the
+program's tab opens with it.
+
+- **Stop on Exceptions** stops where an exception leaves the project's code: a test or a Django view that fails, an
+  error that ends the program or a thread. One that the project catches with `except` does not stop, nor do `sys.exit`, a
+  skipped test, `pytest.xfail` and a cancelled task; a failure in a test marked `xfail` does. The stop shows the project's
+  own line, also when a library raised. An error that a test expects is one debugpy cannot always tell: up to Python 3.11
+  it stops at each `with pytest.raises(…)`, `with self.assertRaises(…)` and `with suppress(…)`, and in every version at
+  `assertRaises(Error, function)`.
+- **Step Into** goes into libraries, as in Ruby and Go; their frames are dimmed.
+- **Evaluate** runs any Python in the selected frame, and `x = 1` changes a variable. Breakpoint conditions are Python
+  too.
+- A debugged **Django server** runs with `--noreload`, since its reloader runs the server in another process, where no
+  breakpoint stops: Rerun (Ctrl+F5) after a change.
+- While **tests** are debugged, pytest-xdist's workers and pytest-cov's coverage are off, also when the project's
+  settings turn them on: a breakpoint does not stop in a worker, and coverage takes the debugger's place on Python 3.11
+  and older.
+- A project file named like one of Python's own modules (`queue.py`, `json.py`) does not disturb the debugger, unless
+  `PYTHONPATH` holds its folder: then debugpy itself loads it, and does not start. In a debugged program `import queue`
+  gives Python's own, which debugpy has loaded before.
+- Not yet: programs that the debugged one starts, breakpoints in templates (Django's, Jinja's), and attaching to a
+  running program.
+
+debugpy opens ports on this computer (`127.0.0.1`), which other users of it can reach. Usually one of them lets any program
+control the debugged one without a password; Lenz starts debugpy with that port closed, and does not start a debugpy
+where it cannot be closed. Two others open during a session. One is between debugpy's own parts and asks for a password, which other users of this
+computer can read from the list of its programs; with it a program can pose as a part of yours, but not control yours.
+The other is open for a moment at the start and takes one connection: a program that got there before debugpy would read
+the command line of yours, but not its environment variables. Do not put a password in Program arguments; use
+Environment variables.
+
+Tested: debugpy 1.8 with Python 3.8 and 3.11 to 3.14 on Linux.

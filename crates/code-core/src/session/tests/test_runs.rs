@@ -680,10 +680,10 @@ fn a_file_lenz_cannot_test_says_so_without_naming_a_language() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("proj");
     std::fs::create_dir_all(&root).unwrap();
-    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.py", "def x(): pass\n")], "app/x.rb");
+    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.js", "function x() {}\n")], "app/x.rb");
     assert_eq!((s.disabled(CommandId::RunTestAtCaret), s.disabled(CommandId::RunTestsInFile)), (Some("No tests in this file"), None));
-    s.dispatch(Command::OpenRetained(root.join("x.py")));
-    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.py") && s.state().current_source().is_some());
+    s.dispatch(Command::OpenRetained(root.join("x.js")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.js") && s.state().current_source().is_some());
     for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::DebugTestAtCaret] { assert_eq!(s.disabled(id), Some("Lenz has no test runner for this kind of file yet"), "{id:?}") }
     assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
@@ -917,7 +917,7 @@ fn test_runs_use_the_ruby_that_providers_ruby_lsp_selects() {
     assert!(seen.starts_with(&format!("ran={}\narg=exec\narg=ruby\narg=-Itest\n", bin.join("bundle").display())), "{seen}");
     assert!(seen.contains("\nGEM_HOME=/gems/3.3\nGEM_PATH=/gems/3.3:/gems/3.3@global\n") && seen.contains(&format!("\nPATH={path}\n")), "{seen}");
     let rubyopt = seen.lines().find_map(|l| l.strip_prefix("RUBYOPT=")).unwrap();
-    assert!(rubyopt.starts_with("-W0 -r") && rubyopt.contains("lenz-test-reporter"), "the reporter joins the provider's RUBYOPT: {rubyopt}");
+    assert!(rubyopt.starts_with("-W0 -r") && rubyopt.contains("lenz_test_reporter"), "the reporter joins the provider's RUBYOPT: {rubyopt}");
     assert!(s.state().messages.iter().any(|m| m == &format!("Running Minitest: test/calc_test.rb (Ruby from providers.ruby-lsp: {})", bin.join("ruby").display())), "{:?}", s.state().messages);
     drop(s);
 
@@ -931,7 +931,7 @@ fn test_runs_use_the_ruby_that_providers_ruby_lsp_selects() {
     settle(&mut s, |s| !s.state().test_results().running());
     let seen = ran(&log);
     assert!(seen.starts_with(&format!("ran={}\narg={}\narg=test\narg=test/models/calc_test.rb\n", bin.join("ruby").display(), app.join("bin/rails").display())), "{seen}");
-    assert!(seen.contains("\nGEM_HOME=/gems/3.3\n") && seen.contains("lenz-test-reporter"), "{seen}");
+    assert!(seen.contains("\nGEM_HOME=/gems/3.3\n") && seen.contains("lenz_test_reporter"), "{seen}");
 }
 
 #[test]
@@ -949,7 +949,7 @@ fn without_a_provider_environment_a_test_run_keeps_lenz_s_own() {
     let of = |key: &str| seen.lines().find_map(|l| l.strip_prefix(key)).unwrap().to_owned();
     assert_eq!(of("PATH="), std::env::var("PATH").unwrap_or_default());
     assert_eq!(of("GEM_HOME="), std::env::var("GEM_HOME").unwrap_or_default());
-    assert!(of("RUBYOPT=").contains("lenz-test-reporter"), "{seen}");
+    assert!(of("RUBYOPT=").contains("lenz_test_reporter"), "{seen}");
     assert!(s.state().messages.iter().any(|m| m == "Running RSpec: spec/api_spec.rb"), "no Ruby is named: {:?}", s.state().messages);
 }
 

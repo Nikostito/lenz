@@ -14,7 +14,7 @@ use debug_core::{Adapter, Answer, Connection, ConsoleKind, Debugger, Incoming, P
 use serde_json::json;
 
 static DLV: Adapter = Adapter {
-    id: "go", begin: "attach", attach: || json!({"mode": "remote"}), lingers: true, name: "Delve", update: "update it", threads: "it is running",
+    id: "go", begin: "attach", attach: || json!({"mode": "remote"}), lingers: true, name: "Delve", update: "update it", threads: "it is running", terminal: false, no_errors: None,
     launch: |p| {
         let mut args = json!({"mode": "remote", "hideSystemGoroutines": true});
         if p.opened != p.real { args["substitutePath"] = json!([{"from": p.opened, "to": p.real}]) }
@@ -84,7 +84,7 @@ impl Run {
             .args(["--", arg]).current_dir(&opened).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().expect("dlv on PATH");
         let (tx, rx) = mpsc::channel();
         let c = Connection::connect(&sock, Duration::from_secs(60), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-        let mut d = Debugger::new(&DLV, &Paths { opened: opened.clone(), real });
+        let mut d = Debugger::new(&DLV, &Paths { opened: opened.clone(), real }, serde_json::json!({}));
         d.set_exception_filters(vec!["unrecovered-panic".into(), "runtime-fatal-throw".into()]);
         let main = opened.join("main.go");
         prepare(&mut d, &main);

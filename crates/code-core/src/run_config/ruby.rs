@@ -10,7 +10,7 @@ use std::{
 use lenz_content::highlight::Language;
 use serde_json::json;
 
-use super::{Configuration, Debugger, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use super::{Configuration, Debugger, Origin, Value, Way, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
 use crate::{session::{PaneRow, VarSource}, test_items::ruby_test_file, test_scaffold::{self, NewTest}, test_run::{self, Plan, Selector}};
 
 pub static GROUP: Group = Group {
@@ -19,14 +19,14 @@ pub static GROUP: Group = Group {
     manifests: &["Gemfile", "gems.rb", "bin/rails"],
     file: |path| path.ends_with(".rb"),
     test_path: |path| path.ends_with(".rb") && test_scaffold::is_test_path(path),
-    new_test: Some(&NewTests { ending: ".rb", refusal: "A Ruby test's name ends with .rb", propose: new_test }),
+    new_test: Some(&NewTests { named: |path| path.ends_with(".rb"), refusal: "A Ruby test's name ends with .rb", propose: new_test }),
     // A Rails app's server and console.
     offers: |dir| {
         if !crate::preferences::runnable(&dir.join("bin/rails")) { return Vec::new() }
         [&RAILS_SERVER, &RAILS_CONSOLE].map(|kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) }).into()
     },
     open_file: |file| file.path.ends_with(".rb").then(|| Ok(Configuration::new("", &RUBY).with("script", Value::Text(file.path.to_owned())))),
-    tool: Some(Tool { program: "ruby", provider: "ruby-lsp" }),
+    tool: Some(Tool { program: "ruby", provider: "ruby-lsp", own: None }),
     debugger: Some(&RDBG),
 };
 
@@ -57,13 +57,14 @@ pub static RDBG: Debugger = Debugger {
         name: "debug gem",
         update: "update it (gem \"debug\")",
         threads: "the debug gem reads a thread's stack only while it is paused in Ruby code, not while it waits in a blocking call (a queue, IO, sleep); debug 1.9 and older read only the thread that stopped",
+        terminal: false,
+        no_errors: None,
     },
     languages: &[Language::Ruby],
     templates: &["erb", "haml", "slim", "jbuilder", "builder", "arb", "rabl"],
     exceptions: Ok(&["any"]),
     always: &[],
     scripts: true,
-    wait: Duration::from_secs(120),
     names,
     asked: |name| name.starts_with(['@', '$']) || name == "self",
     fence: "ruby",
@@ -71,8 +72,11 @@ pub static RDBG: Debugger = Debugger {
     tidy: true,
     library,
     hint: " (`,info` runs a debugger command)",
-    start: debug,
+    way: Way::Server { wait: WAIT, start: debug },
 };
+
+/// The bundle and the gem load before the socket opens.
+pub const WAIT: Duration = Duration::from_secs(120);
 
 /// The Rails environment: `-e` for the server and console, `RAILS_ENV` for the rest.
 const ENVIRONMENT: Field = Field::new("environment", "Environment", "development", Input::Choice { usual: &["development", "test", "production"], more: environments }, Part::How);
@@ -142,7 +146,7 @@ pub(crate) static RSPEC_TESTS: Tests = Tests {
     // Its line does.
     select: |_, _| None,
     named: |_| None,
-    plan: test_run::plan,
+    plan: |targets, home, env| test_run::plan(targets, home, &env.vars),
     covers: |c| {
         let mut path = c.text("path").unwrap_or_default();
         while let Some((file, line)) = path.rsplit_once(':') && line.parse::<u32>().is_ok() { path = file; }
@@ -151,8 +155,8 @@ pub(crate) static RSPEC_TESTS: Tests = Tests {
     apart: &[' ', '#', ':', '.'],
     exact: false,
     report: |plan, report| {
-        std::fs::create_dir_all(&report.cache).map_err(|e| e.to_string())?;
-        let reporter = crate::test_report::install(&report.cache).map_err(|e| e.to_string())?;
+        // RUBYOPT is split at whitespace.
+        let reporter = crate::test_report::install(&report.cache, crate::test_report::RUBY, u8::is_ascii_whitespace).map_err(|e| e.to_string())?;
         test_run::report(plan, &reporter, &report.file);
         Ok(())
     },
@@ -273,7 +277,7 @@ fn ruby_options(c: &Configuration, place: &Place, mut plan: Plan) -> Plan {
     plan.env.push(("DISABLE_SPRING".into(), "1".into()));
     let own = c.list("ruby_args");
     if !own.is_empty() {
-        let given = place.env.iter().rev().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| format!("{v} ")).unwrap_or_default();
+        let given = place.env.vars.iter().rev().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| format!("{v} ")).unwrap_or_default();
         plan.env.push(("RUBYOPT".into(), format!("{given}{}", own.join(" ")).into()));
     }
     plan

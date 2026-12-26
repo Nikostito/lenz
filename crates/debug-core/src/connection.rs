@@ -1,5 +1,5 @@
-//! A connection to a debug adapter over a Unix domain socket: a reader thread that hands each message to the owner,
-//! and a writer the owner sends requests through.
+//! A connection to a debug adapter, over a Unix domain socket or over the input and output of one Lenz starts: a reader
+//! thread that hands each message to the owner, and a writer the owner sends requests through.
 //!
 //! The reader drops `loadedSource` events: the Ruby debug gem sends one for every file a program loads (2,505
 //! while a small Rails app boots, about 560 KB), and nothing Lenz shows needs them. Only their count is kept.
@@ -10,9 +10,11 @@
 use std::{
     io::BufReader,
     path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -25,8 +27,9 @@ use crate::wire::{self, Read};
 #[derive(Debug, PartialEq)]
 pub enum Incoming {
     Message(Value),
-    /// The stream ended; `stray` lines were skipped before frames over the connection's life.
-    Closed { stray: usize },
+    /// The stream ended; `stray` lines were skipped before frames over the connection's life. `said` is the end of what an
+    /// adapter Lenz started wrote to its error output.
+    Closed { stray: usize, said: String },
 }
 
 /// Events the reader drops instead of handing over.
@@ -35,11 +38,63 @@ const DROPPED_EVENTS: &[&str] = &["loadedSource", "module"];
 #[cfg(unix)]
 type Stream = std::os::unix::net::UnixStream;
 
-/// An open connection. Dropping it shuts the socket, which ends the reader thread.
-pub struct Connection {
+/// How much of an adapter's error output is kept.
+const SAID: usize = 4 << 10;
+/// How long an adapter may take to go once its input is closed.
+const LEAVES: Duration = Duration::from_secs(2);
+
+enum Writer {
     #[cfg(unix)]
-    writer: Mutex<Stream>,
+    Socket(Stream),
+    /// Its input, and what its [`leave`] waits for: both go with the connection.
+    Adapter { input: ChildStdin, _connected: mpsc::Sender<()> },
+}
+
+/// An open connection. Dropping it shuts the socket, or the input of the adapter Lenz started, which ends the reader
+/// thread.
+pub struct Connection {
+    writer: Mutex<Writer>,
     dropped: Arc<AtomicUsize>,
+}
+
+/// Hand over each message of `input`, then its end with what `said` gives.
+fn read(input: impl std::io::Read + Send + 'static, mut deliver: impl FnMut(Incoming) + Send + 'static, said: impl FnOnce() -> String + Send + 'static) -> std::io::Result<Arc<AtomicUsize>> {
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let counted = dropped.clone();
+    std::thread::Builder::new().name("debug-adapter-reader".into()).spawn(move || {
+        let mut input = BufReader::with_capacity(64 << 10, input);
+        let mut stray = 0;
+        loop {
+            match wire::read_message(&mut input, &mut stray) {
+                Read::Message(v) => {
+                    let event = v.get("event").and_then(Value::as_str);
+                    if event.is_some_and(|e| DROPPED_EVENTS.contains(&e)) {
+                        counted.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    deliver(Incoming::Message(v));
+                }
+                Read::Malformed => {}
+                Read::End => break,
+            }
+        }
+        deliver(Incoming::Closed { stray, said: said() });
+    })?;
+    Ok(dropped)
+}
+
+/// Wait until the connection to `child` is dropped, then for `child` to go, and end it when it does not.
+fn leave(mut child: Child, connected: &mpsc::Receiver<()>) {
+    let _ = connected.recv();
+    let deadline = Instant::now() + LEAVES;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Why no connection was made.
@@ -80,29 +135,9 @@ impl Connection {
             if Instant::now() >= deadline { return Err(ConnectError::TimedOut) }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let reader = stream.try_clone().map_err(|e| ConnectError::Failed(e.to_string()))?;
-        let dropped = Arc::new(AtomicUsize::new(0));
-        let counted = dropped.clone();
-        std::thread::Builder::new().name("debug-adapter-reader".into()).spawn(move || {
-            let mut input = BufReader::with_capacity(64 << 10, reader);
-            let mut stray = 0;
-            loop {
-                match wire::read_message(&mut input, &mut stray) {
-                    Read::Message(v) => {
-                        let event = v.get("event").and_then(Value::as_str);
-                        if event.is_some_and(|e| DROPPED_EVENTS.contains(&e)) {
-                            counted.fetch_add(1, Ordering::Relaxed);
-                            continue;
-                        }
-                        deliver(Incoming::Message(v));
-                    }
-                    Read::Malformed => {}
-                    Read::End => break,
-                }
-            }
-            deliver(Incoming::Closed { stray });
-        }).map_err(|e| ConnectError::Failed(e.to_string()))?;
-        Ok(Self { writer: Mutex::new(stream), dropped })
+        let failed = |e: std::io::Error| ConnectError::Failed(e.to_string());
+        let dropped = read(stream.try_clone().map_err(failed)?, deliver, String::new).map_err(failed)?;
+        Ok(Self { writer: Mutex::new(Writer::Socket(stream)), dropped })
     }
 
     /// Debugging needs Unix domain sockets, which this platform's debug gem connection does not have here.
@@ -111,17 +146,43 @@ impl Connection {
         Err(ConnectError::Failed("Debugging is currently supported on Linux and macOS".into()))
     }
 
+    /// Start `command`, an adapter that speaks over its input and output, and read from it; `deliver` as in
+    /// [`Self::connect`]. It goes when the connection is dropped: its input closes, and one that is still there after two
+    /// seconds is killed, on a thread of its own.
+    pub fn spawn(mut command: Command, deliver: impl FnMut(Incoming) + Send + 'static) -> Result<Self, ConnectError> {
+        let failed = |e: std::io::Error| ConnectError::Failed(e.to_string());
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+        let (Some(input), Some(output), Some(mut errors)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { return Err(failed(std::io::ErrorKind::BrokenPipe.into())) };
+        let thread = |name: &str| std::thread::Builder::new().name(name.into());
+        // From here on it ends as it does when a connection is dropped, whatever fails.
+        let (connected, ended) = mpsc::channel();
+        thread("debug-adapter-end").spawn(move || leave(child, &ended)).map_err(failed)?;
+        let (tx, rx) = mpsc::channel();
+        thread("debug-adapter-errors").spawn(move || {
+            let mut piece = [0; 1 << 10];
+            while let Some(n) = std::io::Read::read(&mut errors, &mut piece).ok().filter(|&n| n > 0) {
+                if tx.send(piece.get(..n).unwrap_or_default().to_vec()).is_err() { break }
+            }
+        }).map_err(failed)?;
+        // Its last words may come after its end, and whatever it started can hold its error output open.
+        let said = move || {
+            let mut said = Vec::new();
+            while let Ok(piece) = rx.recv_timeout(Duration::from_millis(300)) {
+                said.extend(piece);
+                said.drain(..said.len().saturating_sub(SAID));
+            }
+            String::from_utf8_lossy(&said).into_owned()
+        };
+        let dropped = read(output, deliver, said).map_err(failed)?;
+        Ok(Self { writer: Mutex::new(Writer::Adapter { input, _connected: connected }), dropped })
+    }
+
     /// Send one message; an error means the connection is gone (the reader reports [`Incoming::Closed`]).
     pub fn send(&self, message: &Value) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            let mut w = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            wire::write_message(&mut *w, message)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = message;
-            Err(std::io::ErrorKind::Unsupported.into())
+        match &mut *self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            #[cfg(unix)]
+            Writer::Socket(s) => wire::write_message(s, message),
+            Writer::Adapter { input, .. } => wire::write_message(input, message),
         }
     }
 
@@ -134,8 +195,8 @@ impl Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if let Ok(w) = self.writer.lock() {
-            let _ = w.shutdown(std::net::Shutdown::Both);
+        if let Writer::Socket(s) = self.writer.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
         }
     }
 }
@@ -170,7 +231,7 @@ mod tests {
         c.send(&json!({"seq": 1, "type": "request", "command": "initialize"})).unwrap();
         let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(first, Incoming::Message(ref v) if v["request_seq"] == 1), "{first:?}");
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Incoming::Closed { stray: 1 });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Incoming::Closed { stray: 1, said: String::new() });
         assert_eq!(c.dropped(), 3);
         server.join().unwrap();
     }
@@ -186,5 +247,50 @@ mod tests {
         let r = Connection::connect(&dir.path().join("none.sock"), Duration::from_secs(30), &cancel, |_| {});
         assert_eq!(r.err(), Some(ConnectError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A stand-in adapter that runs `script`, and what is delivered from it.
+    fn adapter(script: &str) -> (Connection, mpsc::Receiver<Incoming>) {
+        let (tx, rx) = mpsc::channel();
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        (Connection::spawn(command, move |m| { let _ = tx.send(m); }).unwrap(), rx)
+    }
+
+    #[test]
+    fn an_adapter_is_spoken_to_over_its_input_and_output() {
+        // `cat` sends back what it is sent.
+        let (c, rx) = adapter("cat; echo some words >&2; echo the last >&2");
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        for i in 0..3 {
+            let sent = json!({"seq": i, "type": "request", "command": "é".repeat(9000)});
+            c.send(&sent).unwrap();
+            assert_eq!(next(), Incoming::Message(sent));
+        }
+        // One that waits for its input ends with it.
+        drop(c);
+        assert_eq!(next(), Incoming::Closed { stray: 0, said: "some words\nthe last\n".into() });
+    }
+
+    #[test]
+    fn an_adapters_last_words_are_kept_when_it_ends() {
+        let (c, rx) = adapter("printf 'x%.0s' $(seq 9000) >&2; echo >&2; echo No module named debugpy >&2; exit 1");
+        let Incoming::Closed { said, .. } = rx.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!("it goes on") };
+        assert!(said.len() == 4 << 10 && said.ends_with("x\nNo module named debugpy\n"), "{}", said.len());
+        drop(c);
+        assert!(matches!(Connection::spawn(Command::new("/none/python3"), |_| {}), Err(ConnectError::Failed(_))));
+        // What it started may keep its error output open: its end is told all the same.
+        let (_c, rx) = adapter("echo gone >&2; sleep 20 >/dev/null & exit 1");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Incoming::Closed { stray: 0, said: "gone\n".into() });
+    }
+
+    #[test]
+    fn an_adapter_that_does_not_go_is_ended_without_blocking() {
+        let (c, rx) = adapter("exec sleep 60");
+        let started = Instant::now();
+        drop(c);
+        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), Incoming::Closed { stray: 0, said: String::new() });
+        assert!(started.elapsed() >= Duration::from_secs(2), "it is given time to go: {:?}", started.elapsed());
     }
 }

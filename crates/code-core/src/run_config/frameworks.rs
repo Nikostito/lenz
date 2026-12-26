@@ -29,8 +29,22 @@ pub struct Framework {
     pub tests: Option<&'static Tests>,
 }
 
-/// The variables a language's settings give its programs.
-type Env = [(String, String)];
+/// What a program is given besides its configuration: by the settings of its language's server, and by the project it runs in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Env {
+    /// The variables the settings give, laid under the configuration's own.
+    pub vars: Vec<(String, String)>,
+    /// The interpreter the project names for itself (Python's environment), or why it cannot be used; `None`: it names none.
+    pub own: Option<Result<Own, String>>,
+}
+
+/// A project's own interpreter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    pub program: PathBuf,
+    /// As a message names it: from the opened folder, when it is inside.
+    pub shown: String,
+}
 
 /// A test framework's side of running tests from the editor.
 pub struct Tests {
@@ -89,17 +103,30 @@ pub struct Field {
     pub input: Input,
     /// What is said when it is empty, for a field that must be filled.
     pub missing: Option<&'static str>,
+    /// The field that may be filled in place of it, and what is said when neither is, and when both are.
+    pub instead: Option<(&'static str, &'static str, &'static str)>,
     pub part: Part,
 }
 
 impl Field {
     pub(super) const fn new(key: &'static str, label: &'static str, placeholder: &'static str, input: Input, part: Part) -> Self {
-        Self { key, label, placeholder, input, missing: None, part }
+        Self { key, label, placeholder, input, missing: None, instead: None, part }
     }
 
     /// The field, which must be filled: `missing` says so.
     pub(super) const fn needed(self, missing: &'static str) -> Self {
         Self { missing: Some(missing), ..self }
+    }
+
+    /// The field, of which either it or the field `other` must be filled: what is said of neither, and of both.
+    pub(super) const fn or(self, other: &'static str, neither: &'static str, both: &'static str) -> Self {
+        Self { instead: Some((other, neither, both)), ..self }
+    }
+
+    /// What is wrong with this field beside the one that may stand in its place; `filled` says which fields are.
+    pub(crate) fn instead_error(&self, filled: impl Fn(&'static str) -> bool) -> Option<&'static str> {
+        let (other, neither, both) = self.instead?;
+        match (filled(self.key), filled(other)) { (false, false) => Some(neither), (true, true) => Some(both), _ => None }
     }
 
     /// What is wrong with `text` as this field's path, read from the configuration's folder `cwd`. A program may also
@@ -155,12 +182,11 @@ pub(super) const fn args(label: &'static str) -> Field {
     Field::new("args", label, "as in a shell: -p 4000 --name 'my app'", Input::Args, Part::What)
 }
 
-/// Where a configuration runs: the opened folder, the configuration's own, and the environment its language's
-/// provider settings give.
+/// Where a configuration runs: the opened folder, the configuration's own, and what its language gives there.
 pub struct Place {
     pub root: PathBuf,
     pub cwd: PathBuf,
-    pub env: Vec<(String, String)>,
+    pub env: Env,
 }
 
 /// The frameworks of one language, under its name in the list of them, and how its projects are found.
@@ -189,8 +215,8 @@ pub struct Group {
 
 /// What Create Test makes for one language's source files.
 pub struct NewTests {
-    /// What the name of a test file must end with, and what is said of another.
-    pub ending: &'static str,
+    /// Whether a file at this path can be such a test, and what is said of another.
+    pub named: fn(&str) -> bool,
     pub refusal: &'static str,
     pub propose: fn(&Source) -> Option<NewTest>,
 }
@@ -218,23 +244,37 @@ pub struct OpenFile<'a> {
 pub struct Tool {
     pub program: &'static str,
     pub provider: &'static str,
+    pub own: Option<FindOwn>,
 }
 
+/// The interpreter that the project of a folder, inside the opened one, names for itself. It adds that one's variables.
+pub type FindOwn = fn(&Path, &Path, &Settings, &mut Vec<(String, String)>) -> Result<Option<Own>, String>;
+
 impl Group {
-    /// The environment its language server's settings give, which its programs run in too.
-    pub(crate) fn env(&self, settings: &Settings) -> Vec<(String, String)> {
-        self.tool.as_ref().map(|t| provider_env(settings, t.provider)).unwrap_or_default()
+    /// The environment its language server's settings give, which its programs run in too, in the folder `dir` of `root`.
+    pub(crate) fn env(&self, settings: &Settings, root: &Path, dir: &Path) -> Env {
+        let Some(tool) = &self.tool else { return Env::default() };
+        let mut vars = provider_env(settings, tool.provider);
+        let own = tool.own.and_then(|own| own(dir, root, settings, &mut vars).transpose());
+        Env { vars, own }
     }
 
-    /// Where its program comes from, when `env` ([`Group::env`]) sets a `PATH` that holds it: said when a run starts.
+    /// Where its program comes from, when the project has its own or `env` ([`Group::env`]) sets a `PATH` that holds it: said
+    /// when a run starts.
     pub(crate) fn from(&self, env: &Env) -> Option<String> {
         let tool = self.tool.as_ref()?;
-        let found = find_executable(Path::new(tool.program), Some(path_in(env)?))?;
+        match &env.own {
+            // The environment is another language's.
+            Some(_) if tool.own.is_none() => return None,
+            Some(Ok(own)) => return Some(format!("{}: {}", self.name, own.shown)),
+            _ => {}
+        }
+        let found = find_executable(Path::new(tool.program), Some(path_in(&env.vars)?))?;
         Some(format!("{} from providers.{}: {}", self.name, tool.provider, found.display()))
     }
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {

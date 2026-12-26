@@ -188,8 +188,13 @@ it becomes.
 _Avoid_: kind (that is the file's key), type, runner
 
 **Debugger**:
-The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem, Go's is Delve.
-_Avoid_: adapter (the protocol's word), debug server
+The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem, Go's is Delve,
+Python's is debugpy.
+_Avoid_: adapter (that is a part of one), debug server
+
+**Adapter**:
+The part of a **Debugger** that Lenz starts and speaks to when the program does not serve it itself: debugpy's asks Lenz
+for the program's tab.
 
 **Breakpoint**:
 A line of a file where the debugger stops the program; it follows its line as the text is edited. Not yet set while

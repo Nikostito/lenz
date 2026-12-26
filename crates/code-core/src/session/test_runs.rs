@@ -8,6 +8,7 @@ use crate::test_items::{TabTests, Test, framework};
 use crate::test_report::{self as report, Event};
 use crate::test_results::{Difference, Entry, Extent, Frame, Outcome};
 use crate::test_run::{Selector, Target};
+use run_debug::Reach;
 use std::collections::{HashMap, VecDeque};
 
 /// The terminal tab test runs reuse; a run's second group and those after it have one each (`lenz-tests:2`).
@@ -89,13 +90,15 @@ struct Run {
     restart: bool,
 }
 
-/// A group's program: its tab (and which of the tab's programs it is), and what its results are read with.
+/// A group's program: its tab and which of the tab's programs it is, once it has one (a debugger's adapter asks for it),
+/// and what its results are read with.
 struct Started {
-    terminal: crate::terminal::Id,
-    generation: u64,
+    tab: Option<(crate::terminal::Id, u64)>,
     cwd: PathBuf,
     reader: Option<report::Reader>,
     label: String,
+    /// Its tests that have begun and not ended: where each is, and its name.
+    begun: Vec<(PathBuf, u32, String)>,
 }
 
 impl Run {
@@ -138,7 +141,16 @@ impl TestRuns {
 
     /// The last run's terminal tab, and which of its programs it was.
     pub(super) fn tab(&self) -> Option<(crate::terminal::Id, u64)> {
-        self.run.as_ref().map(|r| (r.now.terminal, r.now.generation))
+        self.run.as_ref()?.now.tab
+    }
+
+    pub(super) fn run_id(&self) -> Option<u64> {
+        self.run.as_ref().map(|r| r.id)
+    }
+
+    /// The debugged tests run in `tab` from now on.
+    pub(super) fn set_tab(&mut self, tab: (crate::terminal::Id, u64)) {
+        if let Some(run) = self.run.as_mut().filter(|r| !r.finished) { run.now.tab = Some(tab) }
     }
 
     /// Whether `tab` (and which of its programs) is one of the last run's.
@@ -503,7 +515,7 @@ impl Session {
         let tests = kind.tests.ok_or(NO_RUNNER)?;
         let home = (tests.home)(&first.file, stop.as_deref());
         // What its language server runs in (Ruby's `providers.ruby-lsp`): a Dock launch has no other.
-        let env = run_config::env(kind, &self.state.found, self.state.semantics.settings());
+        let env = run_config::env(kind, &self.state.found, self.state.semantics.settings(), stop.as_deref().unwrap_or(&home), &home);
         let mut plan = (tests.plan)(&group.targets, &home, &env)?;
         if let Some(what) = &group.what { plan.label = format!("{}: {what}", kind.label); }
         let names = group.names.clone().unwrap_or_else(|| group.targets.iter().map(|t| self.target_name(t)).collect());
@@ -516,7 +528,7 @@ impl Session {
     pub(super) fn run_test_configuration(&mut self, c: Configuration, debug: bool) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.run_refused("Open a project folder first") };
-        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings());
+        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
         let plan = match run_config::plan(&c, &root, &env) {
             Ok(plan) => plan,
             Err(why) => return self.launch_refused(&why),
@@ -561,38 +573,30 @@ impl Session {
     /// `front`: its tab is shown.
     fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, root: &Path, (id, part): (u64, usize), debug: Option<&Last>, front: bool) -> Result<(Started, Effect), String> {
         let tests = kind.tests.ok_or(NO_RUNNER)?;
+        let own = plan.env.clone();
         let (report, note) = match self.test_report_file(id, part).and_then(|report| (tests.report)(&mut plan, &report).map(|()| report)) {
             Ok(report) => (Some(report), None),
             Err(why) => (None, Some(format!("Results and Show Difference are unavailable: {why}"))),
         };
-        // Debugged, it is the same command under the debugger.
+        let key = if part == 1 { REUSE.to_owned() } else { format!("{REUSE}:{part}") };
+        // Debugged, it is the same command under the debugger, and the reporter is told so.
         let debugging = if let Some(last) = debug {
-            let (debugged, with, id, socket) = self.debug_test_plan(kind, plan.clone(), root)?;
-            plan = debugged;
-            Some((with, id, socket, last))
+            plan.env.push(("LENZ_TEST_DEBUG".into(), "1".into()));
+            let (with, id, reach) = self.reach_tests(kind, &mut plan, root, own, &key)?;
+            Some((with, id, reach, last))
         } else { None };
-        let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd.clone(), label: plan.label.clone(), tap: plan.tap };
-        // The run shows in the terminal panel; the keys stay where they were, as in other editors' test runners.
-        let keys = self.state.terminal.focused().then(|| self.state.terminal.active().map(|t| (t.id(), t.panel()))).flatten();
-        let tab = if part == 1 { REUSE.to_owned() } else { format!("{REUSE}:{part}") };
-        let (terminal, mut effect) = if front {
-            let started = self.run_in_terminal(program, &tab, crate::terminal::Panel::Run)?;
-            match keys {
-                None => { self.terminal_command(crate::terminal::Command::Focus(false)); }
-                Some((agent, crate::terminal::Panel::Agents)) => { self.terminal_command(crate::terminal::Command::Activate(agent)); }
-                Some(_) => {}
-            }
-            started
-        } else { self.run_behind(program, &tab, crate::terminal::Panel::Run)? };
-        let generation = self.state.terminal.tabs.iter().find(|t| t.id == terminal).map_or(0, |t| t.generation());
-        if let Some((with, id, socket, last)) = debugging { self.debug_test_started(with, id, (terminal, generation), plan.label.clone(), socket, last); }
+        let (tab, mut effect) = match &debugging {
+            Some((_, _, Reach::Adapter { .. }, _)) => (None, Effect::default()),
+            _ => { let (tab, effect) = self.run_plan(&plan, &key, front)?; (Some(tab), effect) }
+        };
+        if let Some((with, id, reach, last)) = debugging { self.debug_test_started(with, id, tab, plan.label.clone(), reach, last); }
         self.state.messages.push(match &plan.from {
             Some(from) => format!("Running {} ({from})", plan.label),
             None => format!("Running {}", plan.label),
         });
         if let Some(note) = note { self.state.messages.push(note); }
         effect.repaint = true;
-        Ok((Started { terminal, generation, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label }, effect))
+        Ok((Started { tab, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label, begun: Vec::new() }, effect))
     }
 
     /// The name of the test a target runs, from an open tab's tests (`None`: the whole file).
@@ -661,7 +665,10 @@ impl Session {
         let Some(run) = self.test_runs.run.as_ref().filter(|_| self.state.test_results.running()) else {
             return self.command(Command::Notice("Stop Test Run: No test run is in progress".into()));
         };
-        let terminal = run.now.terminal;
+        let Some((terminal, _)) = run.now.tab else {
+            let program = self.launches.programs.iter().find(|p| p.tests && !p.over).map(|p| p.id);
+            return program.map_or_else(Effect::default, |id| self.stop_program(id));
+        };
         self.stop_terminal(terminal);
         if let Some(run) = self.test_runs.run.as_mut() { (run.restart, run.stopped) = (false, true) }
         Effect { repaint: true, ..Effect::default() }
@@ -669,8 +676,8 @@ impl Session {
 
     /// The terminal tab of the run still in progress, and that tab's generation (`None`: the tab is gone).
     pub(super) fn test_run_tab(&self) -> Option<(crate::terminal::Id, Option<u64>)> {
-        let run = self.test_runs.run.as_ref().filter(|r| !r.finished)?;
-        Some((run.now.terminal, self.state.terminal.tabs.iter().find(|t| t.id == run.now.terminal).map(|t| t.generation())))
+        let (terminal, _) = self.test_runs.run.as_ref().filter(|r| !r.finished)?.now.tab?;
+        Some((terminal, self.state.terminal.tabs.iter().find(|t| t.id == terminal).map(|t| t.generation())))
     }
 
     /// The test terminal woke: read what the reporter wrote; once its program has exited the next group starts, or the
@@ -678,37 +685,54 @@ impl Session {
     pub(super) fn test_run_wake(&mut self, terminal: crate::terminal::Id) -> Effect {
         // Another program in the tab (or the run was replaced): this run ended.
         let over = self.test_runs.tab().filter(|(id, _)| *id == terminal).and_then(|(id, generation)| self.terminal_over(id, generation));
-        let Some(run) = self.test_runs.run.as_mut().filter(|r| r.now.terminal == terminal && !r.finished) else { return Effect::default() };
+        let Some((run, generation)) = self.test_runs.run.as_mut().filter(|r| !r.finished).and_then(|r| { let (id, generation) = r.now.tab?; (id == terminal).then_some((r, generation)) }) else { return Effect::default() };
         let tab = self.state.terminal.tabs.iter().find(|t| t.id == terminal);
-        let (closed, failed_start) = (tab.is_none(), tab.is_some_and(|t| t.generation() == run.now.generation && !t.running() && t.error().is_some()));
+        let (closed, failed_start) = (tab.is_none(), tab.is_some_and(|t| t.generation() == generation && !t.running() && t.error().is_some()));
         let events = match run.now.reader.as_mut().map(report::Reader::poll) {
             Some(Ok(events)) => events,
             Some(Err(_)) | None => Vec::new(),
         };
-        let (id, cwd) = (run.id, run.now.cwd.clone());
         let mut repaint = false;
         for event in events {
             match event {
                 Event::Start { .. } => {}
                 Event::Finish { .. } => {}
+                Event::Begin { file, line, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.push((file, line, name)) },
                 Event::Example(example) => {
-                    let file = cwd.join(&example.file);
-                    let entry = self.entry_of(id, &file, &cwd, example);
-                    if let Some(run) = self.test_runs.run.as_mut() {
-                        if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
-                        if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_diff_on_mismatch {
-                            run.auto_opened = true;
-                            self.test_runs.difference = Some((file.clone(), entry.name.clone()));
-                        }
-                    }
-                    self.state.test_results.record(file, entry);
+                    self.test_ended(example);
                     repaint = true;
                 }
             }
         }
         if over.is_none() && !failed_start { return Effect { repaint, ..Effect::default() } }
+        for (file, line, name) in self.test_runs.run.as_mut().map(|run| std::mem::take(&mut run.now.begun)).unwrap_or_default() {
+            self.test_ended(report::Example::unfinished(file, line, name));
+        }
         let ended = if failed_start { "did not start".to_owned() } else { over.flatten().unwrap_or(crate::terminal::Exit { code: None, signal: None }).to_string() };
         self.test_group_over(&ended, closed)
+    }
+
+    /// The debugged tests got no tab, as `why` says: their run is over.
+    pub(super) fn tests_without_tab(&mut self, why: &str) {
+        if self.test_runs.run.as_ref().is_some_and(|r| !r.finished && r.now.tab.is_none()) { self.test_group_over(why, true); }
+    }
+
+    /// Keeps the result of a test of the running group.
+    fn test_ended(&mut self, example: report::Example) {
+        let Some(run) = self.test_runs.run.as_mut() else { return };
+        run.now.begun.retain(|(file, _, name)| (file, name) != (&example.file, &example.name));
+        let (id, cwd) = (run.id, run.now.cwd.clone());
+        // One outside the folder the run is in is named by the way there.
+        let file = run_config::normal(&cwd.join(&example.file));
+        let entry = self.entry_of(id, &file, &cwd, example);
+        if let Some(run) = self.test_runs.run.as_mut() {
+            if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
+            if entry.difference.is_some() && !run.auto_opened && self.state.settings.open_diff_on_mismatch {
+                run.auto_opened = true;
+                self.test_runs.difference = Some((file.clone(), entry.name.clone()));
+            }
+        }
+        self.state.test_results.record(file, entry);
     }
 
     /// The running group ended, as `ended` says; `closed` with its tab. The next one starts, unless the run was stopped.
@@ -742,7 +766,7 @@ impl Session {
             if let Some((started, marks, effect)) = started {
                 // Those that ended, or could not start, no longer run.
                 self.state.test_results.run_only(id, &marks.iter().chain(rest.iter().flat_map(|g| &g.marks)).map(|(f, _)| f.as_path()).collect());
-                run.earlier.push((run.now.terminal, run.now.generation));
+                run.earlier.extend(run.now.tab);
                 (run.now, run.rest, run.finished) = (started, rest, false);
                 return effect;
             }
@@ -773,7 +797,7 @@ impl Session {
             })),
             _ => None,
         };
-        let frames = example.backtrace.into_iter().map(|f| Frame { file: cwd.join(f.file), line: f.line, label: f.label }).collect();
+        let frames = example.backtrace.into_iter().map(|f| Frame { file: run_config::normal(&cwd.join(f.file)), line: f.line, label: f.label }).collect();
         Entry { name, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| cwd.join(f)) }
     }
 

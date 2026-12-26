@@ -1,0 +1,217 @@
+//! Projects of different languages: what Lenz says in one of a single language, and how two languages run side by side.
+
+use super::*;
+use super::{go_debug::{self, Delve}, go_tests::open_go, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, test_runs::provider_env};
+use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCommand, DebugTab, DialogButton, DialogCommand, On, RunScope}};
+use serde_json::json;
+
+/// The words that name each language's own tools. ("Go" alone is also an English word.)
+const WORDS: [(&str, &[&str]); 3] = [
+    ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
+    ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
+    ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
+];
+
+/// All that Lenz says on the way through a project.
+struct Said(Vec<String>);
+
+impl Said {
+    /// Every command of both menus and why it cannot run.
+    fn menus(&mut self, s: &Session) {
+        for id in CommandId::ALL.iter().copied().filter(|id| [CommandGroup::Run, CommandGroup::Debug].contains(&id.group()) && !s.state().hidden(*id)) {
+            self.0.push(s.find_tooltip(id));
+            self.0.extend(s.disabled(id).map(str::to_owned));
+        }
+    }
+
+    /// A project without a program running: its menus on nothing, on `text` and on `code` (a program and its tests), its
+    /// choosers, and the form of everything found in it.
+    fn project(s: &mut Session, text: &Path, code: [&Path; 2]) -> Self {
+        let mut said = Self(Vec::new());
+        said.menus(s);
+        for (file, line) in [(text, 0), (code[0], 3), (code[1], 3)] {
+            open_go(s, file);
+            s.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+            said.menus(s);
+            let tab = s.state().active().unwrap().id();
+            for line in 0..6 { said.0.extend(s.state().debug_mark_tooltip(tab, line).into_iter().chain(s.state().test_control_tooltip(tab, line))) }
+            // Nothing starts and nothing is written from a text file.
+            if line == 0 { s.dispatch(Command::LaunchFile { debug: true }); s.dispatch(Command::CreateTest); }
+        }
+        for scope in [Scope::Run, Scope::Debug, Scope::Configurations] {
+            for r in choices(s, scope) { said.0.extend([r.label, r.detail, r.disabled.unwrap_or_default().to_owned()]) }
+            s.dispatch(Command::CloseSearchEverywhere);
+        }
+        s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+        let choices = s.state().run_dialog().unwrap().choices();
+        let here: Vec<Choice> = choices.iter().enumerate().take_while(|(i, c)| *i == 0 || c.heading.is_none()).map(|(_, c)| c.clone()).collect();
+        assert!(here.len() >= 2, "{here:?}");
+        for c in here.into_iter().chain(choices.iter().rev().take(2).cloned()) {
+            said.0.push(c.label());
+            s.dispatch(Command::RunDialog(DialogCommand::Add { kind: c.kind, folder: c.folder }));
+            for f in s.state().run_dialog().unwrap().fields() {
+                said.0.extend([f.label, f.placeholder, f.error.unwrap_or_default()].map(str::to_owned));
+                s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(f.id)));
+                said.0.extend(s.state().run_dialog().unwrap().picker.iter().flat_map(|p| p.shown()).map(|o| o.label));
+            }
+            let dialog = s.state().run_dialog().unwrap();
+            said.0.extend(dialog.command_line().into_iter().chain(dialog.tree().into_iter().map(|r| r.label)));
+            said.0.extend(DialogButton::ALL.iter().filter_map(|b| dialog.disabled(*b)).map(|w| w.to_string()));
+        }
+        s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Cancel)));
+        said.window(s);
+        said
+    }
+
+    /// The Debug window as it is now, and the menus.
+    fn window(&mut self, s: &mut Session) {
+        s.dispatch(Command::Debug(DebugCommand::Show));
+        for tab in DebugTab::ALL {
+            s.dispatch(Command::Debug(DebugCommand::Tab(tab)));
+            self.0.extend(s.state().debug_pane().into_iter().map(|r| format!("{r:?}")));
+        }
+        self.0.extend(s.state().debug_headline().into_iter().flat_map(|(a, b)| [a, b]));
+        self.0.extend(s.state().results().into_iter().flat_map(|r| r.hits().iter().map(|h| h.text.to_string()).chain(r.provider.clone())));
+        s.dispatch(Command::SearchEverywhere { scope: Scope::Evaluate, query: String::new() });
+        self.0.push(s.navigation_status());
+        s.dispatch(Command::CloseSearchEverywhere);
+        self.menus(s);
+    }
+
+    /// None of it, nor what `s` said of itself, has another language's words than `own`'s, whose debugger is `debugger`.
+    fn only(mut self, s: &Session, own: &str, debugger: &str) {
+        self.0.extend(s.state().messages.iter().cloned());
+        assert!(self.0.iter().any(|t| t.contains(debugger)) && self.0.len() > 200, "{}", self.0.len());
+        for (_, words) in WORDS.iter().filter(|(language, _)| *language != own) {
+            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| t.contains(w))).collect();
+            assert!(named.is_empty(), "{words:?}: {named:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_go_project_says_nothing_of_ruby_or_python() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = go_debug::debug_project(&root, &[("api/broken/broken_test.go", "package broken\n\nfunc TestIt(t *testing.T) {}\n"), ("api/README.md", "# API\n")]);
+    let main = root.join("api/cmd/shop/main.go");
+    let mut all = Said::project(&mut s, &root.join("api/README.md"), [&main, &root.join("api/store/cart_test.go")]);
+    let delve = go_debug::debug(&mut s, "api: shop");
+    all.window(&mut s);
+    delve.says("stopped", json!({"reason": "exception", "description": "panic", "text": "\"boom\"", "threadId": 1, "file": main, "line": 4}));
+    wait(&mut s, "the stop", |s| at(s, &main, 4));
+    all.window(&mut s);
+    delve.exits(2);
+    wait(&mut s, "its end", go_debug::over);
+    all.window(&mut s);
+    // What is refused: several packages, no Delve, no Go.
+    s.dispatch(Command::Launch { name: "api: go test".into(), debug: true });
+    let none = root.join("none");
+    provider_env(&mut s, &root, "gopls", json!({"PATH": none, "GOBIN": none, "GOPATH": none, "HOME": none}));
+    for debug in [true, false] { s.dispatch(Command::Launch { name: "api: shop".into(), debug }) ; s.dispatch(Command::RunTests(RunScope::Line(3))); }
+    all.only(&s, "Go", "Delve");
+}
+
+#[test]
+fn a_python_project_says_nothing_of_ruby_or_go() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = python_debug::debug_project(&root, &[("api/README.md", "# API\n")]);
+    // The project's own file of another language.
+    std::fs::remove_file(root.join("x.rb")).unwrap();
+    s.rescan();
+    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    let seed = root.join("api/seed.py");
+    let mut all = Said::project(&mut s, &root.join("api/README.md"), [&seed, &root.join("api/tests/shop/test_cart.py")]);
+    let debugpy = python_debug::debug(&mut s, &root, "seed");
+    all.window(&mut s);
+    debugpy.event("stopped", json!({"reason": "exception", "description": "boom", "text": "ValueError       (note: full exception trace is shown but execution is paused at: main)", "threadId": 1}));
+    wait(&mut s, "the stop", |s| at(s, &seed, 4));
+    all.window(&mut s);
+    debugpy.exits(1);
+    wait(&mut s, "its end", go_debug::over);
+    all.window(&mut s);
+    // What is refused: no debugpy, no Python.
+    std::fs::write(root.join("broken"), "No module named 'debugpy'\n").unwrap();
+    s.dispatch(Command::Launch { name: "seed".into(), debug: true });
+    wait(&mut s, "the refusal", |s| said(s).contains("debugpy"));
+    std::fs::remove_dir_all(root.join("api/.venv")).unwrap();
+    let none = root.join("none");
+    provider_env(&mut s, &root, "pyright", json!({"PATH": none, "HOME": none}));
+    for debug in [true, false] { s.dispatch(Command::Launch { name: "seed".into(), debug }); s.dispatch(Command::RunTests(RunScope::File)); }
+    all.only(&s, "Python", "debugpy");
+}
+
+#[test]
+fn a_ruby_project_says_nothing_of_go_or_python() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("spec")).unwrap();
+    for (file, text) in [("README.md", "# API\n"), ("spec/a_spec.rb", "describe 'a' do\n  it 'b' do\n  end\nend\n")] { std::fs::write(root.join(file), text).unwrap() }
+    let mut s = run_debug::project_debugging(&root);
+    let file = root.join("app/x.rb");
+    let mut all = Said::project(&mut s, &root.join("README.md"), [&file, &root.join("spec/a_spec.rb")]);
+    let rdbg = run_debug::debug(&mut s, "A", &file, true);
+    all.window(&mut s);
+    rdbg.stops.send(2).unwrap();
+    wait(&mut s, "the stop", |s| at(s, &file, 2));
+    all.window(&mut s);
+    s.dispatch(Command::StopLaunch(On::Focus));
+    all.window(&mut s);
+    provider_env(&mut s, &root, "ruby-lsp", json!({"PATH": root.join("none")}));
+    for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); }
+    all.only(&s, "Ruby", "debug gem");
+}
+
+#[test]
+fn a_django_app_and_a_go_service_side_by_side() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    super::python_tests::venv(&root, "backend/.venv");
+    python_debug::stand_in(&root, &root.join("backend/.venv/bin/python"));
+    let run = "[[configuration]]\nname = \"Shop\"\nkind = \"go\"\ncwd = \"api\"\npackage = \"./cmd/shop\"\n\n[[configuration]]\nname = \"Web\"\nkind = \"python\"\ncwd = \"backend\"\nscript = \"manage.py\"\nargs = [\"runserver\"]\n\n[[configuration]]\nname = \"Both\"\nkind = \"compound\"\nconfigurations = [\"Web\", \"Shop\"]\n";
+    let mut s = go_debug::debug_project(&root, &[(crate::run_config::FILE, run), (".gitignore", ".venv\n"), ("backend/manage.py", "import django\n"), ("backend/shop/views.py", "def home(request):\n    word = 1\n    return word\n")]);
+    let (views, main) = (root.join("backend/shop/views.py"), root.join("api/cmd/shop/main.go"));
+    let listed: Vec<String> = choices(&mut s, Scope::Configurations).into_iter().map(|r| r.label).collect();
+    for name in ["Shop", "Web", "Both", "api: shop", "backend: Django server"] { assert!(listed.iter().any(|l| l == name), "{name}: {listed:?}") }
+    s.dispatch(Command::CloseSearchEverywhere);
+    for (file, line) in [(&views, 1), (&main, 3)] {
+        open_go(&mut s, file);
+        s.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+    }
+
+    // One command starts both, and one stops both.
+    s.dispatch(Command::Launch { name: "Both".into(), debug: false });
+    wait(&mut s, "both", |s| run_tabs(s).len() == 2);
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2 && !s.terminal_awaiting(t.0)));
+
+    // Debugged, each has its own debugger with its own breakpoints.
+    let debugpy = Debugpy::serve(&root);
+    s.dispatch(Command::Launch { name: "Both".into(), debug: true });
+    assert!(said(&s).starts_with("debugging Web (Python: backend/.venv/bin/python) · debugging Shop (Go "), "{}", said(&s));
+    let socket = |s: &Session| s.state().terminal().tabs().iter().filter_map(|t| t.program()).find_map(|p| p.args.iter().find_map(|a| a.to_str()?.strip_prefix("--listen=unix:").map(PathBuf::from)));
+    wait(&mut s, "Delve's start", |s| socket(s).is_some());
+    let delve = Delve::at(socket(&s).unwrap());
+    let running = |s: &Session| s.state().debug_sessions().iter().filter(|r| r.title.starts_with("Running")).count();
+    wait(&mut s, "both run", |s| running(s) == 2);
+    debugpy.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+    wait(&mut s, "Python's stop", |s| at(s, &views, 2));
+    delve.says("stopped", json!({"reason": "breakpoint", "threadId": 1, "file": main, "line": 4}));
+    wait(&mut s, "both paused", |s| s.state().debug_sessions().iter().all(|r| r.title.starts_with("Paused")));
+    let python: Vec<_> = debugpy.asked("setBreakpoints").iter().map(|a| a["source"]["path"].as_str().unwrap().to_owned()).collect();
+    assert_eq!((python, delve.breakpoint_files(&root)), (vec![views.to_string_lossy().into_owned()], vec!["api/cmd/shop/main.go".to_owned()]));
+
+    // The picker shows each where it is, and Stop on the compound ends both.
+    let ids: Vec<(String, u64)> = s.state().debug_sessions().into_iter().map(|r| (r.label, r.id)).collect();
+    assert_eq!(ids.len(), 2);
+    for (label, id) in &ids {
+        s.dispatch(Command::Debug(DebugCommand::ShowSession(*id)));
+        let (file, line) = if label.contains("Shop") { (&main, 4) } else { (&views, 2) };
+        wait(&mut s, label, |s| at(s, file, line));
+    }
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2) && s.state().debug_sessions().iter().all(|r| r.running.is_none()));
+    assert!(!delve.left());
+    wait(&mut s, "the adapter's end", |_| !python_debug::left(&root));
+}

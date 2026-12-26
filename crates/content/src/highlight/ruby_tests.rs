@@ -21,6 +21,8 @@ pub enum TestStyle {
     Unit,
     /// A Go test function (`TestTotal`), or a subtest under it (`TestTotal/two_prices`).
     Go,
+    /// A Python test function or class as pytest names it in its file (`TestCart::test_total`).
+    Python,
 }
 
 /// Whether an item holds other tests or is one.
@@ -338,7 +340,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }
@@ -515,8 +517,8 @@ end
         let ruby = "describe 'a' do\n  it 'b' do; end\nend\n";
         let off = parse_with(Language::Ruby, ruby.into(), Want { folds: true, ..Want::default() }, || true).unwrap();
         assert!(off.tests.is_none());
-        let python = parse_with(Language::Python, "def test_x():\n    pass\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
-        assert!(python.tests.is_none());
+        let script = parse_with(Language::JavaScript, "def test_x():\n    pass\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
+        assert!(script.tests.is_none());
     }
 
     #[test]

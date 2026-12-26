@@ -147,6 +147,115 @@ fn gui_a_go_stop_shows_values_and_goroutines_as_go_writes_them(cx: &mut TestAppC
     assert_eq!(err, Some((Some("error".into()), false)), "a nil error is a value, not a failure, and is shown as sent");
 }
 
+/// A project whose Python answers nothing: a debugger's adapter that never asks for the program's tab.
+#[cfg(target_os = "linux")]
+fn python_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("shop");
+    for dir in [".lenz", ".venv/bin", ".venv/lib/python3.14/site-packages"] { std::fs::create_dir_all(root.join(dir)).unwrap() }
+    let root = std::fs::canonicalize(&root).unwrap();
+    for (file, text) in [("seed.py", "def main():\n    size = 2\n    print(size, items)  # both\n\nmain()\n"), (".gitignore", ".venv\n"), (".venv/pyvenv.cfg", "version = 3.14.0\n"), (".venv/bin/python", "#!/bin/sh\nexec cat > /dev/null\n"),
+        (".lenz/run.toml", "[[configuration]]\nname = \"Seed\"\nkind = \"python\"\nscript = \"seed.py\"\n")] { std::fs::write(root.join(file), text).unwrap() }
+    std::fs::set_permissions(root.join(".venv/bin/python"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, |r| r.session().state().run_selected() == Some("Seed"));
+    f.view.update(cx, |v, cx| v.open(root.join("seed.py"), cx));
+    settle(cx, &f, active_is("seed.py"));
+    (f, root)
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_a_python_stop_shows_values_as_python_writes_them(cx: &mut TestAppContext) {
+    let (f, root) = python_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(700.0)));
+    click_column(&mut v, &f, 1);
+    draw(&mut v);
+    assert_eq!(painted(&mut v, &f), [(0, 1, '●')]);
+    let path = root.join("seed.py");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 3); cx.notify(); });
+    draw(&mut v);
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 2 && text == "size = 2  items = ['tea  x']"), "{inline:?}");
+    let rows = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().expect("the second column").rows);
+    let types: Vec<_> = rows.iter().filter_map(|(_, _, row, _)| match row {
+        code_core::session::PaneRow::Variable { name, kind: Some(kind), value, .. } => Some((name.clone(), code_core::session::debug_text::shown_type(Some(kind), value).map(|t| t.into_owned()))),
+        _ => None,
+    }).collect();
+    assert_eq!(types, [("items".into(), None), ("cart".into(), None), ("size".into(), Some("Size".into()))]);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_the_python_form_is_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
+    use code_core::session::{DialogButton, DialogCommand};
+    let (f, root) = python_project(cx);
+    std::fs::create_dir_all(root.join("shop")).unwrap();
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    v.simulate_keystrokes("ctrl-n");
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let program = layout(&mut v).menu.unwrap().rows.iter().find(|(.., c)| c.label() == "Python script or module").unwrap().0.center();
+    v.simulate_click(program, Modifiers::default());
+    draw(&mut v);
+    // By keys: the name, then the script; by the mouse: the module, which it cannot have too.
+    type_text(&mut v, "Shop");
+    v.simulate_keystrokes("tab");
+    type_text(&mut v, "seed.py");
+    draw(&mut v);
+    let fields = layout(&mut v).fields;
+    let labels: Vec<&str> = fields.iter().map(|s| s.view.label).collect();
+    assert_eq!(labels.iter().take(3).copied().collect::<Vec<_>>(), ["Name", "Script", "Module"], "{labels:?}");
+    v.simulate_click(fields[2].field.center(), Modifiers::default());
+    type_text(&mut v, "shop");
+    draw(&mut v);
+    let error = |v: &mut VisualTestContext| layout(v).fields.iter().find_map(|s| s.view.error);
+    let why = error(&mut v).expect("one of the two");
+    assert!(why.contains("script") && why.contains("module"), "{why}");
+    let ok = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().disabled(DialogButton::Ok).map(|w| w.to_string()));
+    assert!(ok(&mut v).is_some());
+    // The narrowest window still shows it, and the keys mend it.
+    v.simulate_resize(size(px(400.0), px(260.0)));
+    draw(&mut v);
+    v.simulate_keystrokes("shift-tab ctrl-a backspace");
+    draw(&mut v);
+    assert_eq!((error(&mut v), ok(&mut v)), (None, None));
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    draw(&mut v);
+    let button = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
+    v.simulate_click(button, Modifiers::default());
+    let list = code_core::run_config::read(&root).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("script"), c.text("module"))).collect::<Vec<_>>(), [("Seed", Some("seed.py"), None), ("Shop", None, Some("shop"))]);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_a_debugged_program_shows_as_starting_before_its_tab_is_there(cx: &mut TestAppContext) {
+    use code_core::terminal::Panel;
+    let (f, _root) = python_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0)));
+    draw(&mut v);
+    let at = |v: &mut VisualTestContext, id: CommandId| f.view.read_with(v, |r, _| r.nav_buttons().iter().find(|b| b.2 == id).map(|b| point(px((b.0 + b.1) / 2.0), px(crate::frame::toolbar_h() / 2.0))));
+    let headline = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().debug_headline().unwrap().0);
+    let debug = at(&mut v, CommandId::DebugSelectedConfiguration).unwrap();
+    v.simulate_click(debug, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().debug_window_shown() && r.session().state().terminal().view(Panel::Run).tabs().next().is_none()));
+    assert_eq!(headline(&mut v), "Starting…");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::ShowRunWindow)), Some("The program is starting"));
+    let stop = at(&mut v, CommandId::StopLaunch).expect("a Stop at once");
+    v.simulate_click(stop, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(headline(&mut v), "Ended");
+    assert!(at(&mut v, CommandId::StopLaunch).is_none() && f.view.read_with(&v, |r, _| !runs(r, "Seed")));
+}
+
 #[gpui::test]
 fn gui_a_stop_shows_the_execution_point_and_the_debug_view(cx: &mut TestAppContext) {
     let (f, root) = ruby_project(cx);

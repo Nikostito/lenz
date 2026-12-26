@@ -2,7 +2,7 @@ use super::*;
 
 static GEM: Adapter = Adapter {
     id: "rdbg", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
-    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code",
+    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None,
 };
 
 fn paths() -> Paths {
@@ -97,7 +97,7 @@ impl Fake {
 }
 
 fn started() -> (Debugger, Fake) {
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), json!({}));
     let mut f = Fake::new();
     d.set_breakpoints(Path::new("/app/c.rb"), vec![Spec { line: 7, ..Spec::default() }]);
     f.run(&mut d);
@@ -340,7 +340,7 @@ fn evaluations_answer_as_trees_to_open_and_watches_open_too() {
 
 #[test]
 fn breakpoints_set_before_the_handshake_wait_and_later_changes_go_at_once() {
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), json!({}));
     d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, condition: Some("x > 1".into()), ..Spec::default() }]);
     let out = d.take_outbox();
     assert_eq!(out.len(), 1, "only initialize before the adapter is ready");
@@ -389,7 +389,7 @@ fn termination_and_a_closed_connection_end_the_session() {
 
 #[test]
 fn a_breakpoint_the_adapter_cannot_honour_is_not_sent_and_says_why() {
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), json!({}));
     let mut f = Fake::new();
     f.hits = false;
     let path = Path::new("/a.rb");
@@ -417,7 +417,7 @@ fn attaching_sends_attach_that_goes_on_running() {
 
 #[test]
 fn a_refused_handshake_is_said_in_the_console() {
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), json!({}));
     let mut f = Fake::new();
     let out = d.take_outbox();
     f.reply(&mut d, &out[0], false, Value::Null);
@@ -502,7 +502,7 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
     assert!(out.iter().any(|(c, a)| c == "setBreakpoints" && a["breakpoints"] == json!([{"line": 3}, {"line": 9}, {"line": 12}])), "{out:?}");
     assert!(out.iter().any(|(c, a)| c == "setExceptionBreakpoints" && a["filters"] == json!(["any"])), "{out:?}");
     // Muted before the handshake: the first lists go out empty.
-    let mut d = Debugger::new(&GEM, &paths());
+    let mut d = Debugger::new(&GEM, &paths(), json!({}));
     d.set_muted(true);
     d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, ..Spec::default() }]);
     let mut f = Fake::new();
@@ -512,8 +512,8 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
 
 #[test]
 fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
-    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread" };
-    for (mut d, command, arguments) in [(Debugger::new(&X, &paths()), "launch", json!({"mode": "exec"})), (Debugger::attach(&X, &paths()), "attach", json!({"pid": 7}))] {
+    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None };
+    for (mut d, command, arguments) in [(Debugger::new(&X, &paths(), json!({})), "launch", json!({"mode": "exec"})), (Debugger::attach(&X, &paths()), "attach", json!({"pid": 7}))] {
         let mut f = Fake::new();
         f.hits = false;
         let path = Path::new("/a.x");
@@ -530,7 +530,7 @@ fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
 /// Delve 1.28: it starts the program itself and serves until it is told to go. The messages below are its own.
 static DLV: Adapter = Adapter {
     id: "go", begin: "attach", launch: |p| json!({"mode": "remote", "substitutePath": [{"from": p.opened, "to": p.real}]}), lingers: true,
-    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs",
+    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None,
 };
 
 /// Answer the newest request of `command`, which is taken from the outbox.
@@ -547,7 +547,7 @@ fn said(d: &Debugger) -> Vec<&str> {
 
 /// A session with Delve, stopped with `frames`.
 fn delve(frames: Value) -> Debugger {
-    let mut d = Debugger::new(&DLV, &paths());
+    let mut d = Debugger::new(&DLV, &paths(), json!({}));
     let mut f = Fake::new();
     f.run(&mut d);
     f.event(&mut d, "stopped", json!({"reason": "exception", "description": "panic", "threadId": 1, "text": "\"boom\""}));
@@ -563,7 +563,7 @@ fn runtime(id: i64) -> Value {
 
 #[test]
 fn a_session_begins_as_its_adapter_says() {
-    let mut d = Debugger::new(&DLV, &paths());
+    let mut d = Debugger::new(&DLV, &paths(), json!({}));
     let mut f = Fake::new();
     let first = d.take_outbox();
     f.answer(&mut d, &first[0]);
@@ -661,4 +661,135 @@ fn a_pointer_opens_straight_to_what_it_points_to() {
     let rows = d.variable_rows();
     assert_eq!(rows.iter().map(|r| (r.depth, r.name.as_str())).collect::<Vec<_>>(), [(0, "Locals"), (1, "v"), (2, "name")]);
     assert_eq!(rows[2].key, ["Locals", "v", "name"]);
+}
+
+/// debugpy 1.8.23, started by Lenz: it asks for the program's terminal. The messages below are its own.
+static PY: Adapter = Adapter {
+    id: "debugpy", begin: "launch", launch: |p| json!({"console": "integratedTerminal", "pathMappings": [{"localRoot": p.opened, "remoteRoot": p.real}]}), lingers: true,
+    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]),
+};
+
+fn debugpy() -> (Debugger, Fake) {
+    let mut d = Debugger::new(&PY, &paths(), json!({"program": "/link/app.py"}));
+    let mut f = Fake::new();
+    f.run(&mut d);
+    (d, f)
+}
+
+#[test]
+fn a_program_is_laid_over_its_adapters_arguments() {
+    let mut d = Debugger::new(&PY, &paths(), json!({"program": "/link/app.py", "console": "internalConsole"}));
+    let first = d.take_outbox();
+    assert_eq!(first[0]["arguments"]["supportsRunInTerminalRequest"], true);
+    Fake::new().answer(&mut d, &first[0]);
+    let launch = d.take_outbox().into_iter().find(|r| r["command"] == "launch").unwrap();
+    assert_eq!(launch["arguments"], json!({"program": "/link/app.py", "console": "internalConsole", "pathMappings": [{"localRoot": "/link", "remoteRoot": "/real"}]}));
+    assert_ne!(Debugger::new(&GEM, &paths(), json!({})).take_outbox()[0]["arguments"]["supportsRunInTerminalRequest"], true);
+}
+
+#[test]
+fn an_adapters_request_for_a_terminal_is_answered() {
+    let ask = |d: &mut Debugger, seq: i64, command: &str| d.handle(&json!({"seq": seq, "type": "request", "command": command, "arguments":
+        {"args": ["/v/bin/python", "/v/debugpy/launcher", "42299", "--", "/link/app.py"], "cwd": "/link", "kind": "integrated", "title": "Python Debug Console"}}));
+    let answer = |d: &mut Debugger| { let out = d.take_outbox(); assert_eq!(out.len(), 1, "{out:?}"); let a = out.into_iter().next().unwrap(); (a["type"].clone(), a["request_seq"].clone(), a["command"].clone(), a["success"].clone(), a["message"].clone()) };
+    let (mut d, _) = debugpy();
+    assert!(d.take_run().is_none());
+    ask(&mut d, 7, "runInTerminal");
+    let run = d.take_run().unwrap();
+    assert_eq!((run.args, run.cwd), (["/v/bin/python", "/v/debugpy/launcher", "42299", "--", "/link/app.py"].map(Into::into).to_vec(), Some("/link".into())));
+    assert!(d.take_run().is_none() && d.take_outbox().is_empty(), "answered once it runs");
+    d.ran(Ok(()));
+    assert_eq!(answer(&mut d), (json!("response"), json!(7), json!("runInTerminal"), json!(true), Value::Null));
+    d.ran(Ok(()));
+    assert!(d.take_outbox().is_empty(), "once");
+    ask(&mut d, 8, "runInTerminal");
+    d.ran(Err("no terminal"));
+    assert_eq!(answer(&mut d), (json!("response"), json!(8), json!("runInTerminal"), json!(false), json!("no terminal")));
+    assert!(d.take_run().is_none());
+    ask(&mut d, 9, "startDebugging");
+    assert_eq!(answer(&mut d), (json!("response"), json!(9), json!("startDebugging"), json!(false), json!("not supported")));
+    let (mut d, _) = started();
+    ask(&mut d, 3, "runInTerminal");
+    assert!(d.take_run().is_none());
+    assert_eq!(answer(&mut d), (json!("response"), json!(3), json!("runInTerminal"), json!(false), json!("not supported")));
+}
+
+#[test]
+fn an_adapter_that_refuses_the_program_is_over() {
+    let refused = |adapter: &'static Adapter| {
+        let mut d = Debugger::new(adapter, &paths(), json!({}));
+        let first = d.take_outbox();
+        Fake::new().answer(&mut d, &first[0]);
+        let begin = d.take_outbox().into_iter().find(|r| r["command"] == "launch").unwrap();
+        d.handle(&json!({"seq": 9, "type": "response", "request_seq": begin["seq"], "command": "launch", "success": false, "message": "Timed out waiting for launcher to connect"}));
+        (d.status().clone(), d.console().next_back().unwrap().text.clone())
+    };
+    assert_eq!(refused(&PY), (Status::Ended, "launch failed (debugpy): Timed out waiting for launcher to connect".into()));
+    // One in the program's tab ends with the program.
+    assert_eq!(refused(&GEM).0, Status::Starting);
+}
+
+#[test]
+fn a_step_shows_the_line_it_reached() {
+    let stopped = |reason: &str| {
+        let (mut d, mut f) = debugpy();
+        f.event(&mut d, "stopped", json!({"reason": reason, "threadId": 1, "allThreadsStopped": true}));
+        answered(&mut d, "stackTrace", true, json!({"stackFrames": [{"id": 3, "name": "loads", "source": {"path": "/lib/json/__init__.py"}, "line": 346, "presentationHint": "subtle"}, {"id": 4, "name": "go", "source": {"path": "/link/app.py"}, "line": 5}], "totalFrames": 2}));
+        d.selected_frame().unwrap().name.clone()
+    };
+    assert_eq!(["step", "breakpoint", "exception", "pause"].map(stopped), ["loads", "loads", "go", "go"]);
+}
+
+/// How debugpy tells of a stop at an exception.
+fn raised(text: &str, description: &str) -> Value {
+    json!({"reason": "exception", "threadId": 1, "text": format!("{text}       (note: full exception trace is shown but execution is paused at: main)"), "description": description, "preserveFocusHint": false, "allThreadsStopped": true})
+}
+
+#[test]
+fn a_stop_at_an_exception_says_its_type_and_its_message() {
+    let said = |text: &str, description: &str| { let (mut d, mut f) = debugpy(); f.event(&mut d, "stopped", raised(text, description)); d.stop().unwrap().description.clone().unwrap() };
+    assert_eq!(said("ValueError", "bad name"), "ValueError: bad name");
+    assert_eq!(said("shop.errors.Missing", "\u{1b}[31massert \u{1b}[39;49;00m1 == 2\u{1b}[0m"), "shop.errors.Missing: assert 1 == 2");
+    assert_eq!(said("NotImplementedError", "exception: no description"), "NotImplementedError");
+    assert_eq!(said("KeyboardInterrupt", ""), "KeyboardInterrupt");
+    let mut d = delve(json!([runtime(1000)]));
+    assert_eq!(d.stop().unwrap().description.as_deref(), Some("\"boom\""));
+    Fake::new().event(&mut d, "stopped", json!({"reason": "step", "threadId": 1}));
+    assert_eq!(d.stop().unwrap().description, None);
+}
+
+#[test]
+fn an_exception_that_is_no_error_does_not_stop() {
+    for (text, stops) in [("SystemExit", false), ("_pytest.outcomes.XFailed", false), ("ValueError", true), ("shop.MySystemExit", true)] {
+        let (mut d, mut f) = debugpy();
+        let generation = d.revision();
+        f.event(&mut d, "stopped", raised(text, "3"));
+        let sent: Vec<String> = d.take_outbox().iter().map(|r| r["command"].as_str().unwrap().to_owned()).collect();
+        if stops { assert_eq!((d.status(), sent), (&Status::Stopped, vec!["threads".to_owned(), "stackTrace".to_owned()]), "{text}") }
+        else { assert_eq!((d.status(), sent, d.revision()), (&Status::Running, vec!["continue".to_owned()], generation), "{text}") }
+    }
+}
+
+#[test]
+fn a_traceback_is_shown_by_its_last_line() {
+    let (mut d, _) = debugpy();
+    let mut said = |traceback: &str| {
+        d.evaluate("x");
+        let r = d.take_outbox().pop().unwrap();
+        d.handle(&json!({"seq": 9, "type": "response", "request_seq": r["seq"], "command": "evaluate", "success": false, "message": traceback}));
+        d.console().last().unwrap().text.clone()
+    };
+    assert_eq!(said("Traceback (most recent call last):\n  File \"/lib/pydevd_vars.py\", line 636, in evaluate_expression\n    _evaluate(x)\n    ~~~~~~~~~^^^\n  File \"<string>\", line 1, in <module>\nNameError: name 'x' is not defined\n"), "NameError: name 'x' is not defined");
+    // The words of the last of a chain, with every line of them.
+    assert_eq!(said("Traceback (most recent call last):\n  File \"a.py\", line 1\nKeyError: 'a'\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"a.py\", line 2\nValueError: first\nsecond\n"), "ValueError: first\nsecond");
+    assert_eq!(said("no frame"), "no frame");
+}
+
+#[test]
+fn ports_other_programs_can_use_end_the_session() {
+    let (mut d, mut f) = debugpy();
+    f.event(&mut d, "debugpySockets", json!({"sockets": [{"host": "127.0.0.1", "port": 46191, "internal": true}]}));
+    assert_eq!((d.status(), d.failure()), (&Status::Running, None));
+    f.event(&mut d, "debugpySockets", json!({"sockets": [{"host": "127.0.0.1", "port": 42299, "internal": false}, {"host": "127.0.0.1", "port": 46191, "internal": true}]}));
+    assert_eq!((d.status(), d.failure()), (&Status::Ended, Some(OPEN_PORT)));
 }

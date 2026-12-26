@@ -820,7 +820,7 @@ impl Session {
             self.terminal_decision(Decision::View(ticket), "Close with running terminals?", format!("Close this view and its running terminals?\n\n{names}\n\nRunning commands and attached jobs will be terminated after any unsaved-draft decisions also approve.\n\nEnter confirms; Escape cancels."), "Close view");
         }
     }
-    fn terminal_awaiting(&self, id: Id) -> bool {
+    pub(super) fn terminal_awaiting(&self, id: Id) -> bool {
         self.terminals.starting.contains_key(&id)
             || self
                 .terminals

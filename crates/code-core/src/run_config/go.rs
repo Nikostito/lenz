@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Configuration, Debugger, Origin, Value, built, debuggers::plain_names, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
+use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_report::Tap, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
 use lenz_content::highlight::{Language, go_test_prefix};
 use serde_json::json;
@@ -20,11 +20,11 @@ pub static GROUP: Group = Group {
     offers,
     open_file,
     new_test: Some(&NEW_TESTS),
-    tool: Some(Tool { program: "go", provider: "gopls" }),
+    tool: Some(Tool { program: "go", provider: "gopls", own: None }),
     debugger: Some(&DLV),
 };
 
-static NEW_TESTS: NewTests = NewTests { ending: TEST_FILE, refusal: "A Go test's name ends with _test.go", propose: new_test };
+static NEW_TESTS: NewTests = NewTests { named: |path| path.ends_with(TEST_FILE), refusal: "A Go test's name ends with _test.go", propose: new_test };
 
 /// A test function in a file beside the source, of the same package.
 fn new_test(source: &Source) -> Option<NewTest> {
@@ -64,14 +64,14 @@ pub static DLV: Debugger = Debugger {
         name: "Delve",
         update: "update it (go install github.com/go-delve/delve/cmd/dlv@latest)",
         threads: "it is running",
+        terminal: false,
+        no_errors: None,
     },
     languages: &[Language::Go],
     templates: &[],
     exceptions: Err("Go always stops at a panic that ends the program"),
     always: &["unrecovered-panic", "runtime-fatal-throw"],
     scripts: false,
-    // A first build may take minutes.
-    wait: Duration::from_secs(60 * 60),
     names: |line| plain_names(line, "//", "\"'`"),
     asked: |_| false,
     fence: "go",
@@ -80,7 +80,8 @@ pub static DLV: Debugger = Debugger {
     tidy: false,
     library,
     hint: " (`call f(x)` runs a function)",
-    start: debug,
+    // A first build may take minutes.
+    way: Way::Server { wait: Duration::from_secs(60 * 60), start: debug },
 };
 
 /// `plan`'s program or tests, built and run by Delve, which listens on `socket`.
@@ -240,7 +241,7 @@ const TEST_FILE: &str = "_test.go";
 
 /// The command that runs `targets` from the folder `home` of their module: the tests chosen, one file's, or for several files
 /// all of their packages', which Go runs whole.
-fn test_plan(targets: &[Target], home: &Path, env: &[(String, String)]) -> Result<Plan, String> {
+fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String> {
     let first = targets.first().ok_or("No tests to run")?;
     let relative = |file: &Path| file.strip_prefix(home).unwrap_or(file).to_string_lossy().into_owned();
     let names: Vec<&str> = targets.iter().filter_map(|t| match &t.selector { Some(Selector::Method(name)) => Some(name.as_str()), _ => None }).collect();
@@ -277,7 +278,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &[(String, String)]) -> Resul
     }
     args.extend(packages.into_iter().map(OsString::from));
     let label = format!("{}: {what}", first.framework.label);
-    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(env))?.into(), args, env: env.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build) }))
+    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), own: 0 }))
 }
 
 /// Whether Go builds the file at `path` on this machine, by the system and the processor its name ends with
@@ -322,7 +323,7 @@ fn build_args(c: &Configuration) -> String {
 
 /// The `go` on the `PATH` that `c` runs with.
 fn go(c: &Configuration, place: &Place) -> Result<PathBuf, String> {
-    on_path(path_in(&c.env).or_else(|| path_in(&place.env)))
+    on_path(path_in(&c.env).or_else(|| path_in(&place.env.vars)))
 }
 
 /// The `go` on `path`, or on Lenz's own when it is `None`.
@@ -407,7 +408,7 @@ pub(crate) fn module(home: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{Configuration, find, open_file, parse, plan};
+    use super::super::{debuggers::under_server, Configuration, find, open_file, parse, plan};
     use std::{ffi::OsString, sync::Arc};
 
     fn put(root: &Path, file: &str, text: &str) {
@@ -421,9 +422,14 @@ mod tests {
     }
 
     /// The environment whose `PATH` holds a stand-in `go`.
-    fn with_go(root: &Path) -> Vec<(String, String)> {
+    fn with_go(root: &Path) -> Env {
         put(root, "tools/bin/go", "#!/bin/sh\n");
-        vec![("PATH".into(), root.join("tools/bin").to_string_lossy().into_owned())]
+        path(root.join("tools/bin"))
+    }
+
+    /// The environment with this `PATH`.
+    fn path(dir: PathBuf) -> Env {
+        Env { vars: vec![("PATH".into(), dir.to_string_lossy().into_owned())], own: None }
     }
 
     fn found(root: &Path, files: &[&str]) -> Vec<(String, Option<String>, Option<String>)> {
@@ -493,7 +499,7 @@ mod tests {
         let own = Configuration { env: vec![("PATH".into(), d.path().join("own").to_string_lossy().into_owned())], ..all.clone() };
         let p = plan(&own, d.path(), &env).unwrap();
         assert_eq!((p.program, p.from), (d.path().join("own/go").into(), None));
-        let none = [("PATH".to_owned(), d.path().join("none").to_string_lossy().into_owned())];
+        let none = path(d.path().join("none"));
         assert_eq!(plan(&all, d.path(), &none).unwrap_err(), "Go is not on PATH. Install it, or set PATH in the environment of providers.gopls");
     }
 
@@ -530,7 +536,7 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let mut env = with_go(d.path());
         // The shell Lenz was started from stood in the link.
-        env.push(("PWD".into(), link.to_string_lossy().into_owned()));
+        env.vars.push(("PWD".into(), link.to_string_lossy().into_owned()));
         let tests = [Target { file: link.join("a_test.go"), line: None, framework: &GO_TEST, selector: Some(Selector::Package), lines: Vec::new() }];
         for root in [&real, &link] {
             let program = Configuration::new("x", &GO).with("package", Value::Text(".".into()));
@@ -645,14 +651,14 @@ mod tests {
         let none = root.join("none").to_string_lossy().into_owned();
         let mut env = with_go(root);
         let socket = Path::new("/run/1.sock");
-        let under = |c: &Configuration, env: &[(String, String)]| (DLV.start)(plan(c, root, env).unwrap(), root, socket);
+        let under = |c: &Configuration, env: &Env| under_server(&DLV, plan(c, root, env).unwrap(), root, socket);
         let list = |v: &[&str]| Value::List(v.iter().map(|a| (*a).to_owned()).collect());
         let flags = ["-ldflags", "-X main.v=it's 1"];
         let api = Configuration { args: vec!["-p".into(), "80".into()], ..Configuration::new("Api", &GO).with("package", Value::Text("./cmd/api".into())).with("build_args", list(&flags)) };
-        env.extend(["GOBIN", "GOPATH", "HOME"].map(|name| (name.to_owned(), none.clone())));
+        env.vars.extend(["GOBIN", "GOPATH", "HOME"].map(|name| (name.to_owned(), none.clone())));
         assert_eq!(under(&api, &env).unwrap_err(), "Debugging Go needs Delve: run go install github.com/go-delve/delve/cmd/dlv@latest");
         put(root, "gopath/bin/dlv", "#!/bin/sh\n");
-        env.push(("GOPATH".into(), format!("{none}:{}", root.join("gopath").display())));
+        env.vars.push(("GOPATH".into(), format!("{none}:{}", root.join("gopath").display())));
 
         let plan = under(&api, &env).unwrap();
         assert_eq!((plan.program.as_os_str(), plan.label.as_str(), plan.cwd.as_path()), (root.join("gopath/bin/dlv").as_os_str(), "Debug Api", root));
@@ -668,10 +674,10 @@ mod tests {
 
         let target = |file: &str, selector| Target { file: root.join(file), line: Some(3), framework: &GO_TEST, selector, lines: Vec::new() };
         let caret = test_plan(&[target("store/cart_test.go", Some(Selector::Method("TestTotal/two_prices".into())))], root, &env).unwrap();
-        let plan = (DLV.start)(caret, root, socket).unwrap();
+        let plan = under_server(&DLV, caret, root, socket).unwrap();
         assert_eq!(strings(&plan.args)[5..], ["--", "-test.v=test2json", "-test.count=1", "-test.run", "^TestTotal$/^two_prices$"]);
         let two = test_plan(&[target("store/cart_test.go", None), target("tax/tax_test.go", None)], root, &env).unwrap();
-        assert!((DLV.start)(two, root, socket).is_err());
+        assert!(under_server(&DLV, two, root, socket).is_err());
     }
 
     #[test]

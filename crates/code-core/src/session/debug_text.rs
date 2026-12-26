@@ -51,7 +51,7 @@ fn plain_start(value: &str, max: usize, tidy: bool) -> String {
 pub fn brief_value(value: &str, max: usize, tidy: bool) -> String {
     let plain = plain_start(value, max.saturating_add(1), tidy);
     if plain.chars().count() <= max { return plain }
-    let close = match plain.chars().next() { Some('"') => "\"", Some('[') => "]", Some('{') => "}", Some('#') if plain.starts_with("#<") => ">", _ => "" };
+    let close = match plain.chars().next() { Some('"') => "\"", Some('\'') => "'", Some('[') => "]", Some('(') => ")", Some('{') => "}", Some('#') if plain.starts_with("#<") => ">", _ => "" };
     let kept: String = plain.chars().take(max.saturating_sub(1 + close.len())).collect();
     format!("{}…{close}", kept.trim_end())
 }
@@ -64,9 +64,12 @@ pub fn shown_type<'a>(kind: Option<&'a str>, value: &str) -> Option<Cow<'a, str>
     let in_path = |c: char| c.is_alphanumeric() || "_.-~%+/".contains(c);
     let kind = if kind.contains('/') { Cow::Owned(kind.split_inclusive(|c| !in_path(c)).map(|name| name.rsplit_once('/').map_or(name, |(_, last)| last)).collect()) } else { Cow::Borrowed(kind) };
     let said = match &*kind {
-        "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" => true,
-        "Array" => value.starts_with('['),
-        "Hash" => value.starts_with('{'),
+        "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" | "str" | "float" | "NoneType" => true,
+        "Array" | "list" => value.starts_with('['),
+        "Hash" | "dict" => value.starts_with('{'),
+        "tuple" => value.starts_with('('),
+        // Python's own words for an object name its module too: `<shop.cart.Cart object at 0x7f00>`.
+        _ if value.starts_with('<') && value.split(' ').next().and_then(|name| name.rsplit(['.', '<']).next()) == Some(&*kind) => true,
         _ => value.strip_prefix("#<").unwrap_or(value).strip_prefix(&*kind).is_some_and(|v| !v.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
     };
     (!said).then_some(kind)
@@ -78,8 +81,8 @@ pub(super) fn is_number(value: &str) -> bool { value.parse::<f64>().is_ok() }
 /// The colour the editor gives a literal like `value`, or none (an object, a list).
 pub fn value_color(value: &str, p: &Palette) -> Option<u32> {
     match value {
-        "nil" | "true" | "false" => Some(p.syntax.keyword),
-        _ if value.starts_with(['"', ':']) => Some(p.syntax.string),
+        "nil" | "true" | "false" | "None" | "True" | "False" => Some(p.syntax.keyword),
+        _ if value.starts_with(['"', '\'', ':']) => Some(p.syntax.string),
         _ if is_number(value) => Some(p.syntax.number),
         _ => None,
     }
@@ -147,6 +150,28 @@ mod tests {
         }
         assert_eq!(shown_type(Some("example.com/shop/api/store.Level"), "Gold (1)").as_deref(), Some("store.Level"));
         assert_eq!(shown_type(Some(debug_core::FAILED), "could not find symbol value for nope"), None);
+    }
+
+    #[test]
+    fn python_values_are_shown_as_sent() {
+        assert_eq!(plain_value("{'a': 'x  y'}", false), "{'a': 'x  y'}");
+        assert_eq!(plain_value("<shop.cart.Cart object at 0x7fc397adde80>", false), "<shop.cart.Cart object at 0x7fc397adde80>");
+        assert_eq!((brief_value("'abcdefghij'", 8, false), brief_value("(1, 2, 3, 4)", 8, false)), ("'abcde…'".into(), "(1, 2,…)".into()));
+        let p = &lenz_content::theme::builtin_entries()[0].palette;
+        for (value, color) in [("None", Some(p.syntax.keyword)), ("True", Some(p.syntax.keyword)), ("'a'", Some(p.syntax.string)), ("3", Some(p.syntax.number)), ("[1]", None)] {
+            assert_eq!(value_color(value, p), color, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_python_type_shows_only_where_the_value_does_not_say_it() {
+        for (kind, value) in [("int", "1"), ("str", "'a'"), ("list", "[1]"), ("dict", "{'a': 1}"), ("bool", "True"), ("float", "1.5"), ("tuple", "(1,)"), ("NoneType", "None"),
+            ("Cart", "<shop.cart.Cart object at 0x7f00>"), ("Cart", "<shop.make.<locals>.Cart object at 0x7f00>"), ("Decimal", "Decimal('3.50')")] {
+            assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}");
+        }
+        for (kind, value) in [("Cart", "tea ×2"), ("Slow", "'slow'"), ("Cart", "<shop.cart.CartLine object at 0x7f00>")] {
+            assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind), "{kind} {value}");
+        }
     }
 
     #[test]

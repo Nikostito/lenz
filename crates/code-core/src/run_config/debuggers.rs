@@ -1,6 +1,6 @@
 //! The debuggers Lenz knows, by language: what each stops in, how it is started and what it is told.
 
-use std::{ops::Range, path::{Path, PathBuf}, time::Duration};
+use std::{ffi::OsString, ops::Range, path::{Path, PathBuf}, time::Duration};
 
 use lenz_content::highlight::{self, Language};
 
@@ -10,7 +10,7 @@ use crate::{session::PaneRow, test_run::Plan};
 /// The names a line of a language reads, in order, with their byte ranges.
 pub type Names = fn(&str) -> Vec<(Range<usize>, &str)>;
 
-/// One debugger, a Debug Adapter Protocol server Lenz starts with the program.
+/// One debugger, which speaks the Debug Adapter Protocol and which Lenz starts with the program.
 pub struct Debugger {
     pub adapter: debug_core::Adapter,
     /// The languages whose files take breakpoints; a click on a line number there sets one.
@@ -23,8 +23,6 @@ pub struct Debugger {
     pub always: &'static [&'static str],
     /// Runs scripts: a Command's program, and files whose name says no language (`bin/worker`).
     pub scripts: bool,
-    /// How long its socket may take to appear, while its program runs.
-    pub wait: Duration,
     pub names: Names,
     /// Of those, the ones no scope lists: they are asked for one by one.
     pub asked: fn(&str) -> bool,
@@ -38,8 +36,31 @@ pub struct Debugger {
     pub library: fn(&str) -> Option<String>,
     /// What Evaluate says after its own hint.
     pub hint: &'static str,
-    /// A plan under it, waiting for Lenz on the socket (last), in the opened folder.
-    pub start: fn(Plan, &Path, &Path) -> Result<Plan, String>,
+    pub way: Way,
+}
+
+/// How a program comes under its debugger.
+pub enum Way {
+    /// The debugger runs in the program's tab, starts the program there and serves on a socket of Lenz's.
+    Server {
+        /// How long the socket may take to appear, while its program runs.
+        wait: Duration,
+        /// A plan under it, waiting for Lenz on the socket (last), in the opened folder.
+        start: fn(Plan, &Path, &Path) -> Result<Plan, String>,
+    },
+    /// Lenz starts the debugger's adapter, which asks for the program's tab.
+    Adapter {
+        begin: fn(&Plan) -> Begin,
+        /// What helps against what it said (last) before it went without asking for a tab, when Lenz knows.
+        missing: fn(&Plan, &str) -> Option<String>,
+    },
+}
+
+/// An adapter's start for a plan: by the plan's program, in its folder.
+pub struct Begin {
+    pub args: Vec<OsString>,
+    /// What it is told of the program.
+    pub launch: serde_json::Value,
 }
 
 impl Debugger {
@@ -72,7 +93,6 @@ pub fn debugged(language: Option<Language>) -> bool {
 pub fn for_file(path: &Path, language: Option<Language>) -> Result<&'static Debugger, &'static str> {
     let language = language.or_else(|| highlight::detect(path, ""));
     all().find(|d| d.speaks(language) || d.template(path)).ok_or(match language {
-        Some(Language::Python) => "Lenz has no debugger for Python yet",
         Some(Language::Java) => "Lenz has no debugger for Java yet",
         Some(Language::Rust) => "Lenz has no debugger for Rust yet",
         Some(Language::JavaScript) => "Lenz has no debugger for JavaScript yet",
@@ -139,10 +159,17 @@ pub fn undebuggable(c: &Configuration, all: &Contents, found: &Found) -> Option<
     if all.configurations.iter().any(one) { None } else { Some("None of its configurations has a debugger") }
 }
 
+/// `plan` under `d`, which serves on `socket`.
+#[cfg(test)]
+pub(super) fn under_server(d: &Debugger, plan: Plan, root: &Path, socket: &Path) -> Result<Plan, String> {
+    let Way::Server { start, .. } = d.way else { panic!("{} serves on no socket", d.adapter.name) };
+    start(plan, root, socket)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{Found, go, ruby, COMMAND, find};
+    use super::super::{Found, go, python, ruby, COMMAND, find};
 
     #[test]
     fn a_file_belongs_to_the_debugger_of_its_language_or_says_why_to_none() {
@@ -150,7 +177,8 @@ mod tests {
         for p in ["a.rb", "Rakefile", "Gemfile", "config.ru", "lib/tasks/x.rake", "app/views/show.html.erb", "app/views/show.html.haml", "show.json.jbuilder", "feed.xml.builder", "show.html.slim", "show.html.arb", "show.json.rabl"] { assert_eq!(named(p), Ok("rdbg"), "{p}") }
         assert_eq!(for_file(Path::new("bin/worker"), Some(Language::Ruby)).map(|d| d.adapter.id), Ok("rdbg"), "read as Ruby by its first line");
         for p in ["main.go", "store/cart_test.go"] { assert_eq!(named(p), Ok("go"), "{p}") }
-        for (p, language) in [("a.py", "Python"), ("A.java", "Java"), ("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
+        assert_eq!(named("a.py"), Ok("debugpy"));
+        for (p, language) in [("A.java", "Java"), ("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
             assert_eq!(named(p), Err(&*format!("Lenz has no debugger for {language} yet")), "{p}");
         }
         for p in ["README.md", "notes.txt", "bin/worker"] { assert_eq!(named(p), Err("Lenz has no debugger for this kind of file"), "{p}") }
@@ -162,7 +190,8 @@ mod tests {
         for p in ["main.go", "README.md"] { assert!(!ruby::RDBG.takes(Path::new(p)), "{p}") }
         assert!(go::DLV.takes(Path::new("main.go")));
         for p in ["app/x.rb", "bin/worker", "show.html.erb", "go.mod"] { assert!(!go::DLV.takes(Path::new(p)), "{p}") }
-        assert_eq!(unused(Path::new("main.py")), Some("Lenz has no debugger for Python yet"));
+        assert!(python::DEBUGPY.takes(Path::new("main.py")) && !python::DEBUGPY.takes(Path::new("bin/worker")));
+        assert_eq!(unused(Path::new("Main.java")), Some("Lenz has no debugger for Java yet"));
     }
 
     #[test]
@@ -176,5 +205,6 @@ mod tests {
         assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go", "lib/a.rb"])).map(|d| d.adapter.id), Ok("rdbg"));
         assert_eq!(for_kind(&go::GO, &Found::default()).map(|d| d.adapter.id), Ok("go"));
         assert_eq!(for_kind(&ruby::RSPEC, &Found::default()).map(|d| d.adapter.id), Ok("rdbg"));
+        assert_eq!(for_kind(&python::PYTEST, &Found::default()).map(|d| d.adapter.id), Ok("debugpy"));
     }
 }
