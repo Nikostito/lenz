@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{DebugCommand, DebugMark, DialogCommand};
+use crate::session::{DebugCommand, DebugMark, DebugTab, DialogCommand, On, Running};
 use crate::terminal::Command as T;
 use serde_json::{Value, json};
 use std::io::BufReader;
@@ -161,9 +161,307 @@ fn run_starts_a_configuration_in_the_run_tab_and_reports_its_end() {
     assert_eq!(s.disabled(CommandId::StopLaunch), Some("Nothing is running"));
     assert_eq!(s.disabled(CommandId::Relaunch), None);
     std::fs::remove_file(d.path().join("ran")).unwrap();
-    s.dispatch(Command::Relaunch);
+    s.dispatch(Command::Relaunch(On::Focus));
     settle(&mut s, |s| s.state().messages.iter().filter(|m| m.starts_with("App ended")).count() == 2);
     assert!(d.path().join("ran").exists());
+}
+
+/// Command configurations, each running the shell script of its name in `bin/`.
+#[cfg(target_os = "linux")]
+fn project_running(root: &Path, programs: &[(&str, &str)]) -> Session {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    for (name, script) in programs {
+        std::fs::write(root.join("bin").join(name), format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(root.join("bin").join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    configure(root, &programs.iter().map(|(name, _)| (*name, "")).collect::<Vec<_>>());
+    let mut s = project_with(root, &[("app/x.rb", SCRIPT)], "app/x.rb");
+    let last = programs.last().unwrap().0;
+    wait(&mut s, "the configurations", |s| s.state().runs.has(last));
+    s
+}
+
+/// Writes run.toml: a command for each name, with its other lines.
+#[cfg(target_os = "linux")]
+fn configure(root: &Path, commands: &[(&str, &str)]) {
+    std::fs::create_dir_all(root.join(".lenz")).unwrap();
+    let text: String = commands.iter().map(|(name, more)| format!("[[configuration]]\nname = \"{name}\"\nkind = \"command\"\nprogram = \"bin/{name}\"\n{more}\n")).collect();
+    std::fs::write(root.join(crate::run_config::FILE), text).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String, bool)> {
+    s.state().terminal().view(crate::terminal::Panel::Run).tabs().map(|t| (t.id(), t.label().to_owned(), t.running())).collect()
+}
+
+/// Starts `name` and waits until its program runs.
+#[cfg(target_os = "linux")]
+fn start(s: &mut Session, name: &str) {
+    s.dispatch(Command::Launch { name: name.into(), debug: false });
+    wait(s, "the program to run", |s| run_tabs(s).iter().any(|(_, label, running)| label == name && *running));
+}
+
+#[cfg(target_os = "linux")]
+fn lines(file: &Path) -> Vec<String> {
+    std::fs::read_to_string(file).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn programs_run_beside_each_other_each_in_its_own_tab() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("api", "exec sleep 30"), ("web", "exec sleep 30")]);
+    assert_eq!((s.running("api"), s.running("web")), (None, None));
+    start(&mut s, "api");
+    start(&mut s, "web");
+    assert_eq!(run_tabs(&s).iter().map(|(_, label, running)| (label.as_str(), *running)).collect::<Vec<_>>(), [("api", true), ("web", true)]);
+    assert_eq!((s.running("api"), s.running("web")), (Some(Running::Runs), Some(Running::Runs)));
+    s.dispatch(Command::Launch { name: "api".into(), debug: false });
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("“api” is already running"));
+    assert_eq!(run_tabs(&s).len(), 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_ended_runs_again_in_its_own_tab() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("api", "true"), ("web", "exec sleep 30")]);
+    let ended = |n: usize| move |s: &Session| s.state().messages.iter().filter(|m| m.starts_with("api ended")).count() == n;
+    s.dispatch(Command::Launch { name: "api".into(), debug: false });
+    wait(&mut s, "its end", ended(1));
+    let tab = run_tabs(&s)[0].0;
+    start(&mut s, "web");
+    s.dispatch(Command::Launch { name: "api".into(), debug: false });
+    wait(&mut s, "its second end", ended(2));
+    assert_eq!(run_tabs(&s).iter().map(|(id, label, _)| (*id, label.as_str())).collect::<Vec<_>>()[0], (tab, "api"));
+    assert_eq!(run_tabs(&s).len(), 2);
+    // Restart Terminal on its tab is a run of it too.
+    s.dispatch(Command::Terminal(T::Activate(tab)));
+    s.dispatch(Command::Terminal(T::Restart));
+    assert_eq!(s.running("api"), Some(Running::Runs));
+    wait(&mut s, "its third end", ended(3));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_acts_on_what_it_is_shown_with_and_asks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("api", "exec sleep 30"), ("web", "exec sleep 30"), ("job", "exec sleep 30"), ("idle", "true")]);
+    for name in ["api", "web", "job"] { start(&mut s, name) }
+    let stops = |s: &mut Session, on: On, name: &str, left: &[&str]| {
+        assert_eq!(s.disabled_on(CommandId::StopLaunch, &on), None, "{on:?}");
+        s.dispatch(Command::StopLaunch(on));
+        assert!(s.state().terminal().prompt().is_none());
+        wait(s, "its end", |s| s.running(name).is_none());
+        for other in left { assert_eq!(s.running(other), Some(Running::Runs), "{other}") }
+    };
+    stops(&mut s, On::Named("api".into()), "api", &["web", "job"]);
+    assert_eq!(s.disabled_on(CommandId::StopLaunch, &On::Named("api".into())), Some("It is not running"));
+    s.dispatch(Command::StopLaunch(On::Named("api".into())));
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("It is not running"));
+    // The Run window's front tab, whatever the widget has.
+    s.dispatch(Command::SelectRunConfiguration("web".into()));
+    assert_eq!(s.state().terminal().view(crate::terminal::Panel::Run).active().unwrap().label(), "job");
+    stops(&mut s, On::Tab, "job", &["web"]);
+    s.dispatch(Command::SelectRunConfiguration("idle".into()));
+    assert_eq!(s.disabled_on(CommandId::StopLaunch, &On::Chosen), Some("It is not running"));
+    s.dispatch(Command::SelectRunConfiguration("web".into()));
+    stops(&mut s, On::Chosen, "web", &[]);
+    assert_eq!(s.disabled(CommandId::StopLaunch), Some("Nothing is running"));
+    // One stopped before its program even started ends too.
+    s.dispatch(Command::Launch { name: "api".into(), debug: false });
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "its end", |s| s.running("api").is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_from_a_key_means_the_focused_program_then_the_widgets_then_the_only_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("api", "exec sleep 30"), ("web", "exec sleep 30"), ("job", "exec sleep 30"), ("idle", "true")]);
+    for name in ["api", "web", "job"] { start(&mut s, name) }
+    assert!(!s.state().terminal().focused(), "the keys stay in the editor");
+    s.dispatch(Command::StopLaunch(On::Focus));
+    wait(&mut s, "the widget's program to end", |s| s.running("job").is_none());
+    s.dispatch(Command::SelectRunConfiguration("idle".into()));
+    let several = "Several programs are running: stop one in its tab, or in the run widget's list";
+    assert_eq!(s.disabled(CommandId::StopLaunch), Some(several));
+    s.dispatch(Command::StopLaunch(On::Focus));
+    assert_eq!(s.state().messages.last().map(String::as_str), Some(several));
+    // The keys in web's tab.
+    let web = run_tabs(&s)[1].0;
+    s.dispatch(Command::Terminal(T::Activate(web)));
+    assert_eq!(s.disabled(CommandId::StopLaunch), None);
+    s.dispatch(Command::StopLaunch(On::Focus));
+    wait(&mut s, "the focused program to end", |s| s.running("web").is_none());
+    assert_eq!(s.running("api"), Some(Running::Runs));
+    // One left, which the list no longer has.
+    s.dispatch(Command::Terminal(T::Focus(false)));
+    configure(d.path(), &[("idle", "")]);
+    s.reread_runs();
+    s.dispatch(Command::StopLaunch(On::Focus));
+    wait(&mut s, "the last to end", |s| s.disabled(CommandId::StopLaunch) == Some("Nothing is running"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_run_widget_and_its_list_show_each_programs_state() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("api", "exec sleep 30"), ("web", "exec sleep 30")]);
+    start(&mut s, "api");
+    s.dispatch(Command::SelectRunConfiguration("web".into()));
+    // Only the chosen one's program gives the widget its Stop.
+    let widget = s.run_widget();
+    assert_eq!((widget.name.as_deref(), widget.running), (Some("web"), None));
+    assert_eq!(widget.buttons, [CommandId::RunSelectedConfiguration, CommandId::DebugSelectedConfiguration]);
+    let row = |s: &Session, name: &str| s.state().navigation().unwrap().rows.iter().position(|r| r.label == name).unwrap();
+    for scope in [crate::navigation::Scope::Run, crate::navigation::Scope::Configurations] {
+        s.dispatch(Command::SearchEverywhere { scope, query: String::new() });
+        let rows = &s.state().navigation().unwrap().rows;
+        assert_eq!(rows[row(&s, "api")].running, Some(Running::Runs));
+        assert!(rows[row(&s, "api")].detail.starts_with("running · "), "{:?}", rows[row(&s, "api")]);
+        assert_eq!(rows[row(&s, "web")].running, None);
+    }
+    // Stop on its row; the open list follows.
+    let revision = s.state().navigation().unwrap().revision;
+    assert!(s.navigation_stop(revision, row(&s, "web")).is_none() && s.navigation_stop(revision + 1, row(&s, "api")).is_none());
+    let stop = s.navigation_stop(revision, row(&s, "api")).expect("Stop on a running row");
+    s.dispatch(stop);
+    wait(&mut s, "the row without its state", |s| s.state().navigation().unwrap().rows.iter().all(|r| r.running.is_none() && !r.detail.contains("running")));
+    s.dispatch(Command::CloseSearchEverywhere);
+    start(&mut s, "web");
+    let widget = s.run_widget();
+    assert_eq!(widget.running, Some(Running::Runs));
+    assert_eq!(widget.buttons, [CommandId::Relaunch, CommandId::DebugSelectedConfiguration, CommandId::StopLaunch]);
+    for id in [CommandId::RunSelectedConfiguration, CommandId::DebugSelectedConfiguration] { assert_eq!(s.disabled(id), Some("It is already running")) }
+    // Its keys: a shell keeps Rerun's, the Run window does not.
+    s.dispatch(Command::Terminal(T::Show(crate::terminal::Panel::Shells)));
+    assert!(!s.passes_terminal(CommandId::Relaunch));
+    s.dispatch(Command::Terminal(T::Show(crate::terminal::Panel::Run)));
+    assert!(s.passes_terminal(CommandId::Relaunch));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rerun_stops_the_program_first_and_starts_it_once() {
+    let d = tempfile::tempdir().unwrap();
+    let starts = d.path().join("starts");
+    let mut s = project_running(d.path(), &[("api", "echo x >> starts\nexec sleep 30"), ("web", "exec sleep 30")]);
+    assert_eq!(s.disabled(CommandId::Relaunch), Some("Nothing was run yet"));
+    start(&mut s, "api");
+    wait(&mut s, "its first line", |_| lines(&starts).len() == 1);
+    start(&mut s, "web");
+    for _ in 0..2 { s.dispatch(Command::Relaunch(On::Named("api".into()))); }
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Restarting api…"));
+    assert_eq!(s.running("api"), Some(Running::Runs), "until it runs again");
+    wait(&mut s, "its second start", |s| lines(&starts).len() == 2 && run_tabs(s)[0].2);
+    assert_eq!(run_tabs(&s).iter().map(|(_, label, running)| (label.as_str(), *running)).collect::<Vec<_>>(), [("api", true), ("web", true)]);
+    assert_eq!(s.state().run_selected(), Some("web"), "the widget keeps its choice");
+    // A tab closed while its program stops for a rerun: it does not come back.
+    let api = run_tabs(&s)[0].0;
+    s.dispatch(Command::Relaunch(On::Named("api".into())));
+    s.dispatch(Command::Terminal(T::Activate(api)));
+    s.dispatch(Command::Terminal(T::Close));
+    wait(&mut s, "its end", |s| s.running("api").is_none());
+    assert_eq!((lines(&starts).len(), run_tabs(&s).len()), (2, 1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rerun_runs_the_configuration_as_it_is_now() {
+    let d = tempfile::tempdir().unwrap();
+    let ran = d.path().join("ran");
+    let mut s = project_running(d.path(), &[("api", "echo \"ran $*\" >> ran\nexec sleep 30")]);
+    start(&mut s, "api");
+    wait(&mut s, "its first line", |_| lines(&ran).len() == 1);
+    configure(d.path(), &[("api", "args = [\"--new\"]")]);
+    s.dispatch(Command::Relaunch(On::Tab));
+    wait(&mut s, "its second line", |_| lines(&ran).len() == 2);
+    configure(d.path(), &[("other", "")]);
+    s.dispatch(Command::Relaunch(On::Focus));
+    wait(&mut s, "its third line", |_| lines(&ran).len() == 3);
+    assert_eq!(lines(&ran), ["ran ", "ran --new", "ran --new"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn another_folder_with_the_same_names_starts_its_own_programs() {
+    let d = tempfile::tempdir().unwrap();
+    let (one, two) = (d.path().join("one"), d.path().join("two"));
+    let script = "echo x >> starts\nexec sleep 30";
+    project_running(&two, &[("app", script)]);
+    let mut s = project_running(&one, &[("app", script)]);
+    start(&mut s, "app");
+    s.dispatch(Command::OpenRoot(two.clone()));
+    wait(&mut s, "the other folder's configurations", |s| s.state().runs.has("app"));
+    assert_eq!(s.running("app"), None);
+    assert_eq!(s.disabled_on(CommandId::Relaunch, &On::Tab), Some("It belongs to another folder: open that folder to run it again"));
+    s.dispatch(Command::Launch { name: "app".into(), debug: false });
+    wait(&mut s, "both to run", |s| lines(&two.join("starts")).len() == 1 && run_tabs(s).iter().filter(|t| t.2).count() == 2);
+    assert_eq!(s.running("app"), Some(Running::Runs));
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "this folder's to end", |s| s.running("app").is_none());
+    s.dispatch(Command::OpenRoot(one.clone()));
+    wait(&mut s, "the first folder's configurations", |s| s.state().runs.has("app"));
+    assert_eq!((s.running("app"), lines(&one.join("starts")).len()), (Some(Running::Runs), 1));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rerun_still_waiting_does_not_go_on_in_another_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let (one, two) = (d.path().join("one"), d.path().join("two"));
+    let script = "echo x >> starts\ntrap '' HUP\nsleep 30";
+    project_running(&two, &[("app", script)]);
+    let mut s = project_running(&one, &[("app", script)]);
+    start(&mut s, "app");
+    wait(&mut s, "its start", |_| lines(&one.join("starts")).len() == 1);
+    s.dispatch(Command::Relaunch(On::Tab));
+    s.dispatch(Command::OpenRoot(two.clone()));
+    wait(&mut s, "the end", |s| said(s).starts_with("app ended"));
+    wait(&mut s, "the other folder's configurations", |s| s.state().runs.has("app"));
+    assert_eq!((lines(&one.join("starts")).len(), lines(&two.join("starts")).len(), run_tabs(&s).iter().filter(|t| t.2).count()), (1, 0, 0));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compound_run_again_while_its_programs_stop_starts_each_once() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let script = |name: &str| format!("echo x >> {name}.starts\ntrap '' HUP\nsleep 30");
+    let (api, web) = (script("api"), script("web"));
+    let mut s = project_running(&root, &[("api", &api), ("web", &web)]);
+    add_compounds(&mut s, &root, &[("All", &["api", "web"])]);
+    s.dispatch(Command::Launch { name: "All".into(), debug: false });
+    let starts = || (lines(&root.join("api.starts")).len(), lines(&root.join("web.starts")).len());
+    wait(&mut s, "both to run", |_| starts() == (1, 1));
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    for _ in 0..2 {
+        s.dispatch(Command::Relaunch(On::Chosen));
+        assert_eq!(said(&s), "restarting api · restarting web");
+    }
+    wait(&mut s, "both to run again", |_| starts() == (2, 2));
+    settle(&mut s, |s| run_tabs(s).iter().all(|t| t.2));
+    assert_eq!(starts(), (2, 2));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_stop_ends_a_program_whose_debugger_does_not_answer() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let socket = start_debugged(&mut s, "A");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let _silent = listener.accept().unwrap();
+    wait(&mut s, "the program and the connection", |s| run_tabs(s)[0].2 && s.state().debug().is_some_and(|d| d.debugger.console().any(|l| l.text == "Connected")));
+    // Rerun waits for its end; Stop, pressed when nothing happens, ends it.
+    s.dispatch(Command::Relaunch(On::Session));
+    s.dispatch(Command::Relaunch(On::Session));
+    assert!(run_tabs(&s)[0].2, "asking twice to run it again does not kill it");
+    s.dispatch(Command::StopLaunch(On::Session));
+    wait(&mut s, "its end", |s| s.running("A").is_none() && !run_tabs(s)[0].2);
 }
 
 #[cfg(target_os = "linux")]
@@ -279,13 +577,11 @@ fn debug_connects_stops_at_a_breakpoint_opens_its_line_and_steps_evaluates_and_s
     assert!(console(&s).contains(&"a + 1".to_owned()));
     assert!(s.state().messages.iter().any(|m| m == "a + 1 = 2"), "the answer is said where it shows: {:?}", s.state().messages);
 
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
     adapter.join().unwrap();
-    // The stand-in rdbg does not end its program as the real one does: Stop again stops the tab, which asks.
-    s.dispatch(Command::StopLaunch);
-    let ticket = s.state().terminal().prompt().unwrap().ticket;
-    s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
+    // The stand-in rdbg does not end its program as the real one does: Stop again stops its tab.
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
     assert!(s.state().debug_marks(tab, 0..10).iter().all(|(_, m)| matches!(m, DebugMark::Breakpoint { .. })));
 }
@@ -371,7 +667,8 @@ struct AutoAdapter {
 
 #[cfg(target_os = "linux")]
 impl AutoAdapter {
-    fn serve(socket: PathBuf, file: PathBuf) -> Self {
+    /// `verified`: whether it sets the breakpoints it is given.
+    fn serve(socket: PathBuf, file: PathBuf, verified: bool) -> Self {
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (stops, told) = std::sync::mpsc::channel::<u32>();
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -402,7 +699,7 @@ impl AutoAdapter {
                     "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": file}}], "totalFrames": 1}),
                     "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),
                     "variables" => json!({"variables": [{"name": "a", "value": "1", "type": "Integer", "variablesReference": 0}]}),
-                    "setBreakpoints" => json!({"breakpoints": r["arguments"]["breakpoints"].as_array().unwrap().iter().map(|b| json!({"verified": true, "line": b["line"]})).collect::<Vec<_>>()}),
+                    "setBreakpoints" => json!({"breakpoints": r["arguments"]["breakpoints"].as_array().unwrap().iter().map(|b| json!({"verified": verified, "line": b["line"]})).collect::<Vec<_>>()}),
                     "evaluate" => json!({"result": format!("#<{}>", r["arguments"]["expression"].as_str().unwrap()), "type": "Object", "variablesReference": if r["arguments"]["expression"].as_str().unwrap().starts_with("user") { 7 } else { 0 }}),
                     "disconnect" => { a.reply(&r, Value::Null); a.send(json!({"type": "event", "event": "terminated"})); return }
                     _ => Value::Null,
@@ -434,7 +731,7 @@ fn run_to_cursor_continues_to_the_caret_line_and_lifts_its_breakpoint_at_the_nex
     s.dispatch(Command::Launch { name: "App".into(), debug: true });
     let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let socket = PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap());
-    let adapter = AutoAdapter::serve(socket, file.clone());
+    let adapter = AutoAdapter::serve(socket, file.clone(), true);
     wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
     assert_eq!(s.disabled(CommandId::RunToCursor), Some("The program is not stopped in the debugger"));
     adapter.stops.send(2).unwrap();
@@ -448,10 +745,9 @@ fn run_to_cursor_continues_to_the_caret_line_and_lifts_its_breakpoint_at_the_nex
     wait(&mut s, "the stop at line 4", |s| at_line(s, 3));
     wait(&mut s, "the breakpoint lifted", |_| adapter.breakpoint_lines().last() == Some(&vec![2]));
     assert_eq!(s.state().breakpoints().all().len(), 1, "the user's breakpoints are unchanged");
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
-    s.dispatch(Command::StopLaunch);
-    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
 }
 
@@ -529,7 +825,7 @@ fn another_thread_is_chosen_from_the_debug_view_and_shows_its_frames_and_line() 
     s.dispatch(Command::Launch { name: "App".into(), debug: true });
     let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let socket = PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap());
-    let adapter = AutoAdapter::serve(socket, file.clone());
+    let adapter = AutoAdapter::serve(socket, file.clone(), true);
     wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
     assert_eq!(s.disabled(CommandId::SelectThread), Some("The program is not stopped in the debugger"));
     adapter.stops.send(2).unwrap();
@@ -549,10 +845,9 @@ fn another_thread_is_chosen_from_the_debug_view_and_shows_its_frames_and_line() 
     wait(&mut s, "the step", |_| adapter.commands().iter().any(|c| c == "next"));
     let next = adapter.requests.lock().unwrap().iter().rev().find(|r| r["command"] == "next").cloned().unwrap();
     assert_eq!(next["arguments"]["threadId"], 2);
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
-    s.dispatch(Command::StopLaunch);
-    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
 }
 
@@ -566,7 +861,7 @@ fn values_show_on_hover_inline_and_on_the_caret_line_and_the_option_hides_them()
     s.dispatch(Command::Launch { name: "App".into(), debug: true });
     let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let socket = PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap());
-    let adapter = AutoAdapter::serve(socket, file.clone());
+    let adapter = AutoAdapter::serve(socket, file.clone(), true);
     wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
     let tab = s.state().active().unwrap().id();
     adapter.stops.send(2).unwrap();
@@ -615,12 +910,11 @@ fn values_show_on_hover_inline_and_on_the_caret_line_and_the_option_hides_them()
     assert!(s.state().documentation().is_some());
     s.dispatch(Command::Debug(DebugCommand::Step(debug_core::Step::Over)));
     wait(&mut s, "the step", |_| adapter.commands().iter().any(|c| c == "next"));
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
     assert!(s.state().documentation().is_none());
     assert_eq!(s.state().inline_debug_values(tab, 1), None);
-    s.dispatch(Command::StopLaunch);
-    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
 }
 
@@ -852,7 +1146,7 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
     let shown = |s: &Session| dialog(s).choices().iter().map(|c| (c.heading, c.label())).collect::<Vec<_>>();
     let ruby = ["Rails server", "Rails console", "Rake task", "Ruby script", "RSpec", "Minitest"];
     let mut expected = vec![(Some("In this project"), "Rails server · backend".to_owned()), (None, "Rails console · backend".to_owned())];
-    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Other"), "Command".to_owned())]).collect();
+    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
     expected.extend(all.iter().cloned());
     assert_eq!(shown(&s), expected);
     assert!(dialog(&s).offers_import());
@@ -919,7 +1213,7 @@ fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
     }
     s.dispatch(Command::Launch { name: "App".into(), debug: true });
     let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let adapter = AutoAdapter::serve(PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap()), root.join("app/x.rb"));
+    let adapter = AutoAdapter::serve(PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap()), root.join("app/x.rb"), true);
     wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
     let sent = || {
         let mut files: Vec<String> = adapter.requests.lock().unwrap().iter().filter(|r| r["command"] == "setBreakpoints")
@@ -939,11 +1233,10 @@ fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
     assert_eq!(s.state().breakpoints().all().len(), 3, "no new one there");
     s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
     assert!(s.state().breakpoints().all().len() == 2 && !s.state().has_debug_column(tab));
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
     assert_eq!(sent(), ["app/x.rb", "bin/worker"], "nor was the removal sent");
-    s.dispatch(Command::StopLaunch);
-    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
 }
 
@@ -1057,7 +1350,7 @@ fn rubymine_configurations_are_imported_once_and_the_rest_are_explained() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_evaluate_line_answers_as_a_tree_and_watches_join_the_variables() {
-    use crate::session::{DebugTab, PaneRow, VarSource};
+    use crate::session::{PaneRow, VarSource};
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
     let mut s = project_with_fake_rdbg(&root);
@@ -1065,7 +1358,7 @@ fn the_evaluate_line_answers_as_a_tree_and_watches_join_the_variables() {
     s.dispatch(Command::Launch { name: "App".into(), debug: true });
     let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let socket = PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap());
-    let adapter = AutoAdapter::serve(socket, file.clone());
+    let adapter = AutoAdapter::serve(socket, file.clone(), true);
     wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
     adapter.stops.send(2).unwrap();
     wait(&mut s, "the locals", |s| s.state().debug().is_some_and(|d| d.debugger.local("a").is_some()));
@@ -1105,10 +1398,9 @@ fn the_evaluate_line_answers_as_a_tree_and_watches_join_the_variables() {
     s.dispatch(Command::Select(Selection { anchor: line1.start + 4, head: line1.start + 4 }));
     s.dispatch(Command::Debug(DebugCommand::OpenEvaluate));
     assert_eq!(s.state().evaluate_window().unwrap().text, "user_of = ->(x) { x }\nuser_of.(1)", "what it held before, with no name at the caret");
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
-    s.dispatch(Command::StopLaunch);
-    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
 }
 
@@ -1277,10 +1569,9 @@ fn programs_run_apart_from_the_shells_and_the_terminal_run_and_debug_windows_tak
     // Its button again hides it.
     s.dispatch(Command::ToggleToolWindow(ToolWindow::Debug));
     assert!(!s.state().debug_window_shown() && bottom(&s) == [false, false, false]);
-    s.dispatch(Command::StopLaunch);
+    s.dispatch(Command::StopLaunch(On::Focus));
     wait(&mut s, "the debugger's end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
-    s.dispatch(Command::StopLaunch);
-    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    s.dispatch(Command::StopLaunch(On::Focus));
     settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
     // A plain Run reuses the Run tab, apart from the debugger: the Run panel shows at the bottom and the Debug window
     // gives way; Run appears among the stripe's buttons.
@@ -1342,4 +1633,594 @@ fn a_variables_expression_reads_it_from_its_parents_and_its_menu_copies_watches_
     let evaluate = run(&mut s, CommandId::EvaluateDebugValue);
     s.dispatch(evaluate);
     assert_eq!(s.state().evaluate_window().map(|w| w.text.as_str()), Some("zz3"), "the Evaluate window opens with it, evaluated");
+}
+
+/// Programs `A` and `B`, which a stand-in debug gem debugs, and `C`; `app/x.rb` is open, `lib/y.rb` is there too.
+#[cfg(target_os = "linux")]
+fn project_debugging(root: &Path) -> Session {
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("lib/y.rb"), SCRIPT).unwrap();
+    let s = project_running(root, &["rdbg", "A", "B", "C"].map(|name| (name, "exec sleep 30")));
+    let env = format!("env = {{ PATH = \"{}:{}\" }}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+    configure(root, &[("A", &env), ("B", &env), ("C", "")]);
+    s
+}
+
+/// Starts `name` under the debugger, which is asked to listen at the socket returned.
+#[cfg(target_os = "linux")]
+fn start_debugged(s: &mut Session, name: &str) -> PathBuf {
+    s.dispatch(Command::Launch { name: name.into(), debug: true });
+    let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap())
+}
+
+/// Debugs `name`, whose stand-in debugger stops in `file`, and waits until it runs.
+#[cfg(target_os = "linux")]
+fn debug(s: &mut Session, name: &str, file: &Path, verified: bool) -> AutoAdapter {
+    let socket = start_debugged(s, name);
+    let adapter = AutoAdapter::serve(socket, file.to_owned(), verified);
+    wait(s, "the configuration", |s| s.state().debug().is_some_and(|d| d.label == name && *d.debugger.status() == debug_core::Status::Running));
+    adapter
+}
+
+/// Each debugged program, whether it is paused, and whether it is the one shown.
+#[cfg(target_os = "linux")]
+fn debugged(s: &Session) -> Vec<(String, bool, bool)> {
+    s.state().debug_sessions().into_iter().map(|r| (r.label, r.running == Some(Running::Paused), r.shown)).collect()
+}
+
+fn session_of(s: &Session, name: &str) -> u64 {
+    s.state().debug_sessions().iter().find(|r| r.label == name).unwrap().id
+}
+
+/// Whether the active file is `file` with the caret on its 1-based `line`.
+#[cfg(target_os = "linux")]
+fn at(s: &Session, file: &Path, line: usize) -> bool {
+    s.state().active().is_some_and(|t| t.source == file && s.caret_line(t) == Some(line - 1))
+}
+
+#[cfg(target_os = "linux")]
+fn said(s: &Session) -> &str {
+    s.state().messages.last().map_or("", String::as_str)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_whose_debugger_is_slow_to_start_loses_nothing_while_another_stops() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let (x, y) = (root.join("app/x.rb"), root.join("lib/y.rb"));
+    open_file(&mut s, &y);
+    s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    let a = debug(&mut s, "A", &x, true);
+    let socket = start_debugged(&mut s, "B");
+    // B's debugger does not listen yet; A's stop makes Lenz and A's talk.
+    a.stops.send(2).unwrap();
+    wait(&mut s, "A's stop", |s| at(s, &x, 2));
+    let b = AutoAdapter::serve(socket, y, true);
+    wait(&mut s, "B's configuration", |_| b.commands().iter().any(|c| c == "configurationDone"));
+    assert_eq!((b.commands()[0].as_str(), b.breakpoint_lines()), ("initialize", vec![vec![3]]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_programs_are_debugged_at_once_each_stopping_at_its_own_breakpoint() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let (x, y) = (root.join("app/x.rb"), root.join("lib/y.rb"));
+    s.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    open_file(&mut s, &y);
+    s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    let (a, b) = (debug(&mut s, "A", &x, true), debug(&mut s, "B", &y, true));
+    for adapter in [&a, &b] {
+        let mut lines = adapter.breakpoint_lines();
+        lines.sort();
+        assert_eq!(lines, [[2], [3]], "each has the breakpoints of both files");
+    }
+    let variables = |s: &Session| s.state().debug().is_some_and(|d| !d.debugger.variable_rows().is_empty());
+    a.stops.send(2).unwrap();
+    wait(&mut s, "A's stop", |s| at(s, &x, 2) && variables(s));
+    assert_eq!(debugged(&s), [("A".into(), true, true), ("B".into(), false, false)]);
+    s.dispatch(Command::Debug(DebugCommand::AddWatch("a_only".into())));
+    // While the shown one is paused, another's stop is only said.
+    b.stops.send(3).unwrap();
+    wait(&mut s, "B's stop", |s| said(s) == "“B” is paused at lib/y.rb:3");
+    assert_eq!(debugged(&s), [("A".into(), true, true), ("B".into(), true, false)]);
+    assert!(at(&s, &x, 2));
+    assert_eq!((s.running("A"), s.running("B")), (Some(Running::Paused), Some(Running::Paused)));
+    let row = &s.state().debug_sessions()[1];
+    assert_eq!((row.title.as_str(), row.place.as_str()), ("Paused at a breakpoint", "<main> · y.rb:3"));
+
+    s.dispatch(Command::Debug(DebugCommand::ShowSession(session_of(&s, "B"))));
+    wait(&mut s, "B's line and variables", |s| at(s, &y, 3) && variables(s));
+    let shown = s.state().debug().unwrap();
+    assert_eq!((shown.label.as_str(), shown.debugger.watches().len()), ("B", 0), "A's watches are A's");
+    s.dispatch(Command::Debug(DebugCommand::Resume));
+    wait(&mut s, "the continue", |_| b.commands().iter().any(|c| c == "continue"));
+    assert!(!a.commands().iter().any(|c| c == "continue"));
+    assert_eq!(debugged(&s), [("A".into(), true, false), ("B".into(), false, true)]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_comes_forward_while_the_shown_program_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let (x, y) = (root.join("app/x.rb"), root.join("lib/y.rb"));
+    let (a, b) = (debug(&mut s, "A", &x, true), debug(&mut s, "B", &y, true));
+    a.stops.send(2).unwrap();
+    wait(&mut s, "A's stop", |s| at(s, &x, 2));
+    s.dispatch(Command::Debug(DebugCommand::Step(debug_core::Step::Over)));
+    b.stops.send(3).unwrap();
+    wait(&mut s, "B's stop", |s| at(s, &y, 3));
+    assert_eq!(debugged(&s), [("A".into(), false, false), ("B".into(), true, true)]);
+    let attention = s.state().debug_attention();
+    a.stops.send(3).unwrap();
+    wait(&mut s, "the step's end", |s| said(s) == "“A” is paused at app/x.rb:3");
+    assert_eq!(debugged(&s), [("A".into(), true, false), ("B".into(), true, true)]);
+    assert!(at(&s, &y, 3) && s.state().debug_attention() == attention);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_stops_on_the_same_line_again_comes_forward_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let (x, y) = (root.join("app/x.rb"), root.join("lib/y.rb"));
+    let a = debug(&mut s, "A", &x, true);
+    a.stops.send(2).unwrap();
+    wait(&mut s, "the stop", |s| at(s, &x, 2));
+    s.dispatch(Command::Debug(DebugCommand::Resume));
+    open_file(&mut s, &y);
+    let attention = s.state().debug_attention();
+    a.stops.send(2).unwrap();
+    wait(&mut s, "the same stop", |s| at(s, &x, 2));
+    assert_eq!(s.state().debug_attention(), attention + 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_breakpoint_is_set_when_any_running_program_has_set_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let x = root.join("app/x.rb");
+    s.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    let tab = s.state().active().unwrap().id();
+    let verified = |s: &Session| match s.state().debug_marks(tab, 0..9)[..] { [(1, DebugMark::Breakpoint { verified, .. })] => verified, ref other => panic!("{other:?}") };
+    let _a = debug(&mut s, "A", &x, false);
+    wait(&mut s, "A's answer", |s| verified(s) == Some(false));
+    let _b = debug(&mut s, "B", &x, true);
+    wait(&mut s, "B's answer", |s| verified(s) == Some(true));
+    s.dispatch(Command::StopLaunch(On::Session));
+    wait(&mut s, "B's end", |s| *s.state().debug().unwrap().debugger.status() == debug_core::Status::Ended);
+    assert_eq!(verified(&s), Some(false));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn muting_exceptions_and_changed_breakpoints_reach_every_program() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let x = root.join("app/x.rb");
+    s.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    let both = [debug(&mut s, "A", &x, true), debug(&mut s, "B", &x, true)];
+    let toggle = |s: &mut Session, id: CommandId| match s.action(id) { crate::actions::CatalogAction::Command(c) => { s.dispatch(c); } other => panic!("{other:?}") };
+    let filters = |a: &AutoAdapter| a.requests.lock().unwrap().iter().rev().find(|r| r["command"] == "setExceptionBreakpoints").map(|r| r["arguments"]["filters"].as_array().unwrap().len());
+    let lines = |a: &AutoAdapter| a.breakpoint_lines().last().cloned();
+    s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    wait(&mut s, "the new breakpoint", |_| both.iter().all(|a| lines(a) == Some(vec![2, 3])));
+    let before = both.each_ref().map(filters);
+    toggle(&mut s, CommandId::StopOnExceptions);
+    wait(&mut s, "the exceptions", |_| both.iter().zip(before).all(|(a, before)| filters(a) != before));
+    toggle(&mut s, CommandId::MuteBreakpoints);
+    wait(&mut s, "the silence", |_| both.iter().all(|a| lines(a) == Some(vec![]) && filters(a) == Some(0)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn run_to_cursor_in_one_program_is_not_lifted_by_the_others_stop() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let (x, y) = (root.join("app/x.rb"), root.join("lib/y.rb"));
+    s.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    let (a, b) = (debug(&mut s, "A", &x, true), debug(&mut s, "B", &y, true));
+    let last = |a: &AutoAdapter| a.breakpoint_lines().last().cloned().unwrap_or_default();
+    a.stops.send(2).unwrap();
+    wait(&mut s, "A's stop", |s| at(s, &x, 2));
+    caret_to(&mut s, 3);
+    s.dispatch(Command::Debug(DebugCommand::RunToCursor));
+    wait(&mut s, "the continue", |_| last(&a) == [2, 4] && a.commands().iter().any(|c| c == "continue"));
+    assert_eq!(last(&b), [2], "the line is A's alone");
+    b.stops.send(1).unwrap();
+    wait(&mut s, "B's stop", |s| at(s, &y, 1));
+    // A breakpoint set meanwhile goes with it.
+    open_file(&mut s, &x);
+    s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
+    wait(&mut s, "the new breakpoint", |_| last(&a) == [1, 2, 4] && last(&b) == [1, 2]);
+    a.stops.send(4).unwrap();
+    wait(&mut s, "the breakpoint lifted", |_| last(&a) == [1, 2]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn each_program_shows_its_own_output_and_its_run_tab_goes_to_it() {
+    use crate::{session::ToolWindow, terminal::Panel};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let x = root.join("app/x.rb");
+    let run = |s: &Session| s.state().tool_windows().into_iter().find(|(t, _)| *t == ToolWindow::Run).map(|(_, shown)| shown);
+    let front = |s: &Session| s.state().terminal().view(Panel::Run).active().unwrap().label().to_owned();
+    let output = |s: &Session| s.state().debug_window_shown() && s.state().run_hosted() && !s.state().bottom_panels(true)[Panel::Run as usize];
+    let (_a, _b) = (debug(&mut s, "A", &x, true), debug(&mut s, "B", &x, true));
+    assert_eq!((run(&s), front(&s).as_str()), (None, "Debug B"), "every program is debugged");
+    start(&mut s, "C");
+    assert_eq!((run(&s), s.state().debug_window_shown()), (Some(true), false));
+    // The Debug window's own button: its program's output is there again.
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Debug));
+    assert!(output(&s) && front(&s) == "Debug B");
+    s.dispatch(Command::Debug(DebugCommand::ShowSession(session_of(&s, "A"))));
+    assert!(output(&s) && front(&s) == "Debug A");
+    let tab = run_tabs(&s)[1].0;
+    s.dispatch(Command::Terminal(T::Activate(tab)));
+    let shown = s.state().debug().unwrap();
+    assert_eq!((shown.label.as_str(), shown.tab), ("B", DebugTab::Output));
+    assert!(output(&s) && front(&s) == "Debug B");
+    assert_eq!(run(&s), Some(false));
+    s.dispatch(Command::ToggleToolWindow(ToolWindow::Run));
+    assert_eq!((run(&s), front(&s).as_str(), s.state().debug_window_shown()), (Some(true), "C", false));
+    // The tab beside it is a debugged program's: closing C's goes there.
+    s.dispatch(Command::StopLaunch(On::Named("C".into())));
+    settle(&mut s, |s| s.running("C").is_none());
+    s.dispatch(Command::Terminal(T::Close));
+    assert_eq!(run(&s), None);
+    assert!(output(&s) && front(&s) == "Debug B");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_in_the_debug_window_ends_the_program_it_shows() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let x = root.join("app/x.rb");
+    let (a, b) = (debug(&mut s, "A", &x, true), debug(&mut s, "B", &x, true));
+    s.dispatch(Command::Debug(DebugCommand::ShowSession(session_of(&s, "A"))));
+    s.dispatch(Command::StopLaunch(On::Session));
+    wait(&mut s, "A's end", |s| *s.state().debug().unwrap().debugger.status() == debug_core::Status::Ended);
+    assert!(a.commands().iter().any(|c| c == "disconnect") && !b.commands().iter().any(|c| c == "disconnect"));
+    // The stand-in rdbg does not end its program as the real one does: Stop again stops its tab.
+    s.dispatch(Command::StopLaunch(On::Session));
+    settle(&mut s, |s| s.running("A").is_none());
+    assert_eq!(s.running("B"), Some(Running::Debugged));
+    let shown = s.state().debug().unwrap();
+    assert!(shown.label == "A" && shown.debugger.console().any(|l| l.text.contains("Stopping the program")), "it can still be read");
+    let _a = debug(&mut s, "A", &x, true);
+    assert_eq!(debugged(&s), [("B".into(), false, false), ("A".into(), false, true)], "the next Debug drops the one that ended");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_same_program_is_not_attached_to_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let x = root.join("app/x.rb");
+    let _a = debug(&mut s, "A", &x, true);
+    let socket = root.join("rdbg-123");
+    let _other = AutoAdapter::serve(socket.clone(), x, true);
+    s.dispatch(Command::Attach { socket: socket.clone() });
+    wait(&mut s, "the attachment", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
+    assert_eq!(debugged(&s), [("A".into(), false, false), ("Ruby 123".into(), false, true)]);
+    s.dispatch(Command::Attach { socket: socket.clone() });
+    assert_eq!((said(&s), s.state().debug_sessions().len()), ("Lenz is already attached to Ruby 123", 2));
+    s.dispatch(Command::StopLaunch(On::Session));
+    wait(&mut s, "the end", |s| said(s) == "Detached from Ruby 123");
+    s.dispatch(Command::Attach { socket });
+    assert_eq!(said(&s), "Attaching to Ruby 123");
+}
+
+#[test]
+fn the_debug_windows_heading_names_its_program_when_there_are_more() {
+    use crate::navigation::{Chosen, Scope};
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT), ("lib/y.rb", SCRIPT)], "app/x.rb");
+    let (x, y) = (d.path().join("app/x.rb"), d.path().join("lib/y.rb"));
+    let picker = |s: &Session| s.results_header().unwrap().picker;
+    assert_eq!(s.disabled(CommandId::ChooseDebugSession), Some("Nothing was debugged yet"));
+    s.debug_stop_for_tests(&x, 2);
+    assert_eq!((picker(&s), s.disabled(CommandId::ChooseDebugSession)), (None, Some("Only one program is debugged")));
+    s.debug_two_for_tests((&x, 2), (&y, 3));
+    assert_eq!((picker(&s).as_deref(), s.disabled(CommandId::ChooseDebugSession)), (Some("web ▾ · 1 more paused"), None));
+    assert_eq!(s.results_header().unwrap().title, "Paused at a breakpoint");
+    let rows = |s: &Session| s.state().navigation().unwrap().rows.iter().map(|r| (r.label.clone(), r.detail.clone(), r.running)).collect::<Vec<_>>();
+    choices(&mut s, Scope::Sessions);
+    assert_eq!(rows(&s), [("web".into(), "shown · Paused at a breakpoint · <main> · x.rb:2".into(), Some(Running::Paused)), ("worker".into(), "Paused at a breakpoint · <main> · y.rb:3".into(), Some(Running::Paused))]);
+    assert!(!s.navigation_status().contains("stops"), "its rows have no Stop: {}", s.navigation_status());
+    let revision = s.state().navigation().unwrap().revision;
+    let Some(Chosen::Command(choose)) = s.navigation_choice(revision, 1) else { panic!("no choice") };
+    s.dispatch(choose);
+    assert_eq!((s.state().debug().unwrap().label.as_str(), picker(&s).as_deref()), ("worker", Some("worker ▾ · 1 more paused")));
+    // An open list follows the programs.
+    choices(&mut s, Scope::Sessions);
+    s.dispatch(Command::Debug(DebugCommand::Resume));
+    assert_eq!(rows(&s)[1], ("worker".into(), "shown · Running".into(), Some(Running::Debugged)));
+    s.dispatch(Command::Debug(DebugCommand::ShowSession(session_of(&s, "web"))));
+    assert_eq!(picker(&s).as_deref(), Some("web ▾"));
+}
+
+/// Adds compounds to run.toml, each with its members, and chooses the first.
+#[cfg(target_os = "linux")]
+fn add_compounds(s: &mut Session, root: &Path, compounds: &[(&str, &[&str])]) {
+    let file = root.join(crate::run_config::FILE);
+    let list: String = compounds.iter().map(|(name, members)| format!("[[configuration]]\nname = \"{name}\"\nkind = \"compound\"\nconfigurations = {members:?}\n")).collect();
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + &list).unwrap();
+    s.dispatch(Command::SelectRunConfiguration(compounds[0].0.into()));
+    assert_eq!(s.state().run_selected(), Some(compounds[0].0));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compound_starts_every_program_it_lists_and_says_what_it_could_not() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("rails", "exec sleep 30"), ("api", "exec sleep 30"), ("web", "exec sleep 30")]);
+    wait(&mut s, "what the project offers", |s| s.state().runs.has("Rails server"));
+    let file = d.path().join(crate::run_config::FILE);
+    let more = "[[configuration]]\nname = \"new\"\nkind = \"go\"\n[[configuration]]\nname = \"Unit tests\"\nkind = \"rspec\"\n";
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + more).unwrap();
+    add_compounds(&mut s, d.path(), &[("All", &["api", "web", "api", "old", "Rails server", "new", "Unit tests", "Both"]), ("Both", &["api"])]);
+    start(&mut s, "web");
+    s.dispatch(Command::Launch { name: "All".into(), debug: false });
+    let parts = ["running api", "web was already running", "“old” is not in .lenz/run.toml", "“Rails server” is not in .lenz/run.toml", "“new”: Lenz does not know the kind “go”",
+        "“Unit tests” runs tests, which a compound does not start", "“Both” is a compound, which a compound does not start"];
+    assert_eq!(said(&s), parts.join(" · "));
+    assert_eq!(s.state().run_selected(), Some("All"), "the choice stays the compound");
+    wait(&mut s, "both programs", |s| run_tabs(s).iter().map(|(_, label, running)| (label.as_str(), *running)).eq([("web", true), ("api", true)]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compound_debugs_what_it_can_and_runs_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_debugging(&root);
+    let file = root.join(crate::run_config::FILE);
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "[[configuration]]\nname = \"plain\"\nkind = \"undebugged\"\nprogram = \"bin/C\"\n").unwrap();
+    add_compounds(&mut s, &root, &[("Plain only", &["plain"]), ("All", &["A", "plain"])]);
+    assert_eq!(s.disabled(CommandId::DebugSelectedConfiguration), Some("None of its configurations has a debugger"));
+    let rows = choices(&mut s, crate::navigation::Scope::Debug);
+    let off = |name: &str| rows.iter().find(|r| r.label == name).unwrap().disabled;
+    assert_eq!((off("Plain only"), off("All")), (Some("None of its configurations has a debugger"), None));
+    s.dispatch(Command::SelectRunConfiguration("All".into()));
+    assert_eq!(s.disabled(CommandId::DebugSelectedConfiguration), None);
+    s.dispatch(Command::LaunchSelected { debug: true });
+    assert_eq!(said(&s), "debugging A · running plain (no debugger)");
+    assert_eq!(run_tabs(&s).iter().map(|(_, label, _)| label.as_str()).collect::<Vec<_>>(), ["plain", "Debug A"], "the debugged one is in front");
+    assert!(s.state().debug_window_shown());
+    let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let _adapter = AutoAdapter::serve(PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap()), root.join("app/x.rb"), true);
+    wait(&mut s, "both programs", |s| s.running("plain") == Some(Running::Runs) && s.running("A") == Some(Running::Debugged) && run_tabs(s).iter().all(|(.., running)| *running));
+    assert_eq!(debugged(&s), [("A".into(), false, true)]);
+    assert_eq!(s.running("All"), Some(Running::Debugged), "the greatest of its programs' states");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stop_and_rerun_on_a_compound_reach_every_program_it_lists() {
+    let d = tempfile::tempdir().unwrap();
+    let script = |name: &str, then: &str| format!("echo started >> {}\n{then}", d.path().join(format!("{name}.log")).display());
+    let (api, web, job) = (script("api", "exec sleep 30"), script("web", "exec sleep 30"), script("job", "true"));
+    let mut s = project_running(d.path(), &[("api", &api), ("web", &web), ("job", &job)]);
+    add_compounds(&mut s, d.path(), &[("All", &["api", "web", "job"])]);
+    let starts = |n: usize| { let root = d.path().to_owned(); move |s: &Session| ["api", "web", "job"].iter().all(|name| lines(&root.join(format!("{name}.log"))).len() == n) && s.running("job").is_none() };
+    s.dispatch(Command::LaunchSelected { debug: false });
+    wait(&mut s, "the first start", starts(1));
+    assert_eq!((s.running("All"), s.run_widget().running), (Some(Running::Runs), Some(Running::Runs)));
+    // Rerun: those that run are stopped first, the one that ended starts too, each once.
+    s.dispatch(Command::Relaunch(On::Chosen));
+    assert_eq!(said(&s), "restarting api · restarting web · running job");
+    wait(&mut s, "the second start", starts(2));
+    wait(&mut s, "both to run", |s| run_tabs(s).iter().filter(|(.., running)| *running).count() == 2);
+    // Rerun's key means the compound still, though its programs started after it.
+    s.dispatch(Command::Relaunch(On::Focus));
+    wait(&mut s, "the third start", starts(3));
+    wait(&mut s, "both to run", |s| run_tabs(s).iter().filter(|(.., running)| *running).count() == 2);
+    // Stop ends all of them, though one ended by itself.
+    assert_eq!(s.disabled_on(CommandId::StopLaunch, &On::Chosen), None);
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "their end", |s| s.running("All").is_none() && s.running("api").is_none() && s.running("web").is_none());
+    assert_eq!((s.disabled_on(CommandId::StopLaunch, &On::Chosen), s.disabled_on(CommandId::Relaunch, &On::Chosen)), (Some("Nothing is running"), Some("It is not running")));
+    s.dispatch(Command::Relaunch(On::Focus));
+    assert_eq!(said(&s), "running api · running web · running job");
+    wait(&mut s, "the fourth start", starts(4));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compound_of_running_programs_is_already_running() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("api", "exec sleep 30"), ("web", "exec sleep 30")]);
+    add_compounds(&mut s, d.path(), &[("Both", &["api", "gone", "web"])]);
+    start(&mut s, "api");
+    s.dispatch(Command::SelectRunConfiguration("Both".into()));
+    assert_eq!((s.running("Both"), s.disabled(CommandId::RunSelectedConfiguration)), (Some(Running::Runs), None), "one of them does not run");
+    start(&mut s, "web");
+    s.dispatch(Command::SelectRunConfiguration("Both".into()));
+    for id in [CommandId::RunSelectedConfiguration, CommandId::DebugSelectedConfiguration] { assert_eq!(s.disabled(id), Some("It is already running")) }
+    s.dispatch(Command::StopLaunch(On::Named("web".into())));
+    wait(&mut s, "its end", |s| s.running("web").is_none());
+    assert_eq!(s.disabled(CommandId::RunSelectedConfiguration), None);
+    s.dispatch(Command::LaunchSelected { debug: false });
+    assert_eq!(said(&s), "api was already running · “gone” is not in .lenz/run.toml · running web");
+}
+
+/// The rows of the selected compound's list: each name, whether it is ticked, and why it does not start.
+fn members(s: &Session) -> Vec<(String, bool, Option<String>)> {
+    dialog(s).members().into_iter().map(|m| (m.label, m.ticked, m.why)).collect()
+}
+
+fn toggle(s: &mut Session, name: &str) {
+    let i = dialog(s).members().iter().position(|m| m.label == name).unwrap_or_else(|| panic!("no {name}"));
+    s.dispatch(Command::RunDialog(DialogCommand::ToggleMember(i)));
+}
+
+fn press(s: &mut Session, button: crate::session::DialogButton) {
+    s.dispatch(Command::RunDialog(DialogCommand::Press(button)));
+}
+
+/// What each compound of `root`'s file lists.
+fn compounds(root: &Path) -> Vec<(String, Vec<String>)> {
+    crate::run_config::read(root).unwrap().configurations.iter().filter(|c| c.kind == &crate::run_config::COMPOUND).map(|c| (c.name.clone(), c.members().to_vec())).collect()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_compounds_members_are_ticked_from_the_projects_programs() {
+    use crate::session::{DialogButton, FieldInput};
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("rails", "exec sleep 30"), ("api", "exec sleep 30"), ("web", "exec sleep 30")]);
+    wait(&mut s, "what the project offers", |s| s.state().runs.has("Rails server"));
+    let file = d.path().join(crate::run_config::FILE);
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "[[configuration]]\nname = \"Unit tests\"\nkind = \"rspec\"\n[[configuration]]\nname = \"new\"\nkind = \"go\"\n").unwrap();
+    add_compounds(&mut s, d.path(), &[("All", &["web", "old", "Unit tests", "Both", "new"]), ("Both", &["api"])]);
+    s.dispatch(Command::RunDialog(DialogCommand::Open(Some("All".into()))));
+    assert_eq!(dialog(&s).fields().iter().map(|f| (f.label, f.input)).collect::<Vec<_>>(), [("Name", FieldInput::Text), ("Configurations", FieldInput::Members)]);
+    // The programs in the tree's order, then what it lists and does not start, each with its reason.
+    let not = |why: &str| Some(why.to_owned());
+    let lost = [("old", not("is not in .lenz/run.toml")), ("Unit tests", not("runs tests, which a compound does not start")), ("Both", not("is a compound, which a compound does not start")), ("new", not("Lenz does not know the kind “go”"))]
+        .map(|(n, why)| (n.to_owned(), true, why));
+    let programs = |ticked: &[&str]| ["Rails server", "Rails console", "rails", "api", "web"].map(|n| (n.to_owned(), ticked.contains(&n), None)).to_vec();
+    assert_eq!(members(&s), [programs(&["web"]), lost.to_vec()].concat());
+    assert_eq!(dialog(&s).members().iter().map(|m| m.found).collect::<Vec<_>>(), [true, true, false, false, false, false, false, false, false]);
+    // One that is missing goes for good.
+    toggle(&mut s, "old");
+    assert_eq!(members(&s), [programs(&["web"]), lost.get(1..).unwrap().to_vec()].concat());
+    toggle(&mut s, "api");
+    assert_eq!(dialog(&s).command_line().as_deref(), Some("web, Unit tests, Both, new, api"));
+    s.dispatch(Command::RunDialog(DialogCommand::ToggleMember(99)));
+    press(&mut s, DialogButton::Apply);
+    assert_eq!(dialog(&s).error, None);
+    assert_eq!(compounds(d.path())[0], ("All".into(), ["web", "Unit tests", "Both", "new", "api"].map(String::from).to_vec()));
+    // Without any it cannot be written.
+    for name in ["web", "api", "Unit tests", "Both", "new"] { toggle(&mut s, name) }
+    assert_eq!(members(&s), programs(&[]));
+    assert_eq!(field(&s, "configurations").error, Some("Choose the configurations it starts"));
+    assert!(dialog(&s).disabled(DialogButton::Apply).unwrap().contains("Choose the configurations it starts"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ticking_a_found_configuration_writes_it_to_the_file_too() {
+    use crate::session::DialogButton;
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_running(d.path(), &[("rails", "exec sleep 30"), ("api", "exec sleep 30")]);
+    wait(&mut s, "what the project offers", |s| s.state().runs.has("Rails server"));
+    let names = |root: &Path| crate::run_config::read(root).unwrap().names().map(str::to_owned).collect::<Vec<_>>();
+    let add = |s: &mut Session, name: &str| {
+        s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+        s.dispatch(Command::RunDialog(DialogCommand::Add { kind: &crate::run_config::COMPOUND, folder: None }));
+        s.dispatch(Command::RunDialog(DialogCommand::SetField("name", name.into())));
+        toggle(s, "api");
+        toggle(s, "Rails server");
+    };
+    add(&mut s, "One");
+    let row = |s: &Session| dialog(s).tree().into_iter().find(|r| r.label == "Rails server").map(|r| (r.changed, r.found)).unwrap();
+    assert_eq!(row(&s), (true, false), "it will be written");
+    toggle(&mut s, "Rails server");
+    assert_eq!(row(&s), (false, true));
+    press(&mut s, DialogButton::Ok);
+    assert_eq!((names(d.path()), compounds(d.path())), (vec!["rails".into(), "api".into(), "One".into()], vec![("One".into(), vec!["api".into()])]), "ticked and unticked again");
+    add(&mut s, "Two");
+    press(&mut s, DialogButton::Apply);
+    assert_eq!(dialog(&s).error, None);
+    let mut all = names(d.path());
+    all.sort();
+    assert_eq!(all, ["One", "Rails server", "Two", "api", "rails"]);
+    assert_eq!(compounds(d.path())[1], ("Two".into(), vec!["api".into(), "Rails server".into()]));
+    assert!(!dialog(&s).changed());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn renaming_a_configuration_renames_it_in_the_compounds_that_list_it() {
+    use crate::session::DialogButton;
+    let d = tempfile::tempdir().unwrap();
+    let log = d.path().join("api.log");
+    let api = format!("echo started >> {}\nexec sleep 30", log.display());
+    let mut s = project_running(d.path(), &[("api", &api), ("web", "exec sleep 30"), ("job", "exec sleep 30")]);
+    add_compounds(&mut s, d.path(), &[("All", &["job", "api"]), ("Other", &["web"])]);
+    start(&mut s, "web");
+    start(&mut s, "api");
+    let rename = |s: &mut Session, from: &str, to: &str| {
+        s.dispatch(Command::RunDialog(DialogCommand::Open(Some(from.into()))));
+        s.dispatch(Command::RunDialog(DialogCommand::SetField("name", to.into())));
+        press(s, DialogButton::Ok);
+        assert!(s.state().run_dialog().is_none());
+    };
+    rename(&mut s, "api", "api v2");
+    assert_eq!(compounds(d.path()), [("All".into(), vec!["job".into(), "api v2".into()]), ("Other".into(), vec!["web".into()])]);
+    // Its program is still its own, and the one chosen; the key's Rerun means it by its new name.
+    assert_eq!((s.running("api"), s.running("api v2"), s.running("All")), (None, Some(Running::Runs), Some(Running::Runs)));
+    assert_eq!(s.state().run_selected(), Some("api v2"));
+    wait(&mut s, "the first start", |_| lines(&log).len() == 1);
+    s.dispatch(Command::Relaunch(On::Focus));
+    assert_eq!(said(&s), "Restarting api v2…");
+    wait(&mut s, "the second start", |s| lines(&log).len() == 2 && s.running("api v2").is_some());
+    assert_eq!(run_tabs(&s).len(), 2, "in the same tab");
+    // Two that swap their names, both running.
+    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+    let swap = [("web", "api v2"), ("api v2", "web")].map(|(from, to)| (dialog(&s).tree().into_iter().find(|r| r.label == from).and_then(|r| r.entry).unwrap(), to));
+    for (i, to) in swap {
+        s.dispatch(Command::RunDialog(DialogCommand::Select(i)));
+        s.dispatch(Command::RunDialog(DialogCommand::SetField("name", to.into())));
+    }
+    press(&mut s, DialogButton::Ok);
+    assert_eq!(compounds(d.path()), [("All".into(), vec!["job".into(), "web".into()]), ("Other".into(), vec!["api v2".into()])]);
+    s.dispatch(Command::StopLaunch(On::Named("web".into())));
+    wait(&mut s, "the end of what was api", |s| s.running("web").is_none());
+    assert_eq!(s.running("api v2"), Some(Running::Runs), "what was web runs on");
+    // One removed stays listed, as missing.
+    s.dispatch(Command::RunDialog(DialogCommand::Open(Some("job".into()))));
+    s.dispatch(Command::RunDialog(DialogCommand::Remove));
+    press(&mut s, DialogButton::Apply);
+    select(&mut s, "All");
+    assert_eq!(members(&s).last().unwrap(), &("job".to_owned(), true, Some("is not in .lenz/run.toml".to_owned())));
+    assert_eq!(compounds(d.path())[0].1, ["job", "web"]);
+    assert!(!dialog(&s).changed());
+}
+
+#[test]
+fn apply_goes_on_after_a_save_that_was_refused() {
+    use crate::session::DialogButton;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join(crate::run_config::FILE);
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    let rake = |name: &str| format!("[[configuration]]\nname = \"{name}\"\nkind = \"rake\"\ntask = \"db:{name}\"\n");
+    std::fs::write(&file, [rake("a"), rake("b"), rake("c")].concat()).unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    s.dispatch(Command::RunDialog(DialogCommand::Open(Some("a".into()))));
+    s.dispatch(Command::RunDialog(DialogCommand::Remove));
+    select(&mut s, "b");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "b2".into())));
+    select(&mut s, "c");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "c2".into())));
+    // Meanwhile the file got one of that name.
+    let before = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, before.clone() + &rake("c2")).unwrap();
+    press(&mut s, DialogButton::Apply);
+    assert!(dialog(&s).error.as_deref().is_some_and(|e| e.contains("two configurations are named “c2”")), "{:?}", dialog(&s).error);
+    let names = || crate::run_config::read(d.path()).unwrap().names().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(names(), ["a", "b", "c", "c2"], "all of it or nothing");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "c3".into())));
+    press(&mut s, DialogButton::Apply);
+    assert_eq!(dialog(&s).error, None);
+    assert_eq!(names(), ["b2", "c3", "c2"]);
+    assert!(!dialog(&s).changed());
 }

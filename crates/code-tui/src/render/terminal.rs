@@ -102,7 +102,9 @@ impl App {
         // A cell of air at the window's edge, where there is room.
         if area.width >= 64 { x -= 1; }
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel,"⇄","Move"));
-        let buttons = if heading { vec![(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide")] } else { Vec::new() };
+        // Run's Stop is its front tab's program's, and asks nothing.
+        let stop = if panel == Panel::Run { CommandId::StopLaunch } else { CommandId::StopTerminal };
+        let buttons = if heading { vec![(stop,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide")] } else { Vec::new() };
         let more = if heading { vec![(new,new_label.0,new_label.1), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")] } else { Vec::new() };
         for (id,short,long) in buttons.into_iter().chain(dock.filter(|_| heading)).chain(more) {
             let label = if area.width >= 64 { long } else { short };

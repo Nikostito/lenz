@@ -24,6 +24,21 @@ pub enum FieldInput {
     Choice(&'static [&'static str]),
     /// A folder of the project, typed or chosen from the project's folders (Alt+Down, or the field's folder button).
     Folder,
+    /// The configurations a compound starts, ticked in a list: [`RunDialog::members`].
+    Members,
+}
+
+/// A row of a compound's list: a program it can start, or something it lists and does not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberRow {
+    pub label: String,
+    /// Its framework; none for what is missing or Lenz cannot use.
+    pub kind: Option<Kind>,
+    pub ticked: bool,
+    /// Found in the project, not in the file: ticking it adds it there.
+    pub found: bool,
+    /// Why the compound does not start it.
+    pub why: Option<String>,
 }
 
 /// One value a field's list offers: what it sets, what the list says, and how far in (a folder under its parent).
@@ -139,6 +154,8 @@ pub enum DialogCommand {
     /// Add a copy of the selected one.
     Copy,
     SetField(FieldId, String),
+    /// Tick or untick row `n` of the selected compound's [`RunDialog::members`].
+    ToggleMember(usize),
     /// Take the next (or previous) of a choice field's values.
     Cycle(FieldId, bool),
     Press(DialogButton),
@@ -157,8 +174,20 @@ pub enum DialogCommand {
     ClosePicker,
 }
 
+/// What a compound lists: a configuration of the dialog, whatever its name becomes, or the name of none of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Member {
+    Entry(u64),
+    Name(String),
+}
+
+/// The compound's field that lists its configurations.
+const MEMBERS: FieldId = "configurations";
+
 #[derive(Clone, Debug)]
 struct Entry {
+    /// Names it to the compounds that list it.
+    key: u64,
     /// Its name in the file or the project when the dialog opened (or it was last applied); `None` when added.
     original: Option<String>,
     in_file: bool,
@@ -166,6 +195,8 @@ struct Entry {
     /// Its framework, or why Lenz cannot use the entry: it can be removed then, and nothing else.
     kind: Result<Kind, String>,
     texts: HashMap<FieldId, String>,
+    /// What a compound lists; [`MEMBERS`]'s text has their names (see [`RunDialog::name_members`]).
+    members: Vec<Member>,
     changed: bool,
 }
 
@@ -173,6 +204,8 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct RunDialog {
     entries: Vec<Entry>,
+    /// The last entry's key.
+    keys: u64,
     /// What the project offered when it opened.
     found: Arc<run_config::Found>,
     /// Names to remove from the file on Apply.
@@ -205,11 +238,21 @@ impl Entry {
         };
         let texts = c.kind.fields.iter().map(|f| (f.key, text(f))).filter(|(_, t)| !t.is_empty()).collect();
         let named = c.origin != Origin::CurrentFile;
-        Self { original: named.then(|| c.name.clone()), in_file: c.origin == Origin::File, found: c.origin == Origin::Detected, kind: Ok(c.kind), texts, changed: false }
+        let members = c.members().iter().cloned().map(Member::Name).collect();
+        Self { key: 0, original: named.then(|| c.name.clone()), in_file: c.origin == Origin::File, found: c.origin == Origin::Detected, kind: Ok(c.kind), texts, members, changed: false }
     }
 
     fn broken(b: run_config::Broken) -> Self {
-        Self { original: Some(b.name.clone()), in_file: true, found: false, kind: Err(b.why), texts: HashMap::from([(NAME.key, b.name)]), changed: false }
+        Self { key: 0, original: Some(b.name.clone()), in_file: true, found: false, kind: Err(b.why), texts: HashMap::from([(NAME.key, b.name)]), members: Vec::new(), changed: false }
+    }
+
+    fn name(&self) -> &str {
+        self.text(NAME.key).trim()
+    }
+
+    /// Whether a compound can start it.
+    fn starts_alone(&self) -> bool {
+        self.kind.as_ref().is_ok_and(|k| run_config::starts_alone(k))
     }
 
     fn fields(&self) -> &'static [Field] {
@@ -257,7 +300,7 @@ impl Entry {
             if t.is_empty() { continue }
             let value = match f.input {
                 Input::Port => t.parse().map(Value::Number).map_err(|_| "A port is a number up to 65535")?,
-                Input::Args => Value::List(run_config::split_args(t)?),
+                Input::Args | Input::Members => Value::List(run_config::split_args(t)?),
                 _ => Value::Text(t.to_owned()),
             };
             c.values.insert(f.key, value);
@@ -269,9 +312,86 @@ impl Entry {
 
 impl RunDialog {
     fn new(list: run_config::Contents, found: Arc<run_config::Found>) -> Self {
-        let entries: Vec<Entry> = list.configurations.iter().map(Entry::of).chain(list.broken.into_iter().map(Entry::broken)).collect();
-        let selected = (!entries.is_empty()).then_some(0);
-        Self { entries, found, removed: Vec::new(), selected, error: None, notice: None, picker: None }
+        let mut d = Self { entries: Vec::new(), keys: 0, found, removed: Vec::new(), selected: None, error: None, notice: None, picker: None };
+        for e in list.configurations.iter().map(Entry::of).chain(list.broken.into_iter().map(Entry::broken)) { d.insert(d.entries.len(), e) }
+        d.selected = (!d.entries.is_empty()).then_some(0);
+        d.link_members();
+        d
+    }
+
+    /// Put `e` in the list at `at`.
+    fn insert(&mut self, at: usize, e: Entry) {
+        self.keys += 1;
+        self.entries.insert(at, Entry { key: self.keys, ..e });
+    }
+
+    /// The configuration `m` stands for: a name is the file's (or one added here), not one only found in the project.
+    fn member(&self, m: &Member) -> Option<&Entry> {
+        self.entries.iter().find(|e| match m { Member::Entry(key) => e.key == *key, Member::Name(name) => !e.found && e.name() == name })
+    }
+
+    /// Names the compounds list become the configurations of the file they are of, to follow what those are renamed to.
+    fn link_members(&mut self) {
+        let keys: HashMap<String, u64> = self.entries.iter().filter(|e| e.in_file).map(|e| (e.name().to_owned(), e.key)).collect();
+        for m in self.entries.iter_mut().flat_map(|e| &mut e.members) {
+            if let Member::Name(name) = m && let Some(key) = keys.get(name) { *m = Member::Entry(*key) }
+        }
+    }
+
+    /// Write what the compounds list, by the names of now, in their fields.
+    fn name_members(&mut self) {
+        let mut texts = Vec::new();
+        for (i, c) in self.entries.iter().enumerate().filter(|(_, e)| e.kind == Ok(&run_config::COMPOUND)) {
+            let mut names: Vec<String> = Vec::new();
+            for m in &c.members {
+                let name = match (self.member(m), m) { (Some(e), _) => e.name(), (None, Member::Name(name)) => name, (None, Member::Entry(_)) => "" };
+                if !name.is_empty() && !names.iter().any(|n| n == name) { names.push(name.to_owned()) }
+            }
+            texts.push((i, run_config::join_args(&names)));
+        }
+        for (i, text) in texts { self.entries[i].set(MEMBERS, text) }
+    }
+
+    /// Whether Apply writes `e`: it was changed or added, or it was only found and a compound lists it.
+    fn unsaved(&self, e: &Entry) -> bool {
+        e.changed || e.original.is_none() && !e.in_file || e.found && self.entries.iter().any(|c| c.members.contains(&Member::Entry(e.key)))
+    }
+
+    /// The selected compound's list, each row with what it stands for: the project's programs in the tree's order, then
+    /// what else it lists.
+    fn member_rows(&self) -> Vec<(MemberRow, Member)> {
+        let Some(c) = self.selected().map(|i| &self.entries[i]).filter(|e| e.kind == Ok(&run_config::COMPOUND)) else { return Vec::new() };
+        let listed: Vec<(&Member, Option<&Entry>)> = c.members.iter().map(|m| (m, self.member(m))).collect();
+        let programs = self.tree().into_iter().filter_map(|row| {
+            let e = self.entries.get(row.entry?).filter(|e| e.starts_alone())?;
+            let ticked = listed.iter().any(|(_, x)| x.is_some_and(|x| x.key == e.key));
+            Some((MemberRow { label: row.label, kind: row.kind, ticked, found: row.found, why: None }, Member::Entry(e.key)))
+        });
+        let others = listed.iter().filter(|(_, e)| !e.is_some_and(Entry::starts_alone)).map(|&(m, e)| {
+            let label = match (e, m) { (Some(e), _) => e.name(), (None, Member::Name(name)) => name, (None, Member::Entry(_)) => "" };
+            let (kind, why) = match e.map(|e| &e.kind) {
+                Some(Err(why)) => (None, why.clone()),
+                Some(Ok(kind)) => (Some(*kind), run_config::not_started(Some(kind))),
+                None => (None, run_config::not_started(None)),
+            };
+            (MemberRow { label: label.to_owned(), kind, ticked: true, found: false, why: Some(why) }, m.clone())
+        });
+        programs.chain(others).collect()
+    }
+
+    /// What the selected compound's list shows; empty for every other configuration.
+    pub fn members(&self) -> Vec<MemberRow> {
+        self.member_rows().into_iter().map(|(row, _)| row).collect()
+    }
+
+    /// Tick or untick row `n` of the selected compound's list.
+    fn toggle_member(&mut self, n: usize) {
+        let Some((row, member)) = self.member_rows().into_iter().nth(n) else { return };
+        let Some(i) = self.selected() else { return };
+        // By its name too: a missing one's that this one has.
+        self.entries[i].members.retain(|m| *m != member && !matches!(m, Member::Name(name) if *name == row.label));
+        if !row.ticked { self.entries[i].members.push(member) }
+        self.name_members();
     }
 
     /// The selected configuration's index.
@@ -290,7 +410,8 @@ impl RunDialog {
             rows.push(TreeRow { depth: 0, label: kind.map_or("Not understood", |k| k.heading).into(), kind, entry: None, changed: false, found: false, broken });
             for (i, e) in mine {
                 let name = e.text(NAME.key).trim();
-                rows.push(TreeRow { depth: 1, label: if name.is_empty() { "Unnamed".into() } else { name.to_owned() }, kind, entry: Some(i), changed: e.changed, found: e.found && !e.changed, broken });
+                let changed = self.unsaved(e);
+                rows.push(TreeRow { depth: 1, label: if name.is_empty() { "Unnamed".into() } else { name.to_owned() }, kind, entry: Some(i), changed, found: e.found && !changed, broken });
             }
         }
         rows
@@ -326,7 +447,7 @@ impl RunDialog {
             id: f.key,
             label: f.label,
             value: e.text(f.key).to_owned(),
-            input: match f.input { Input::Choice { usual, .. } => FieldInput::Choice(usual), Input::Folder => FieldInput::Folder, _ => FieldInput::Text },
+            input: match f.input { Input::Choice { usual, .. } => FieldInput::Choice(usual), Input::Folder => FieldInput::Folder, Input::Members => FieldInput::Members, _ => FieldInput::Text },
             placeholder: f.placeholder,
             error: e.error(f),
             part: f.part,
@@ -347,7 +468,7 @@ impl RunDialog {
 
     /// Whether anything was changed, added or removed since it opened or was last applied.
     pub fn changed(&self) -> bool {
-        !self.removed.is_empty() || self.entries.iter().any(|e| e.changed || (e.original.is_none() && !e.in_file))
+        !self.removed.is_empty() || self.entries.iter().any(|e| self.unsaved(e))
     }
 
     /// Why Apply (and OK, Run and Debug) cannot write now.
@@ -362,6 +483,16 @@ impl RunDialog {
         None
     }
 
+    /// Why the selected configuration cannot be debugged: a compound by the others as they are here.
+    fn undebuggable(&self) -> Option<&'static str> {
+        let e = self.entries.get(self.selected()?)?;
+        let configurations = if e.kind == Ok(&run_config::COMPOUND) { self.entries.iter().filter(|e| e.in_file || self.unsaved(e)).filter_map(|e| e.config().ok()).collect() } else { Vec::new() };
+        match e.config() {
+            Ok(c) => run_config::undebuggable(&c, &run_config::Contents { configurations, broken: Vec::new() }, &self.found),
+            Err(_) => run_config::for_kind(self.kind()?, &self.found).err(),
+        }
+    }
+
     /// Why `button` is unavailable now.
     pub fn disabled(&self, button: DialogButton) -> Option<String> {
         match button {
@@ -369,7 +500,7 @@ impl RunDialog {
             DialogButton::Apply if !self.changed() => Some("Nothing changed".into()),
             DialogButton::Run | DialogButton::Debug if self.selected().is_none() => Some("Choose a configuration".into()),
             DialogButton::Run | DialogButton::Debug if self.broken().is_some() => self.broken().map(str::to_owned),
-            DialogButton::Debug if let Some(Err(why)) = self.kind().map(|k| run_config::for_kind(k, &self.found)) => Some(why.into()),
+            DialogButton::Debug if let Some(why) = self.undebuggable() => Some(why.into()),
             _ => self.unappliable(),
         }
     }
@@ -410,12 +541,19 @@ impl Session {
                 e.original = None;
                 e.in_file = false;
                 e.changed = true;
-                d.entries.push(e);
+                d.insert(d.entries.len(), e);
                 d.selected = Some(d.entries.len() - 1);
             }
             DialogCommand::Remove => if let Some(i) = d.selected() {
                 let e = d.entries.remove(i);
-                if e.in_file && let Some(name) = e.original { d.removed.push(name) }
+                let name = e.original.filter(|_| e.in_file);
+                // The compounds of the file list its name still.
+                for c in &mut d.entries {
+                    if let Some(name) = &name { for m in c.members.iter_mut().filter(|m| **m == Member::Entry(e.key)) { *m = Member::Name(name.clone()) } }
+                    c.members.retain(|m| *m != Member::Entry(e.key));
+                }
+                d.removed.extend(name);
+                d.name_members();
                 d.selected = if d.entries.is_empty() { None } else { Some(i.min(d.entries.len() - 1)) };
             },
             DialogCommand::Copy => if let Some(i) = d.selected().filter(|_| d.broken().is_none()) {
@@ -429,12 +567,14 @@ impl Session {
                 e.in_file = false;
                 e.found = false;
                 e.changed = true;
-                d.entries.insert(i + 1, e);
+                d.insert(i + 1, e);
                 d.selected = Some(i + 1);
             },
-            DialogCommand::SetField(id, text) => if let Some(i) = d.selected() {
+            DialogCommand::SetField(id, text) => if let Some(i) = d.selected().filter(|_| id != MEMBERS) {
                 d.entries[i].set(id, text);
+                if id == NAME.key { d.name_members() }
             },
+            DialogCommand::ToggleMember(n) => d.toggle_member(n),
             DialogCommand::OpenPicker(id) => if let Some(i) = d.selected() {
                 let e = &d.entries[i];
                 let current = e.text(id).trim().to_owned();
@@ -501,7 +641,7 @@ impl Session {
                     e.original = None;
                     e.in_file = false;
                     e.changed = true;
-                    d.entries.push(e);
+                    d.insert(d.entries.len(), e);
                     added += 1;
                 }
                 if added > 0 { d.selected = Some(d.entries.len() - 1) }
@@ -572,35 +712,30 @@ impl Session {
         if let Some(why) = self.run_file_busy() { return Err(why) }
         let Some(d) = self.state.run_dialog.as_ref() else { return Ok(()) };
         if let Some(why) = d.unappliable() { return Err(why) }
-        let removed = d.removed.clone();
-        let changed: Vec<(usize, Option<String>, bool, Configuration)> = d.entries.iter().enumerate()
-            .filter(|(_, e)| e.changed || (e.original.is_none() && !e.in_file))
-            .filter_map(|(i, e)| Some((i, e.original.clone(), e.in_file, e.config().ok()?))).collect();
-        for name in &removed {
-            run_config::save(root, Some(name), None)?;
-        }
-        // A rename onto a name another changed one leaves: write the renames' old tables away first.
-        for (_, original, in_file, c) in &changed {
-            if *in_file && let Some(o) = original && *o != c.name && changed.iter().any(|(_, _, _, x)| x.name == *o) {
-                run_config::save(root, Some(o), None)?;
-            }
-        }
         let current = run_config::read(root)?;
-        for (_, original, in_file, c) in &changed {
-            let replacing = original.as_deref().filter(|o| *in_file && current.has(o));
-            run_config::save(root, replacing, Some(c))?;
-        }
-        let count = changed.len() + removed.len();
+        // Each one written: its key, its name in the file, and what it is now.
+        let written: Vec<(u64, Option<String>, Configuration)> = d.entries.iter().filter(|e| d.unsaved(e))
+            .filter_map(|e| Some((e.key, e.original.clone().filter(|_| e.in_file), e.config().ok()?))).collect();
+        let renamed: Vec<(String, String)> = written.iter().filter_map(|(_, from, c)| from.clone().filter(|from| *from != c.name).map(|from| (from, c.name.clone()))).collect();
+        // A name that another takes: the table that had it goes first.
+        let taken = |from: &str| renamed.iter().any(|(f, _)| f == from) && written.iter().any(|(.., c)| c.name == from);
+        let leaving = written.iter().filter_map(|(_, from, _)| from.as_ref()).filter(|from| taken(from));
+        let edits: Vec<run_config::Edit> = d.removed.iter().chain(leaving).filter(|name| current.has(name)).map(|name| (Some(name.as_str()), None))
+            .chain(written.iter().map(|(_, from, c)| (from.as_deref().filter(|from| !taken(from)), Some(c)))).collect();
+        let count = written.len() + d.removed.len();
+        run_config::save(root, &edits)?;
+        self.configurations_renamed(root, &renamed);
         if let Some(d) = self.state.run_dialog.as_mut() {
             d.removed.clear();
-            for (i, _, _, c) in &changed {
-                if let Some(e) = d.entries.get_mut(*i) {
-                    e.original = Some(c.name.clone());
+            for (key, _, c) in written {
+                if let Some(e) = d.entries.iter_mut().find(|e| e.key == key) {
+                    e.original = Some(c.name);
                     e.in_file = true;
                     e.found = false;
                     e.changed = false;
                 }
             }
+            d.link_members();
             d.error = None;
             d.notice = Some(format!("Saved {count} change{} in {}", if count == 1 { "" } else { "s" }, run_config::FILE));
         }

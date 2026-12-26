@@ -441,6 +441,94 @@ fn the_top_bar_runs_the_chosen_configuration_and_chooses_another() {
     assert!(!screen.lines().next().unwrap_or_default().contains("Seed ▾"));
 }
 
+/// A project whose configurations each run until they are stopped.
+#[cfg(target_os = "linux")]
+fn programs_project(dir: &Path, names: &[&str]) -> App {
+    std::fs::create_dir_all(dir.join(".lenz")).unwrap();
+    let runs: String = names.iter().map(|n| format!("[[configuration]]\nname = \"{n}\"\nkind = \"command\"\nprogram = \"sleep\"\nargs = [\"30\"]\n")).collect();
+    std::fs::write(dir.join(".lenz/run.toml"), runs).unwrap();
+    let (mut a, _) = ruby_project(dir);
+    settle(&mut a, |a| a.session.state().run_selected() == Some(names[0]));
+    a
+}
+
+#[cfg(target_os = "linux")]
+fn runs(a: &App, name: &str) -> bool { a.session.running(name).is_some() }
+
+/// Starts `name` and waits until its program runs, so a Stop reaches the program.
+#[cfg(target_os = "linux")]
+fn start_program(a: &mut App, name: &str) {
+    a.dispatch(Command::Launch { name: name.into(), debug: false });
+    settle(a, |a| a.session.state().terminal().view(code_core::terminal::Panel::Run).tabs().any(|t| t.label() == name && t.running()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_run_widget_follows_its_program_and_its_list_stops_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = programs_project(dir.path(), &["web", "api", "job"]);
+    let first = |a: &mut App, width: u16| draw_screen(a, width, 30).lines().next().unwrap_or_default().to_owned();
+    // The widget's cells are in the top row; the Run window's heading is below.
+    let cell = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, r)| *i == id && r.y == 0).map(|(_, r)| *r).expect("the widget's cell");
+    start_program(&mut a, "api");
+    a.dispatch(Command::SelectRunConfiguration("web".into()));
+    let bar = first(&mut a, 140);
+    assert!(bar.contains(" web ▾ ") && bar.contains(" ▶ ") && !bar.contains(" ■ ") && !bar.contains('●'), "another program gives it no Stop: {bar}");
+    let run = cell(&a, CommandId::RunSelectedConfiguration);
+    click(&mut a, run.x + 1, run.y);
+    settle(&mut a, |a| a.session.state().terminal().view(code_core::terminal::Panel::Run).tabs().any(|t| t.label() == "web" && t.running()));
+    let bar = first(&mut a, 140);
+    assert!(bar.contains(" ● web ▾ ") && bar.contains(" ↻ ") && bar.contains(" Debug ") && bar.contains(" ■ ") && !bar.contains(" ▶ "), "{bar}");
+    // Its list: a Stop on each running row; the list stays and follows.
+    let chooser = cell(&a, CommandId::ChooseRunConfiguration);
+    click(&mut a, chooser.x + 1, chooser.y);
+    draw_screen(&mut a, 140, 30);
+    let row = |a: &App, name: &str| a.session.state().navigation().unwrap().rows.iter().position(|r| r.label == name).unwrap();
+    let stop = |a: &App, name: &str| a.layout.navigation_stops.iter().find(|(at, _)| *at == row(a, name)).map(|(_, r)| *r);
+    assert!(stop(&a, "job").is_none(), "nothing to stop");
+    let api = stop(&a, "api").expect("a Stop on the running row");
+    click(&mut a, api.x, api.y);
+    settle(&mut a, |a| !runs(a, "api"));
+    draw_screen(&mut a, 140, 30);
+    assert!(a.modal.is_some() && a.session.state().run_selected() == Some("web") && runs(&a, "web") && stop(&a, "api").is_none());
+    // Stop's key: the highlighted row's program.
+    let web = row(&a, "web");
+    a.modal.as_mut().unwrap().at = 0;
+    for _ in 0..web { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::F(2), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    settle(&mut a, |a| !runs(a, "web"));
+    // A click elsewhere on a row chooses it.
+    draw_screen(&mut a, 140, 30);
+    let (rows, job) = (a.layout.modal_rows, row(&a, "job") as u16);
+    click(&mut a, rows.x + 4, rows.y + job);
+    assert!(a.modal.is_none() && a.session.state().run_selected() == Some("job"));
+    // The Run window's buttons are its front tab's, whatever the widget has.
+    start_program(&mut a, "job");
+    start_program(&mut a, "api");
+    a.dispatch(Command::SelectRunConfiguration("job".into()));
+    draw_screen(&mut a, 140, 30);
+    let heading = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, r)| *i == id && r.y > 0).map(|(_, r)| *r).expect("in the heading");
+    let stop = heading(&a, CommandId::StopLaunch);
+    click(&mut a, stop.right() - 1, stop.y);
+    settle(&mut a, |a| !runs(a, "api"));
+    assert!(runs(&a, "job") && a.session.state().terminal().prompt().is_none());
+    draw_screen(&mut a, 140, 30);
+    let again = heading(&a, CommandId::Relaunch);
+    click(&mut a, again.right() - 1, again.y);
+    settle(&mut a, |a| runs(a, "api") && runs(a, "job"));
+    // The widget's own Stop: the chosen one's.
+    draw_screen(&mut a, 140, 30);
+    let stop = cell(&a, CommandId::StopLaunch);
+    click(&mut a, stop.x + 1, stop.y);
+    settle(&mut a, |a| !runs(a, "job"));
+    assert!(runs(&a, "api"));
+    // The narrowest terminal that shows the widget shows it whole.
+    start_program(&mut a, "job");
+    let shown = (60..140).find(|w| first(&mut a, *w).contains("job ▾")).expect("a width that shows it");
+    let bar = first(&mut a, shown);
+    assert!(bar.contains(" ● job ▾ ") && bar.contains(" ↻ ") && bar.contains(" ■ "), "at {shown}: {bar}");
+}
+
 #[test]
 fn the_environment_and_working_directory_open_lists_to_choose_from() {
     let dir = tempfile::tempdir().unwrap();
@@ -675,4 +763,118 @@ fn a_variables_right_click_menu_copies_watches_and_evaluates_and_copy_takes_the_
     draw_screen(&mut a, 120, 34);
     assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { result_focus: true })), "back to the window, its answer with the keys: {:?}", a.modal_title());
     for (w, h) in [(40, 12), (12, 6)] { draw_screen(&mut a, w, h); }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_debug_window_picks_between_programs_and_its_tools_act_on_the_one_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = programs_project(dir.path(), &["api"]);
+    let path = dir.path().join("app/x.rb");
+    start_program(&mut a, "api");
+    let two = |a: &mut App| { a.session.debug_two_for_tests((&path, 2), (&path, 3)); draw_screen(a, 140, 30) };
+    // The window's heading, below the top bar.
+    let cell = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, r)| *i == id && r.y > 0).map(|(_, r)| *r);
+    let shown = |a: &App| { let st = a.session.state(); (st.debug().unwrap().label.clone(), st.current_source().unwrap().line_of(st.selection().unwrap().head)) };
+    let programs = |a: &App| a.session.state().debug_sessions().iter().map(|s| (s.label.clone(), s.running.is_some())).collect::<Vec<_>>();
+    let screen = two(&mut a);
+    assert_eq!(shown(&a), ("web".into(), 1));
+    assert!(screen.contains(" web ▾ · 1 more paused ") && screen.contains("Paused at a breakpoint"), "{screen}");
+    let picker = cell(&a, CommandId::ChooseDebugSession).expect("the picker");
+    a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: picker.x + 1, row: picker.y, modifiers: KeyModifiers::NONE }));
+    assert!(draw_screen(&mut a, 140, 30).contains("Choose Debugged Program"), "its name shows while pointed at");
+    click(&mut a, picker.x + 1, picker.y);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(a.session.state().navigation().is_some_and(|n| n.scope == code_core::navigation::Scope::Sessions && n.rows.len() == 2), "{screen}");
+    assert!(a.layout.navigation_stops.is_empty() && screen.contains("● worker") && screen.contains("<main> · x.rb:3"), "{screen}");
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    draw_screen(&mut a, 140, 30);
+    assert_eq!(shown(&a), ("worker".into(), 2));
+    // The toolbar's Stop ends the one shown, though the run widget's program runs too.
+    let stop = cell(&a, CommandId::StopLaunch).unwrap();
+    click(&mut a, stop.x + 1, stop.y);
+    assert_eq!(programs(&a), [("web".into(), true), ("worker".into(), false)]);
+    assert!(runs(&a, "api"));
+    // So does Stop's key with the keys in the Debug window; elsewhere it is the widget's.
+    two(&mut a);
+    a.focus = Focus::Results;
+    key(&mut a, KeyCode::F(2), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    assert_eq!(programs(&a), [("web".into(), false), ("worker".into(), true)]);
+    assert!(runs(&a, "api"));
+    a.focus = Focus::Text;
+    key(&mut a, KeyCode::F(2), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    settle(&mut a, |a| !runs(a, "api"));
+    assert_eq!(programs(&a), [("web".into(), false), ("worker".into(), true)]);
+    // A narrow terminal keeps the program's name and the toolbar, and leaves the title out.
+    let screen = draw_screen(&mut a, 60, 30);
+    assert!(screen.contains(" web ▾") && !screen.contains("Ended") && screen.contains("↻ ■  ▶"), "{screen}");
+}
+
+#[test]
+fn a_compounds_programs_are_ticked_in_the_dialog() {
+    use code_core::{run_config::{COMMAND, COMPOUND}, session::DialogButton};
+    use crate::run_dialog::RunFocus;
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    let jobs: String = (0..30).map(|i| format!("[[configuration]]\nname = \"job {i:02}\"\nkind = \"command\"\nprogram = \"true\"\n")).collect();
+    std::fs::write(dir.path().join(".lenz/run.toml"), jobs).unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    let ticked = |a: &App| a.session.state().run_dialog().unwrap().members().into_iter().filter(|m| m.ticked).map(|m| m.label).collect::<Vec<_>>();
+    let focus = |a: &App| match a.modal.as_ref().map(|m| &m.kind) { Some(Prompt::RunDialog { focus, .. }) => *focus, _ => panic!("closed") };
+    let press = |a: &mut App, keys: &[KeyCode]| for k in keys { key(a, *k, KeyModifiers::NONE) };
+    press(&mut a, &[KeyCode::Insert]);
+    draw_screen(&mut a, 120, 30);
+    let kinds = a.layout.run_dialog.kinds.clone();
+    let at = kinds.iter().position(|(.., c)| c.kind == &COMPOUND).expect("a Compound row");
+    assert_eq!((kinds[at - 1].2.kind, kinds[at - 1].2.heading, kinds[at].2.heading), (&COMMAND, Some("Other"), None), "under Other");
+    click(&mut a, kinds[at].0.x + 1, kinds[at].0.y);
+    a.handle(Event::Paste("All".into()));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Compound configuration") && screen.contains("Configurations") && screen.contains("[ ] job 00") && !screen.contains("Working directory"), "{screen}");
+    // A click ticks a row and gives the list the keys; Space ticks the highlighted one.
+    let rows = a.layout.run_dialog.members.clone();
+    assert!(rows.len() < 30);
+    click(&mut a, rows[2].0.x + 1, rows[2].0.y);
+    assert_eq!((ticked(&a), focus(&a)), (vec!["job 02".to_owned()], RunFocus::Members));
+    let space = KeyCode::Char(' ');
+    press(&mut a, &[KeyCode::Down, space, KeyCode::Up, KeyCode::Up, KeyCode::Up, space]);
+    assert_eq!(ticked(&a), ["job 00", "job 02", "job 03"]);
+    click(&mut a, rows[2].0.x + 1, rows[2].0.y);
+    press(&mut a, &[KeyCode::Char('x')]);
+    a.handle(Event::Paste("y".into()));
+    assert_eq!(ticked(&a), ["job 00", "job 03"], "ticked again, it is not; text does nothing");
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("[x] job 00") && screen.contains("[ ] job 02") && screen.contains("job 03, job 00"), "{screen}");
+    // Tab leaves the list, and comes back to it.
+    press(&mut a, &[KeyCode::Tab]);
+    assert_eq!(focus(&a), RunFocus::Tree);
+    key(&mut a, KeyCode::BackTab, KeyModifiers::SHIFT);
+    assert_eq!(focus(&a), RunFocus::Members);
+    // In a low terminal the highlighted row stays in view; the wheel scrolls the list alone.
+    let shown = |a: &mut App| { draw_screen(a, 80, 16); a.layout.run_dialog.members.iter().map(|(_, i)| *i).collect::<Vec<_>>() };
+    press(&mut a, &[KeyCode::Down; 40]);
+    let rows = shown(&mut a);
+    assert!(rows.last() == Some(&29) && !rows.contains(&0), "{rows:?}");
+    let (first, _) = a.layout.run_dialog.members[0];
+    let turn = |a: &mut App, down: bool| for _ in 0..40 { a.handle(Event::Mouse(MouseEvent { kind: if down { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp }, column: first.x, row: first.y, modifiers: KeyModifiers::NONE })); };
+    turn(&mut a, false);
+    let rows = shown(&mut a);
+    assert_eq!(rows.first(), Some(&0));
+    let second = a.layout.run_dialog.members[1].0;
+    click(&mut a, second.x + 1, second.y);
+    assert_eq!((ticked(&a), shown(&mut a)), (["job 00", "job 01", "job 03"].map(String::from).to_vec(), rows), "a click takes the row it is on, and nothing moves");
+    turn(&mut a, true);
+    assert_eq!(shown(&mut a).last(), Some(&29));
+    press(&mut a, &[KeyCode::Home]);
+    assert_eq!(shown(&mut a).first(), Some(&0));
+    for (w, h) in [(50, 14), (20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); press(&mut a, &[KeyCode::Down]); }
+    draw_screen(&mut a, 120, 30);
+    let ok = a.layout.run_dialog.buttons.iter().find(|(_, b)| *b == DialogButton::Ok).unwrap().0;
+    click(&mut a, ok.x + 1, ok.y);
+    assert!(a.session.state().run_dialog().is_none());
+    let written = code_core::run_config::read(dir.path()).unwrap().configurations;
+    assert_eq!((written.len(), written.last().unwrap().members()), (31, &["job 03", "job 00", "job 01"].map(String::from)[..]));
 }

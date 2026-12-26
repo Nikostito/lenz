@@ -8,8 +8,9 @@ use crate::test_items::{TabTests, Test, ruby_framework};
 use crate::test_report::{self as report, Event};
 use crate::test_results::{Difference, Entry, Frame, Outcome};
 use crate::test_run::{Selector, Target};
+use std::collections::{HashMap, VecDeque};
 
-/// The terminal tab test runs reuse.
+/// The terminal tab test runs reuse; a run's second group and those after it have one each (`lenz-tests:2`).
 const REUSE: &str = "lenz-tests";
 
 /// The most bytes of file arguments a folder's run passes: one command line holds them on every system (macOS allows
@@ -38,23 +39,76 @@ pub(super) struct TestRuns {
 
 /// The last run, for Rerun.
 #[derive(Clone)]
-enum Last {
-    /// Tests run from the editor, and what a folder's run was called (`spec/models (12 files)`).
-    Targets(Vec<Target>, Option<String>),
+pub(super) enum Last {
+    /// Tests run from the editor, by the command that runs them.
+    Targets(Vec<TestGroup>),
     /// A Run Configuration of a test framework.
     Configuration(Box<Configuration>),
 }
 
+/// Tests one command runs: one framework in one project.
+#[derive(Clone)]
+pub(super) struct TestGroup {
+    targets: Vec<Target>,
+    /// The tests' names for their marks (`None`: from the targets' items).
+    names: Option<Vec<Option<String>>>,
+    /// What the run is called when its targets alone would not say it (`spec/models (12 files)`).
+    what: Option<String>,
+}
+
+/// A group ready to run. All are planned before the first starts, so what the user does meanwhile (opening another
+/// folder) changes none.
+struct Planned {
+    /// Its place among those that run, from 1: each has a tab of its own.
+    part: usize,
+    plan: crate::test_run::Plan,
+    kind: Kind,
+    home: PathBuf,
+    /// What shows as running: its files, and the test in each.
+    marks: Vec<(PathBuf, Option<String>)>,
+}
+
+/// A run: its groups in turn, each a program in a tab of its own.
 struct Run {
     id: u64,
+    /// The group that runs, or ran last.
+    now: Started,
+    /// How many groups it has, those still to run, and how many ended without a result.
+    groups: usize,
+    rest: VecDeque<Planned>,
+    silent: usize,
+    /// The tabs of the groups before this one, each with which of its programs it was.
+    earlier: Vec<(crate::terminal::Id, u64)>,
+    /// What this group reported, and what those before it did.
+    counted: crate::test_results::Summary,
+    before: crate::test_results::Summary,
+    finished: bool,
+    auto_opened: bool,
+    /// Stop was asked: no other group starts.
+    stopped: bool,
+    /// Rerun waits for its end.
+    restart: bool,
+}
+
+/// A group's program: its tab (and which of the tab's programs it is), and what its results are read with.
+struct Started {
     terminal: crate::terminal::Id,
     generation: u64,
     cwd: PathBuf,
     reader: Option<report::Reader>,
     label: String,
-    counted: crate::test_results::Summary,
-    finished: bool,
-    auto_opened: bool,
+}
+
+impl Run {
+    fn new(id: u64, now: Started, groups: usize, rest: VecDeque<Planned>) -> Self {
+        let silent = groups - 1 - rest.len();
+        Run { id, now, groups, rest, silent, earlier: Vec::new(), counted: Default::default(), before: Default::default(), finished: false, auto_opened: false, stopped: false, restart: false }
+    }
+
+    /// What the whole run is called.
+    fn label(&self) -> String {
+        if self.groups > 1 { format!("Tests ({} groups)", self.groups) } else { self.now.label.clone() }
+    }
 }
 
 impl TestRuns {
@@ -67,6 +121,37 @@ impl TestRuns {
     /// Another folder opened: the last run's configuration is not of it (its tests, by their whole paths, still run).
     pub(super) fn forget_configuration(&mut self) {
         self.last.take_if(|l| matches!(l, Last::Configuration(_)));
+    }
+
+    /// The configuration the last run was of.
+    pub(super) fn configuration(&self) -> Option<&str> {
+        match &self.last { Some(Last::Configuration(c)) => Some(&c.name), _ => None }
+    }
+
+    pub(super) fn configuration_mut(&mut self) -> Option<&mut Configuration> {
+        match &mut self.last { Some(Last::Configuration(c)) => Some(c), _ => None }
+    }
+
+    /// Whether there is a run to repeat.
+    pub(super) fn ran(&self) -> bool {
+        self.last.is_some()
+    }
+
+    /// The last run's terminal tab, and which of its programs it was.
+    pub(super) fn tab(&self) -> Option<(crate::terminal::Id, u64)> {
+        self.run.as_ref().map(|r| (r.now.terminal, r.now.generation))
+    }
+
+    /// Whether `tab` (and which of its programs) is one of the last run's.
+    pub(super) fn has_tab(&self, tab: (crate::terminal::Id, u64)) -> bool {
+        self.tab() == Some(tab) || self.run.as_ref().is_some_and(|r| r.earlier.contains(&tab))
+    }
+
+    /// The run in progress starts again once it ended; returns what it is called.
+    pub(super) fn restart(&mut self) -> Option<String> {
+        let run = self.run.as_mut()?;
+        run.restart = true;
+        Some(run.label())
     }
 
     /// The private folder, made when first needed.
@@ -214,7 +299,7 @@ impl Session {
     }
 
     /// `file`'s path in the open project, else the whole path: what decides its runner.
-    fn project_relative(&self, file: &Path) -> String {
+    pub(super) fn project_relative(&self, file: &Path) -> String {
         self.state.project.as_ref().and_then(|p| p.relative(file)).map_or_else(|| file.to_string_lossy().into_owned(), |r| r.to_string())
     }
 
@@ -331,14 +416,14 @@ impl Session {
             }
         };
         match target {
-            Ok(target) => self.start_tests(vec![target], None, None),
+            Ok(target) => self.start_test_groups(vec![TestGroup { targets: vec![target], names: None, what: None }]),
             Err(why) => self.run_refused(&why),
         }
     }
 
     /// Run every test in project folder `dir` and the folders inside it: the test files the project's inventory lists
-    /// there (so nothing its ignore rules leave out), by their names. One run takes one runner in one project; when
-    /// the folder holds more (RSpec and Minitest, or several projects), the most numerous runs and the rest is named.
+    /// there (so nothing its ignore rules leave out), by their names. One command runs one framework in one project; when
+    /// the folder holds more (RSpec and Minitest, or several projects), they run in turn, the most numerous first.
     fn run_directory(&mut self, dir: &Path) -> Effect {
         let Some(project) = self.state.project.as_ref() else { return self.run_refused("Open the folder's project first") };
         let Some(rel) = project.relative(dir) else { return self.run_refused("Open the folder's project first") };
@@ -348,23 +433,13 @@ impl Session {
         let paths = project.paths();
         let tests: Vec<(String, Kind)> = paths.iter().filter(|p| p.starts_with(&prefix)).filter_map(|p| test_framework(p).map(|f| (p.to_string(), f))).collect();
         if tests.is_empty() { return self.run_refused(&format!("No tests in {shown}")); }
-        // Tests run from the saved files: an unsaved one would run as it was.
-        let dirty = self.state.tabs.iter().find(|t| self.state.view(t.id).is_some_and(|v| v.dirty())
-            && project.relative(&t.source).is_some_and(|r| tests.iter().any(|(p, _)| **p == *r)));
-        if let Some(tab) = dirty { return self.run_refused(&format!("Save {} first", tab.title())); }
-        let mut groups = by_home(&root, tests).into_iter();
-        let Some(((_, framework), files)) = groups.next() else { return Effect::default() };
-        if files.iter().map(|f| f.len() + 1).sum::<usize>() > DIRECTORY_ARGS {
-            return self.run_refused(&format!("{shown} holds {} test files, more than one command line takes; run a folder inside it", files.len()));
-        }
-        let left: usize = groups.map(|(_, files)| files.len()).sum();
-        let what = format!("{shown} ({})", if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) });
-        let targets = files.iter().map(|rel| Target::whole(root.join(rel), framework)).collect();
-        let effect = self.start_tests(targets, None, Some(what));
-        if left > 0 && self.state.test_results.running() {
-            self.state.messages.push(format!("{left} test {} in {shown} not run with them (another runner or project); run {} separately", if left == 1 { "file" } else { "files" }, if left == 1 { "it" } else { "them" }));
-        }
-        effect
+        let groups = by_home(&root, tests).into_iter().map(|((home, framework), files)| {
+            // A project inside the folder goes by its own.
+            let place = if home != dir && home.starts_with(dir) { within_project(&root, &home) } else { shown.clone() };
+            let targets = files.iter().map(|rel| Target::whole(root.join(rel), framework)).collect();
+            TestGroup { targets, names: None, what: Some(format!("{place} ({})", counted_files(files.len()))) }
+        }).collect();
+        self.start_test_groups(groups)
     }
 
     /// The whole of `file`: an open test file's parse names its runner, else its name and place do; a
@@ -383,32 +458,64 @@ impl Session {
         Ok(Target::whole(project.root().join(test), test_framework(test).unwrap_or(&MINITEST)))
     }
 
-    /// Starts `targets` (one framework). `names` are the tests' names for their marks
-    /// (`None`: from the targets' items); `what` names the run when its targets alone would not (a folder's).
-    pub(super) fn start_tests(&mut self, targets: Vec<Target>, names: Option<Vec<Option<String>>>, what: Option<String>) -> Effect {
+    /// Runs `groups` in turn, as one run with one list of results: the next starts when the one before it is over.
+    fn start_test_groups(&mut self, groups: Vec<TestGroup>) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
-        let Some(first) = targets.first() else { return self.run_refused("No tests to run") };
+        if groups.is_empty() { return self.run_refused("No tests to run") }
+        // Before the first starts, all are looked at. Tests run from the saved files: an unsaved one would run as it was.
+        let dirty = self.state.tabs.iter().find(|t| self.state.view(t.id).is_some_and(|v| v.dirty()) && groups.iter().flat_map(|g| &g.targets).any(|x| x.file == t.source));
+        if let Some(tab) = dirty { return self.run_refused(&format!("Save {} first", tab.title())); }
+        if let Some(group) = groups.iter().find(|g| g.targets.iter().map(|t| self.project_relative(&t.file).len() + 1).sum::<usize>() > DIRECTORY_ARGS) {
+            return self.run_refused(&format!("{} test files are more than one command line takes; run a folder of them", group.targets.len()));
+        }
+        let mut rest = VecDeque::new();
+        for group in &groups {
+            match self.planned(group, rest.len() + 1) {
+                Ok(planned) => rest.push_back(planned),
+                Err(why) => { self.run_refused(&why); }
+            }
+        }
+        let (id, count, last) = (self.test_runs.next_id(), groups.len(), Last::Targets(groups));
+        let debug = self.test_runs.debug_next.then_some(&last);
+        let Some((started, mut marks, effect)) = self.start_next_group(&mut rest, id, debug, true) else { return Effect { repaint: true, ..Effect::default() } };
+        marks.extend(rest.iter().flat_map(|g| g.marks.iter().cloned()));
+        self.run_started(Run::new(id, started, count, rest), marks, last);
+        effect
+    }
+
+    /// Starts the first group of `rest`, run `id`'s, that can start, and takes it out with those before it, which say why
+    /// they cannot. Returns what of it shows as running too.
+    #[allow(clippy::type_complexity)]
+    fn start_next_group(&mut self, rest: &mut VecDeque<Planned>, id: u64, debug: Option<&Last>, front: bool) -> Option<(Started, Vec<(PathBuf, Option<String>)>, Effect)> {
+        while let Some(group) = rest.pop_front() {
+            match self.start_test_plan(group.plan, group.kind, &group.home, (id, group.part), debug, front) {
+                Ok((started, effect)) => return Some((started, group.marks, effect)),
+                Err(why) => { self.run_refused(&why); }
+            }
+        }
+        None
+    }
+
+    /// The command that runs `group`, the `part`th.
+    fn planned(&self, group: &TestGroup, part: usize) -> Result<Planned, String> {
+        let first = group.targets.first().ok_or("No tests to run")?;
         let stop = self.state.project.as_ref().map(|p| p.root().to_path_buf());
         let kind = first.framework;
-        let Some(tests) = kind.tests else { return self.run_refused(NO_RUNNER) };
+        let tests = kind.tests.ok_or(NO_RUNNER)?;
         let home = (tests.home)(&first.file, stop.as_deref());
         // What its language server runs in (Ruby's `providers.ruby-lsp`): a Dock launch has no other.
         let env = run_config::env(kind, &self.state.found, self.state.semantics.settings());
-        let mut plan = match (tests.plan)(&targets, &home, &env) {
-            Ok(plan) => plan,
-            Err(why) => return self.run_refused(&why),
-        };
-        if let Some(what) = &what { plan.label = format!("{}: {what}", kind.label); }
-        let names = names.unwrap_or_else(|| targets.iter().map(|t| self.target_name(t)).collect());
-        let marks = targets.iter().zip(names).map(|(t, name)| (t.file.clone(), name)).collect();
-        self.start_test_plan(plan, kind, &home, marks, Last::Targets(targets, what), self.test_runs.debug_next)
+        let mut plan = (tests.plan)(&group.targets, &home, &env)?;
+        if let Some(what) = &group.what { plan.label = format!("{}: {what}", kind.label); }
+        let names = group.names.clone().unwrap_or_else(|| group.targets.iter().map(|t| self.target_name(t)).collect());
+        let marks = group.targets.iter().map(|t| t.file.clone()).zip(names).collect();
+        Ok(Planned { part, plan, kind, home, marks })
     }
 
     /// Runs (or debugs) configuration `c` of a test framework as the buttons run tests: with its results, their marks and
     /// Show Difference.
     pub(super) fn run_test_configuration(&mut self, c: Configuration, debug: bool) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
-        if debug && let Some(why) = self.program_running() { return self.launch_refused(&why); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.run_refused("Open a project folder first") };
         let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings());
         let plan = match run_config::plan(&c, &root, &env) {
@@ -419,7 +526,23 @@ impl Session {
         // Tests run from the saved files: an unsaved one would run as it was.
         let dirty = self.state.tabs.iter().find(|t| self.state.view(t.id).is_some_and(|v| v.dirty()) && marks.iter().any(|(f, _)| *f == t.source));
         if let Some(tab) = dirty { return self.run_refused(&format!("Save {} first", tab.title())); }
-        self.start_test_plan(plan, c.kind, &root, marks, Last::Configuration(Box::new(c)), debug)
+        let (id, kind) = (self.test_runs.next_id(), c.kind);
+        let last = Last::Configuration(Box::new(c));
+        match self.start_test_plan(plan, kind, &root, (id, 1), debug.then_some(&last), true) {
+            Ok((started, effect)) => {
+                self.run_started(Run::new(id, started, 1, Default::default()), marks, last);
+                effect
+            }
+            Err(why) => self.run_refused(&why),
+        }
+    }
+
+    /// `run` started: `marks` (files, and the test in each) show as running, and `last` is what Rerun runs again.
+    fn run_started(&mut self, run: Run, marks: Vec<(PathBuf, Option<String>)>, last: Last) {
+        self.state.test_results.start(run.id, marks);
+        self.test_runs.last = Some(last);
+        self.test_runs.failure = None;
+        self.test_runs.run = Some(run);
     }
 
     /// The project's test files that `c` runs, each with the test it names: the file its path names (`spec/a_spec.rb:12`),
@@ -434,52 +557,44 @@ impl Session {
             .map(|p| (root.join(&**p), c.text("test").map(str::to_owned))).collect()
     }
 
-    /// Starts `plan`, a run of `kind`'s tests, in the Tests terminal tab: with its results read, under the debugger when
-    /// `debug` (`root`: how far up its bundle is looked for), `marks` (files, and the test in each) shown as running, and
-    /// `last` what Rerun runs again.
-    fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, root: &Path, marks: Vec<(PathBuf, Option<String>)>, last: Last, debug: bool) -> Effect {
-        let Some(tests) = kind.tests else { return self.run_refused(NO_RUNNER) };
-        let id = self.test_runs.next_id();
-        let (report, note) = match self.test_report_file(id) {
+    /// Starts `plan`, group `part` of run `id` with `kind`'s tests, in that group's terminal tab: with its results read,
+    /// under the debugger when `debug` says what Rerun debugs again (`root`: how far up its bundle is looked for).
+    /// `front`: its tab is shown.
+    fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, root: &Path, (id, part): (u64, usize), debug: Option<&Last>, front: bool) -> Result<(Started, Effect), String> {
+        let tests = kind.tests.ok_or(NO_RUNNER)?;
+        let (report, note) = match self.test_report_file(id, part) {
             Ok(report) => (Some(report), None),
             Err(why) => (None, Some(format!("Results and Show Difference are unavailable: {why}"))),
         };
         if let Some(report) = &report { (tests.report)(&mut plan, report); }
         // Debugged, it is the same command under the debugger.
-        let debugging = if debug {
-            match self.debug_test_plan(kind, plan.clone(), root) {
-                Ok((debugged, with, id, socket)) => { plan = debugged; Some((with, id, socket)) }
-                Err(why) => return self.run_refused(&why),
-            }
+        let debugging = if let Some(last) = debug {
+            let (debugged, with, id, socket) = self.debug_test_plan(kind, plan.clone(), root)?;
+            plan = debugged;
+            Some((with, id, socket, last))
         } else { None };
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd.clone(), label: plan.label.clone() };
         // The run shows in the terminal panel; the keys stay where they were, as in other editors' test runners.
         let keys = self.state.terminal.focused().then(|| self.state.terminal.active().map(|t| (t.id(), t.panel()))).flatten();
-        let (terminal, mut effect) = match self.run_in_terminal(program, REUSE, crate::terminal::Panel::Run) {
-            Ok(started) => started,
-            Err(why) => return self.run_refused(&why),
-        };
-        match keys {
-            None => { self.terminal_command(crate::terminal::Command::Focus(false)); }
-            Some((agent, crate::terminal::Panel::Agents)) => { self.terminal_command(crate::terminal::Command::Activate(agent)); }
-            Some(_) => {}
-        }
+        let tab = if part == 1 { REUSE.to_owned() } else { format!("{REUSE}:{part}") };
+        let (terminal, mut effect) = if front {
+            let started = self.run_in_terminal(program, &tab, crate::terminal::Panel::Run)?;
+            match keys {
+                None => { self.terminal_command(crate::terminal::Command::Focus(false)); }
+                Some((agent, crate::terminal::Panel::Agents)) => { self.terminal_command(crate::terminal::Command::Activate(agent)); }
+                Some(_) => {}
+            }
+            started
+        } else { self.run_behind(program, &tab, crate::terminal::Panel::Run)? };
         let generation = self.state.terminal.tabs.iter().find(|t| t.id == terminal).map_or(0, |t| t.generation());
-        if let Some((with, id, socket)) = debugging { self.debug_test_started(with, id, terminal, generation, plan.label.clone(), socket); }
-        self.state.test_results.start(id, marks);
-        self.test_runs.last = Some(last);
-        self.test_runs.failure = None;
-        self.test_runs.run = Some(Run {
-            id, terminal, generation, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label.clone(),
-            counted: Default::default(), finished: false, auto_opened: false,
-        });
+        if let Some((with, id, socket, last)) = debugging { self.debug_test_started(with, id, (terminal, generation), plan.label.clone(), socket, last); }
         self.state.messages.push(match &plan.ruby {
             Some(ruby) => format!("Running {} (Ruby from providers.ruby-lsp: {})", plan.label, ruby.display()),
             None => format!("Running {}", plan.label),
         });
         if let Some(note) = note { self.state.messages.push(note); }
         effect.repaint = true;
-        effect
+        Ok((Started { terminal, generation, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label }, effect))
     }
 
     /// The name of the test a target runs, from an open tab's tests (`None`: the whole file).
@@ -489,8 +604,8 @@ impl Session {
         Some(tab.tests.as_ref()?.starting((line as usize).saturating_sub(1))?.item.name.clone())
     }
 
-    /// Run `id`'s report file in the private folder, and the reporter installed in the cache.
-    fn test_report_file(&mut self, id: u64) -> Result<crate::test_run::Report, String> {
+    /// The report file of run `id`'s group `part` in the private folder, and the reporter installed in the cache.
+    fn test_report_file(&mut self, id: u64, part: usize) -> Result<crate::test_run::Report, String> {
         let dir = self.test_runs.private_dir().map_err(|e| e.to_string())?;
         let reporter = match &self.test_runs.reporter {
             Some(path) if path.is_file() => path.clone(),
@@ -501,7 +616,7 @@ impl Session {
                 path
             }
         };
-        let file = dir.join(format!("run-{id}.jsonl"));
+        let file = dir.join(format!("run-{id}-{part}.jsonl"));
         let _ = std::fs::remove_file(&file);
         Ok(crate::test_run::Report { reporter, file })
     }
@@ -510,72 +625,75 @@ impl Session {
         let id = if failed { CommandId::RerunFailedTests } else { CommandId::RerunTests };
         if let Some(why) = self.disabled(id) { return self.command(Command::Notice(format!("{}: {why}", id.label()))); }
         if !failed {
-            return match self.test_runs.last.clone() {
-                Some(Last::Targets(targets, what)) => self.start_tests(targets, None, what),
-                Some(Last::Configuration(c)) => self.run_test_configuration(*c, false),
-                None => Effect::default(),
-            };
+            return self.test_runs.last.clone().map_or_else(Effect::default, |last| self.run_again(last));
         }
-        let framework = match &self.test_runs.last {
-            Some(Last::Targets(targets, _)) => targets.first().map(|t| t.framework),
-            Some(Last::Configuration(c)) => Some(c.kind),
-            None => None,
-        };
         let failures: Vec<(PathBuf, Entry)> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.clone())).collect();
-        let mut targets = Vec::new();
-        let mut names = Vec::new();
+        // In the groups their files ran in; one of a file that was not asked for (a shared helper) goes with the first's.
+        let (ran, first): (HashMap<&Path, (usize, Kind)>, _) = match &self.test_runs.last {
+            Some(Last::Targets(groups)) => (groups.iter().enumerate().flat_map(|(i, g)| g.targets.iter().map(move |t| (t.file.as_path(), (i, t.framework)))).collect(),
+                groups.first().and_then(|g| g.targets.first()).map(|t| (0, t.framework))),
+            Some(Last::Configuration(c)) => (HashMap::new(), Some((0, c.kind))),
+            None => (HashMap::new(), None),
+        };
+        let mut groups: Vec<((usize, Kind), TestGroup)> = Vec::new();
         for (file, entry) in failures {
-            let framework = framework.or_else(|| test_framework(&self.project_relative(&file))).unwrap_or(&MINITEST);
+            let of = ran.get(file.as_path()).copied().or(first).or_else(|| test_framework(&self.project_relative(&file)).map(|k| (0, k))).unwrap_or((0, &MINITEST));
+            let framework = of.1;
             let selector = match entry.name.rsplit_once('#') {
                 Some((_, method)) if framework == &MINITEST => Some(Selector::Method(method.to_owned())),
                 _ => self.state.tabs.iter().find(|t| t.source == file).and_then(|t| t.tests.as_ref())
                     .and_then(|tests| tests.iter().find(|t| t.item.name == entry.name).map(|t| selector_of(tests, &t))).flatten(),
             };
-            targets.push(Target { file, line: Some(entry.line), framework, selector, lines: Vec::new() });
-            names.push(Some(entry.name));
+            let target = Target { file, line: Some(entry.line), framework, selector, lines: Vec::new() };
+            match groups.iter_mut().find(|(g, _)| *g == of) {
+                Some((_, group)) => { group.targets.push(target); group.names.get_or_insert_default().push(Some(entry.name)) }
+                None => groups.push((of, TestGroup { targets: vec![target], names: Some(vec![Some(entry.name)]), what: None })),
+            }
         }
-        self.start_tests(targets, Some(names), None)
+        groups.sort_by_key(|((i, _), _)| *i);
+        self.start_test_groups(groups.into_iter().map(|(_, group)| group).collect())
     }
 
-    /// Whether Stop is the running tests': their configuration is the chosen one, or no program runs. Debugged tests are
-    /// the debugger's to stop.
-    pub(super) fn stop_is_for_tests(&self, program: Option<&run_debug::Active>) -> bool {
-        let chosen = matches!(&self.test_runs.last, Some(Last::Configuration(c)) if self.state.run_selected.as_ref() == Some(&c.name));
-        self.state.test_results.running() && program.is_none_or(|a| chosen && !a.tests)
+    pub(super) fn run_again(&mut self, last: Last) -> Effect {
+        match last {
+            Last::Targets(groups) => self.start_test_groups(groups),
+            Last::Configuration(c) => match self.as_now(*c) {
+                Ok(c) => self.run_test_configuration(c, false),
+                Err(why) => self.launch_refused(&why),
+            },
+        }
     }
 
     pub(super) fn stop_tests(&mut self) -> Effect {
         let Some(run) = self.test_runs.run.as_ref().filter(|_| self.state.test_results.running()) else {
             return self.command(Command::Notice("Stop Test Run: No test run is in progress".into()));
         };
-        let terminal = run.terminal;
-        self.terminal_command(crate::terminal::Command::Activate(terminal));
-        self.terminal_command(crate::terminal::Command::Stop)
+        let terminal = run.now.terminal;
+        self.stop_terminal(terminal);
+        if let Some(run) = self.test_runs.run.as_mut() { (run.restart, run.stopped) = (false, true) }
+        Effect { repaint: true, ..Effect::default() }
     }
 
     /// The terminal tab of the run still in progress, and that tab's generation (`None`: the tab is gone).
     pub(super) fn test_run_tab(&self) -> Option<(crate::terminal::Id, Option<u64>)> {
         let run = self.test_runs.run.as_ref().filter(|r| !r.finished)?;
-        Some((run.terminal, self.state.terminal.tabs.iter().find(|t| t.id == run.terminal).map(|t| t.generation())))
+        Some((run.now.terminal, self.state.terminal.tabs.iter().find(|t| t.id == run.now.terminal).map(|t| t.generation())))
     }
 
-    /// The test terminal woke: read what the reporter wrote, and finish the run once its program has exited.
+    /// The test terminal woke: read what the reporter wrote; once its program has exited the next group starts, or the
+    /// run is over.
     pub(super) fn test_run_wake(&mut self, terminal: crate::terminal::Id) -> Effect {
-        let Some(run) = self.test_runs.run.as_mut().filter(|r| r.terminal == terminal && !r.finished) else { return Effect::default() };
-        let tab = self.state.terminal.tabs.iter().find(|t| t.id == terminal);
         // Another program in the tab (or the run was replaced): this run ended.
-        let exit = match tab {
-            Some(t) if t.generation() == run.generation => t.exit(),
-            _ => Some(crate::terminal::Exit { code: None, signal: None }),
-        };
-        let failed_start = tab.is_some_and(|t| t.generation() == run.generation && !t.running() && t.error().is_some());
-        let events = match run.reader.as_mut().map(report::Reader::poll) {
+        let over = self.test_runs.tab().filter(|(id, _)| *id == terminal).and_then(|(id, generation)| self.terminal_over(id, generation));
+        let Some(run) = self.test_runs.run.as_mut().filter(|r| r.now.terminal == terminal && !r.finished) else { return Effect::default() };
+        let tab = self.state.terminal.tabs.iter().find(|t| t.id == terminal);
+        let (closed, failed_start) = (tab.is_none(), tab.is_some_and(|t| t.generation() == run.now.generation && !t.running() && t.error().is_some()));
+        let events = match run.now.reader.as_mut().map(report::Reader::poll) {
             Some(Ok(events)) => events,
             Some(Err(_)) | None => Vec::new(),
         };
-        let (id, cwd) = (run.id, run.cwd.clone());
+        let (id, cwd) = (run.id, run.now.cwd.clone());
         let mut repaint = false;
-        let mut finish = None;
         for event in events {
             match event {
                 Event::Start { .. } => {}
@@ -595,21 +713,53 @@ impl Session {
                 }
             }
         }
-        if exit.is_some() || failed_start {
-            finish = self.test_runs.run.as_mut().map(|run| {
-                run.finished = true;
-                (run.counted, run.label.clone(), run.reader.as_ref().is_some_and(|r| r.capped() || r.oversized() > 0 || r.malformed() > 0))
-            });
-        }
-        if let Some((summary, label, limited)) = finish {
+        if over.is_none() && !failed_start { return Effect { repaint, ..Effect::default() } }
+        let ended = if failed_start { "did not start".to_owned() } else { over.flatten().unwrap_or(crate::terminal::Exit { code: None, signal: None }).to_string() };
+        self.test_group_over(&ended, closed)
+    }
+
+    /// The running group ended, as `ended` says; `closed` with its tab. The next one starts, unless the run was stopped.
+    fn test_group_over(&mut self, ended: &str, closed: bool) -> Effect {
+        let Some(run) = self.test_runs.run.as_mut() else { return Effect::default() };
+        run.finished = true;
+        let (id, count, restart, label) = (run.id, run.groups, run.restart, run.now.label.clone());
+        let summary = std::mem::take(&mut run.counted);
+        run.before.join(summary);
+        if summary.total() == 0 { run.silent += 1 }
+        let limited = run.now.reader.as_ref().is_some_and(|r| r.capped() || r.oversized() > 0 || r.malformed() > 0);
+        let stopped = run.stopped || closed;
+        let mut rest = std::mem::take(&mut run.rest);
+        if restart && let Some(last) = self.test_runs.last.clone() {
             self.state.test_results.finish(id);
-            let ended = exit.map_or_else(|| "did not start".to_owned(), |e| e.to_string());
-            let message = if summary.total() == 0 { format!("{label}: no results reported ({ended})") } else { format!("{label}: {summary}") };
-            self.state.messages.push(message);
-            if limited { self.state.messages.push("Some test results could not be read (too large or malformed); they are not shown".into()); }
-            repaint = true;
+            return self.run_again(last);
         }
-        Effect { repaint, ..Effect::default() }
+        self.state.messages.push(if summary.total() == 0 { format!("{label}: no results reported ({ended})") } else { format!("{label}: {summary}") });
+        if limited { self.state.messages.push("Some test results could not be read (too large or malformed); they are not shown".into()); }
+        if stopped && !rest.is_empty() {
+            let left: Vec<&str> = rest.iter().map(|g| g.plan.label.as_str()).collect();
+            self.state.messages.push(format!("Stopped: {} not run", left.join(", ")));
+        } else if !rest.is_empty() {
+            // Its tab comes to the front only in place of the one before it, and never under the keys.
+            let view = self.state.terminal.view(crate::terminal::Panel::Run);
+            let front = view.shown() && !view.focused() && view.active().map(|t| (t.id(), t.generation())) == self.test_runs.tab();
+            let waiting = rest.len();
+            let started = self.start_next_group(&mut rest, id, None, front);
+            let Some(run) = self.test_runs.run.as_mut() else { return Effect::default() };
+            run.silent += waiting - rest.len() - usize::from(started.is_some());
+            if let Some((started, marks, effect)) = started {
+                // Those that ended, or could not start, no longer run.
+                self.state.test_results.run_only(id, &marks.iter().chain(rest.iter().flat_map(|g| &g.marks)).map(|(f, _)| f.as_path()).collect());
+                run.earlier.push((run.now.terminal, run.now.generation));
+                (run.now, run.rest, run.finished) = (started, rest, false);
+                return effect;
+            }
+        }
+        self.state.test_results.finish(id);
+        if count > 1 && !stopped && let Some(run) = &self.test_runs.run {
+            let silent = match run.silent { 0 => String::new(), 1 => "; 1 group reported nothing".into(), n => format!("; {n} groups reported nothing") };
+            self.state.messages.push(format!("Tests: {} in {count} groups{silent}", run.before));
+        }
+        Effect { repaint: true, ..Effect::default() }
     }
 
     fn entry_of(&self, run: u64, file: &Path, cwd: &Path, example: report::Example) -> Entry {
@@ -730,8 +880,8 @@ impl Session {
             }
         }
         results.provider = Some(match (&self.test_runs.run, self.state.test_results.running()) {
-            (Some(run), true) => format!("{}: running; {counts} so far", run.label),
-            (Some(run), false) => format!("{}: {counts}", run.label),
+            (Some(run), true) => format!("{}: running; {counts} so far", run.label()),
+            (Some(run), false) => format!("{}: {counts}", run.label()),
             (None, _) => counts.to_string(),
         });
         results.done = true;
@@ -817,22 +967,15 @@ impl Session {
             if let Some(test) = test.filter(|(t, _)| project.has_file(t) && !files.iter().any(|(f, _)| f == t)) { files.push(test); }
         }
         if files.is_empty() { return self.command(Command::Notice(format!("{}: no changed tests, or tests of changed files", id.label()))); }
-        // One run takes one framework in one project: the largest group; the others are named.
-        let mut groups = by_home(root, files).into_iter();
-        let Some(((_, framework), chosen)) = groups.next() else { return Effect::default() };
-        let targets = chosen.iter().map(|rel| Target::whole(root.join(rel), framework)).collect();
-        let effect = self.start_tests(targets, None, None);
-        let (mut left, mut names) = (0, Vec::new());
-        for ((home, framework), files) in groups {
-            left += files.len();
-            let home = home.strip_prefix(root).ok().filter(|h| !h.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            names.push(format!("{} ({})", home.display(), framework.label));
-        }
-        if left > 0 {
-            let (files, them) = if left == 1 { ("file", "it") } else { ("files", "them") };
-            self.state.messages.push(format!("{left} test {files} not run with them: {}; run {them} separately", names.join(", ")));
-        }
-        effect
+        // One command runs one framework in one project: they run in turn, the largest first.
+        let groups = by_home(root, files);
+        let several = groups.len() > 1;
+        let groups = groups.into_iter().map(|((home, framework), files)| TestGroup {
+            targets: files.iter().map(|rel| Target::whole(root.join(rel), framework)).collect(),
+            names: None,
+            what: several.then(|| format!("{} ({})", within_project(root, &home), counted_files(files.len()))),
+        }).collect();
+        self.start_test_groups(groups)
     }
 
     /// The Changed watcher saw `paths` change: results of tests in them become stale.
@@ -842,11 +985,21 @@ impl Session {
     }
 }
 
+/// `3 files`.
+fn counted_files(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
+/// The project folder `home` as `root` holds it: `engines/billing`, and `.` for the root itself.
+fn within_project(root: &Path, home: &Path) -> String {
+    home.strip_prefix(root).ok().filter(|h| !h.as_os_str().is_empty()).map_or_else(|| ".".into(), |h| h.to_string_lossy().into_owned())
+}
+
 /// Test files of the project at `root` by what one run takes, a framework in one project: the most files first, then by
 /// path.
 fn by_home(root: &Path, files: Vec<(String, Kind)>) -> Vec<((PathBuf, Kind), Vec<String>)> {
     // Looked up on disk once per folder.
-    let mut homes: std::collections::HashMap<(String, &str), PathBuf> = std::collections::HashMap::new();
+    let mut homes: HashMap<(String, &str), PathBuf> = HashMap::new();
     let mut groups: Vec<((PathBuf, Kind), Vec<String>)> = Vec::new();
     for (path, kind) in files {
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();

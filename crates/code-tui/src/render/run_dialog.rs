@@ -9,8 +9,8 @@ use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(super) fn draw_run_dialog(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let Some(Modal { kind: Prompt::RunDialog { focus, adding }, editors, .. }) = self.modal.as_ref() else { return };
-        let (focus, adding, cursor) = (*focus, *adding, editors[0]);
+        let Some(Modal { kind: Prompt::RunDialog { focus, adding, member, top }, editors, .. }) = self.modal.as_ref() else { return };
+        let (focus, adding, member, top, cursor) = (*focus, *adding, *member, *top, editors[0]);
         let Some(d) = self.session.state().run_dialog() else { return };
         let screen = frame.area();
         let area = centered(screen, screen.width.saturating_sub(2).min(120), screen.height.saturating_sub(2).min(34));
@@ -51,7 +51,7 @@ impl App {
         let body = Rect::new(content.x, content.y, content.width, content.height.saturating_sub(4));
         let status_y = content.bottom().saturating_sub(3);
         let status = d.error.clone().map(|e| (e, true)).or_else(|| d.notice.clone().map(|n| (n, false)))
-            .or_else(|| d.fields().into_iter().find(|f| f.error.is_some() && focus == RunFocus::Field(f.id)).map(|f| (f.error.unwrap_or_default().to_owned(), true)));
+            .or_else(|| d.fields().into_iter().find(|f| f.error.is_some() && focus == RunFocus::of(f)).map(|f| (f.error.unwrap_or_default().to_owned(), true)));
         if let Some((text, error)) = status {
             line(buf, Rect::new(content.x + 1, status_y, content.width.saturating_sub(2), 1), &text, style(if error { p.readable_on(p.error, ground) } else { p.dim }, ground));
         }
@@ -122,13 +122,35 @@ impl App {
         let rows_area = Rect::new(fields_area.x, fields_area.y.saturating_add(2), fields_area.width, fields_area.height.saturating_sub(2));
         let fields = d.fields();
         let label_w = (fields.iter().map(|f| f.label.chars().count()).max().unwrap_or(0) as u16 + 2).min(rows_area.width / 2);
-        let focused = fields.iter().position(|f| focus == RunFocus::Field(f.id)).unwrap_or(0);
+        let focused = fields.iter().position(|f| focus == RunFocus::of(f)).unwrap_or(0);
         let first = focused.saturating_sub((rows_area.height as usize).saturating_sub(1));
         for (i, f) in fields.iter().enumerate().skip(first).take(rows_area.height as usize) {
             let y = rows_area.y + (i - first) as u16;
-            let is_focused = focus == RunFocus::Field(f.id);
+            let is_focused = focus == RunFocus::of(f);
             let label_st = style(if f.error.is_some() { p.readable_on(p.error, ground) } else if is_focused { p.fg } else { p.dim }, ground);
             line(frame.buffer_mut(), Rect::new(rows_area.x, y, label_w, 1), f.label, label_st);
+            // A compound's list, down to the form's end: a tick, the name, and that it was found or why it does not start.
+            if f.input == FieldInput::Members {
+                let area = Rect::new(rows_area.x + label_w, y, rows_area.width.saturating_sub(label_w), rows_area.bottom() - y);
+                let buf = frame.buffer_mut();
+                buf.set_style(area, style(p.fg, p.bg));
+                let rows = d.members();
+                let (fits, at) = (area.height as usize, member.min(rows.len().saturating_sub(1)));
+                let first = top.unwrap_or((at + 1).saturating_sub(fits)).min(rows.len().saturating_sub(fits));
+                for ((i, m), y) in rows.iter().enumerate().skip(first).zip(area.y..area.bottom()) {
+                    let row = Rect::new(area.x, y, area.width, 1);
+                    let on = is_focused && i == at;
+                    let st = if on { kit::on(p) } else { style(if m.why.is_some() { p.dim } else { p.fg }, p.bg) };
+                    buf.set_style(row, st);
+                    let x = kit::text(buf, row.x + 1, y, row.right(), &format!("[{}] {}", if m.ticked { 'x' } else { ' ' }, m.label), st);
+                    if let Some(note) = m.why.as_deref().or(m.found.then_some("detected")) { kit::text(buf, x + 1, y, row.right(), note, if on { st } else { style(p.dim, p.bg) }); }
+                    if on { kit::mark(buf, row.x, y, p); }
+                    g.members.push((row, i));
+                }
+                if rows.is_empty() { kit::text(buf, area.x + 1, y, area.right(), "No configurations to start yet: Insert adds one", style(p.dim, p.bg)); }
+                (g.members_first, g.members_fit) = (first, fits);
+                break;
+            }
             let choice = !matches!(f.input, FieldInput::Text);
             let fw = rows_area.width.saturating_sub(label_w);
             let field = Rect::new(rows_area.x + label_w, y, fw.saturating_sub(if choice { 2 } else { 0 }), 1);

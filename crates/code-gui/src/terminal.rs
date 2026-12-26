@@ -159,8 +159,10 @@ impl ReaderView {
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent), Panel::Run => (CommandId::ShowRunWindow, CommandId::Relaunch) };
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel, "Move", "⇄"));
         let new = if panel == Panel::Run { (new, "↻", "↻") } else { (new, "+", "+") };
+        // Run's Stop is its front tab's program's, and asks nothing.
+        let stop = if panel == Panel::Run { CommandId::StopLaunch } else { CommandId::StopTerminal };
         let signs: Vec<_> = [(CommandId::PreviousTerminal, "‹", "‹"), (CommandId::NextTerminal, "›", "›"), new].into_iter().chain(dock)
-            .chain([(CommandId::StopTerminal, "Stop", "■"), (hide, "×", "×")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
+            .chain([(stop, "Stop", "■"), (hide, "×", "×")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
         let mut buttons = self.heading_buttons(left, right, top, signs);
         for (b, ..) in &mut buttons { b.size.height = px(header); }
         // The tabs end where the first button starts.
@@ -397,7 +399,7 @@ impl ReaderView {
             if ev.button == MouseButton::Left {
                 match self.session.panel_disabled(panel,*id) {
                     Some(why) => self.dispatch(Command::Notice(why.into()),cx),
-                    None => self.run(*id,window,cx),
+                    None => match id.on(On::Tab).filter(|_| panel == Panel::Run) { Some(command) => self.dispatch(command,cx), None => self.run(*id,window,cx) },
                 }
             }
         } else if let Some((_,id,_,_)) = layout.tabs.iter().find(|(b,_,_,_)| b.contains(&ev.position)) {

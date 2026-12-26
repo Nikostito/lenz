@@ -1,11 +1,11 @@
 //! The Run/Debug Configurations dialog in a terminal: the core's [`code_core::session::RunDialog`] as the desktop
 //! draws it, a tree of configurations by kind beside the selected one's labelled fields, and the buttons below. Keys:
 //! Tab moves between the tree and the fields, the arrows move within them, Alt+Down chooses a value, Insert (or
-//! Ctrl+N) adds, Delete removes, Ctrl+D copies, Enter is OK and Esc Cancel; Alt+R runs, Alt+D debugs, Alt+A applies,
+//! Ctrl+N) adds, Space ticks a compound's configurations, Delete removes, Ctrl+D copies, Enter is OK and Esc Cancel; Alt+R runs, Alt+D debugs, Alt+A applies,
 //! Alt+I imports from RubyMine and Alt+O opens the file.
 use crate::app::{App, Modal, Prompt};
 use code_core::run_config::NAME;
-use code_core::session::{Choice, Command, DialogButton, DialogCommand, FieldId, FieldInput};
+use code_core::session::{Choice, Command, DialogButton, DialogCommand, FieldId, FieldInput, FieldView};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lenz_content::field_edit::{Command as FieldCommand, Cursor};
 use ratatui::layout::Rect;
@@ -15,6 +15,14 @@ use ratatui::layout::Rect;
 pub(crate) enum RunFocus {
     Tree,
     Field(FieldId),
+    /// A compound's list of configurations.
+    Members,
+}
+
+impl RunFocus {
+    pub(crate) fn of(field: &FieldView) -> Self {
+        if field.input == FieldInput::Members { Self::Members } else { Self::Field(field.id) }
+    }
 }
 
 /// Where the dialog's parts were drawn, for clicks.
@@ -30,6 +38,10 @@ pub(crate) struct RunGeometry {
     /// A field's open list: its box and its rows (row, index among those shown).
     pub picker: Option<Rect>,
     pub picker_rows: Vec<(Rect, usize)>,
+    /// A compound's list: its rows in view with their indices, the first of them, and how many there is room for.
+    pub members: Vec<(Rect, usize)>,
+    pub members_first: usize,
+    pub members_fit: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +62,7 @@ impl App {
         if open && !shown && self.modal.is_none() {
             let focus = if self.session.state().run_dialog().is_some_and(|d| d.kind().is_some()) { RunFocus::Field(NAME.key) } else { RunFocus::Tree };
             self.opening_run_dialog = true;
-            self.prompt(Prompt::RunDialog { focus, adding: None });
+            self.prompt(Prompt::RunDialog { focus, adding: None, member: 0, top: None });
             self.opening_run_dialog = false;
             self.run_focus(focus);
         } else if !open && shown {
@@ -64,7 +76,7 @@ impl App {
 
     /// Move the keys to `focus`, its text selected.
     pub(crate) fn run_focus(&mut self, focus: RunFocus) {
-        let text = match focus { RunFocus::Field(id) => self.run_value(id), RunFocus::Tree => String::new() };
+        let text = match focus { RunFocus::Field(id) => self.run_value(id), RunFocus::Tree | RunFocus::Members => String::new() };
         if let Some(m) = self.modal.as_mut() && let Prompt::RunDialog { focus: f, .. } = &mut m.kind {
             *f = focus;
             m.editors[0] = Some(Cursor::at(None, true, &text));
@@ -72,7 +84,31 @@ impl App {
     }
 
     fn dialog_command(&mut self, command: DialogCommand) {
+        // Another configuration's list starts at its top.
+        if matches!(command, DialogCommand::Select(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
         self.dispatch(Command::RunDialog(command));
+    }
+
+    /// Highlight row `at` of the compound's list, the list's first row being `first` (`None`: `at` comes into view).
+    fn run_member(&mut self, at: usize, first: Option<usize>) {
+        if let Some(Modal { kind: Prompt::RunDialog { member, top, .. }, .. }) = self.modal.as_mut() { *member = at; *top = first }
+    }
+
+    /// The wheel over the dialog scrolls a compound's list: true when the dialog is open.
+    pub(crate) fn run_dialog_wheel(&mut self, down: bool) -> bool {
+        let Some(Modal { kind: Prompt::RunDialog { member, adding, top, .. }, .. }) = self.modal.as_ref() else { return false };
+        let (at, g) = (*member, &self.layout.run_dialog);
+        // Several turns can come before the next frame.
+        let first = top.unwrap_or(g.members_first);
+        if adding.is_some() || g.members.is_empty() { return true }
+        let last = self.run_members().saturating_sub(g.members_fit);
+        self.run_member(at, Some(if down { (first + 3).min(last) } else { first.saturating_sub(3) }));
+        true
+    }
+
+    /// How many rows the compound's list has.
+    fn run_members(&self) -> usize {
+        self.session.state().run_dialog().map_or(0, |d| d.members().len())
     }
 
     /// The rows of the menu of +.
@@ -88,7 +124,7 @@ impl App {
 
     fn run_order(&self) -> Vec<RunFocus> {
         let mut order = vec![RunFocus::Tree];
-        if let Some(d) = self.session.state().run_dialog() { order.extend(d.fields().into_iter().map(|f| RunFocus::Field(f.id))) }
+        if let Some(d) = self.session.state().run_dialog() { order.extend(d.fields().iter().map(RunFocus::of)) }
         order
     }
 
@@ -101,7 +137,7 @@ impl App {
             if cursor.execute(&mut filter, command.first_line()).changed { self.dialog_command(DialogCommand::PickerFilter(filter)) }
             return true;
         }
-        let Some(Modal { kind: Prompt::RunDialog { focus: RunFocus::Field(id), adding: None }, editors, .. }) = self.modal.as_mut() else { return false };
+        let Some(Modal { kind: Prompt::RunDialog { focus: RunFocus::Field(id), adding: None, .. }, editors, .. }) = self.modal.as_mut() else { return false };
         let id = *id;
         let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
         let cursor = editors[0].get_or_insert_with(|| Cursor::at(None, false, &text));
@@ -113,8 +149,8 @@ impl App {
 
     /// Keys for the dialog: true when it is open.
     pub(crate) fn run_dialog_key(&mut self, key: KeyEvent) -> bool {
-        let Some(Modal { kind: Prompt::RunDialog { focus, adding }, .. }) = self.modal.as_ref() else { return false };
-        let (focus, adding) = (*focus, *adding);
+        let Some(Modal { kind: Prompt::RunDialog { focus, adding, member, .. }, .. }) = self.modal.as_ref() else { return false };
+        let (focus, adding, member) = (*focus, *adding, *member);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let set_adding = |app: &mut Self, at: Option<usize>| if let Some(Modal { kind: Prompt::RunDialog { adding, .. }, .. }) = app.modal.as_mut() { *adding = at };
@@ -186,6 +222,20 @@ impl App {
                     _ => {}
                 }
             }
+            RunFocus::Members => {
+                let last = self.run_members().saturating_sub(1);
+                let (at, page) = (member.min(last), self.layout.run_dialog.members_fit.max(1));
+                match key.code {
+                    KeyCode::Up => self.run_member(at.saturating_sub(1), None),
+                    KeyCode::Down => self.run_member((at + 1).min(last), None),
+                    KeyCode::PageUp => self.run_member(at.saturating_sub(page), None),
+                    KeyCode::PageDown => self.run_member((at + page).min(last), None),
+                    KeyCode::Home => self.run_member(0, None),
+                    KeyCode::End => self.run_member(last, None),
+                    KeyCode::Char(' ') => self.dialog_command(DialogCommand::ToggleMember(at)),
+                    _ => {}
+                }
+            }
             RunFocus::Field(id) => {
                 let listed = self.session.state().run_dialog().and_then(|d| d.fields().into_iter().find(|f| f.id == id)).is_some_and(|f| !matches!(f.input, FieldInput::Text));
                 if listed && (alt && key.code == KeyCode::Down || key.code == KeyCode::F(4)) {
@@ -245,6 +295,13 @@ impl App {
         if let Some((_, entry)) = g.tree.iter().find(|(r, _)| r.contains(at)) {
             if let Some(e) = *entry { self.dialog_command(DialogCommand::Select(e)) }
             self.run_focus(RunFocus::Tree);
+            return true;
+        }
+        if let Some(&(_, i)) = g.members.iter().find(|(r, _)| r.contains(at)) {
+            let first = g.members_first;
+            self.dialog_command(DialogCommand::ToggleMember(i));
+            self.run_member(i, Some(first));
+            self.run_focus(RunFocus::Members);
             return true;
         }
         if let Some((field, id, choice)) = g.fields.iter().find(|(r, _, c)| r.contains(at) || c.is_some_and(|c| c.contains(at))).cloned() {

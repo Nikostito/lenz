@@ -10,6 +10,8 @@ const FOOTER: f32 = 34.0;
 const PAD: f32 = 8.0;
 /// Results shown at most; a longer list scrolls.
 const MOST: usize = 14;
+/// The Stop at the end of a running configuration's row.
+const STOP: f32 = 24.0;
 fn rows_top() -> f32 { ui_scale(SCOPES + FIELD + PAD) }
 
 /// Where Actions' unavailable rows begin, under a heading of their own.
@@ -107,6 +109,12 @@ impl ReaderView {
         let key = ev.keystroke.key.as_str();
         let m = &ev.keystroke.modifiers;
         let ctrl = m.control || m.platform;
+        // Stop's key stops the highlighted configuration's program; the list stays.
+        if self.key_command(ev) == Some(CommandId::StopLaunch) {
+            let Some(Modal::Navigation { at, .. }) = self.modal else { return };
+            if let Some(stop) = self.session.navigation_stop(search.revision, at) { self.dispatch(stop, cx); }
+            return;
+        }
         let scope_shortcut = match (key, ctrl, m.shift, m.alt) {
             ("p", true, false, false) | ("n", true, true, false) => Some(Scope::Files),
             ("n", true, true, true) => Some(Scope::Symbols),
@@ -217,6 +225,15 @@ impl ReaderView {
         (row < visible).then_some(row)
     }
 
+    /// The Stop of result `row`, counted from the list's first, while its program runs.
+    pub(super) fn navigation_stop_bounds(&self, row: usize) -> Option<Bounds<Pixels>> {
+        let (_, first, visible) = self.navigation_drawn?;
+        self.session.state().navigation()?.rows.get(row).filter(|r| r.stops())?;
+        let slot = row.checked_sub(first).filter(|slot| *slot < visible)?;
+        let b = self.navigation_bounds();
+        Some(Bounds { origin: gpui::point(b.right() - px(ui_scale(13.0 + STOP)), b.top() + px(rows_top() + slot as f32 * ui_scale(ROW))), size: gpui::size(px(ui_scale(STOP)), px(ui_scale(ROW))) })
+    }
+
     /// The middle of the result `row` places below the first one shown, for tests of real input.
     #[cfg(test)]
     pub(super) fn navigation_row_center(&self, row: usize) -> gpui::Point<Pixels> {
@@ -234,7 +251,11 @@ impl ReaderView {
             self.update_navigation(*scope, search.query.clone(), caret, cx);
         } else if let Some(row) = self.navigation_row_at(y) && let Some((revision, first, _)) = self.navigation_drawn {
             if let Some(Modal::Navigation { at, .. }) = &mut self.modal { *at = first + row; }
-            self.accept_navigation(revision, window, cx);
+            if self.navigation_stop_bounds(first + row).is_some_and(|b| b.contains(&point)) {
+                if let Some(stop) = self.session.navigation_stop(revision, first + row) { self.dispatch(stop, cx); }
+            } else {
+                self.accept_navigation(revision, window, cx);
+            }
         }
         cx.notify();
     }
@@ -339,7 +360,19 @@ impl Frame {
                     Kind::Action if row.action() == Some(CommandId::EditRunConfigurations) => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::SETTINGS_GEAR, 16.0 * k, ink.secondary),
                     Kind::Action => if row.on == Some(true) { ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::CHECK, 16.0 * k, p.readable_on(p.accent, bg)); },
                 }
-                let (from, end) = (x + 42.0 * k, x + w - 17.0 * k);
+                let (from, mut end) = (x + 42.0 * k, x + w - 17.0 * k);
+                // What a configuration's program is doing, on its icon's corner (a debugged program has none: in its place),
+                // and its Stop at the end.
+                if let Some(running) = row.running {
+                    let ground = if at { selected } else { bg };
+                    let (dot_x, dot_y) = if row.run.is_some() { (x + 27.0 * k, top + row_h / 2.0 + 2.0 * k) } else { (x + 21.5 * k, top + (row_h - 7.0 * k) / 2.0) };
+                    lenz_gpui::ui::round(window, dot_x - k, dot_y - k, 9.0 * k, 9.0 * k, 4.5, ground);
+                    lenz_gpui::ui::round(window, dot_x, dot_y, 7.0 * k, 7.0 * k, 3.5, p.readable_on(running.color(p), ground));
+                    if row.stops() {
+                        ui.icon(window, cx, end - 12.0 * k, top, row_h, glyphs::STOP, 16.0 * k, p.readable_on(p.error, ground));
+                        end -= 24.0 * k;
+                    }
+                }
                 // At the right a command's keys, or why it cannot run; it leaves the name three fifths of the row.
                 let side = row.disabled.map(str::to_owned).or_else(|| navigation_shortcut(row)).filter(|_| w > 320.0 * k).unwrap_or_default();
                 let side = ui.fit(&side, small, false, (end - from) * if row.disabled.is_some() { 0.6 } else { 0.4 });
@@ -367,7 +400,7 @@ impl Frame {
                 Scope::Watch => "Enter to watch    Esc to close",
                 Scope::Condition | Scope::Logpoint | Scope::HitCount => "Enter to set    Esc to close",
                 Scope::Attach => "Enter to attach    Esc to close",
-                Scope::Threads | Scope::Configurations => "Enter to choose    Esc to close",
+                Scope::Threads | Scope::Sessions | Scope::Configurations => "Enter to choose    Esc to close",
                 Scope::All | Scope::Files | Scope::Symbols => "Enter to open    Esc to close",
             };
             let keys_w = ui.width(keys, small, false);

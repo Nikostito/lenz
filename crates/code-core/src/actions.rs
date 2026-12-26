@@ -478,11 +478,11 @@ impl Session {
             CommandId::RunCurrentFile => Command::LaunchFile { debug: false },
             CommandId::DebugCurrentFile => Command::LaunchFile { debug: true },
             CommandId::DebugTestAtCaret => Command::DebugTests(crate::session::RunScope::Caret),
-            CommandId::Relaunch => Command::Relaunch,
+            CommandId::Relaunch => Command::Relaunch(crate::session::On::Focus),
             CommandId::ChooseRunConfiguration => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Configurations)),
             CommandId::RunSelectedConfiguration => Command::LaunchSelected { debug: false },
             CommandId::DebugSelectedConfiguration => Command::LaunchSelected { debug: true },
-            CommandId::StopLaunch => Command::StopLaunch,
+            CommandId::StopLaunch => Command::StopLaunch(crate::session::On::Focus),
             CommandId::EditRunConfigurations => Command::RunDialog(crate::session::DialogCommand::Open(None)),
             CommandId::OpenRunConfigurationFile => Command::OpenRunConfigurationFile,
             CommandId::ImportRunConfigurations => Command::ImportRunConfigurations,
@@ -510,6 +510,7 @@ impl Session {
             CommandId::RunToCursor => Command::Debug(crate::session::DebugCommand::RunToCursor),
             CommandId::AttachToDebugger => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Attach)),
             CommandId::SelectThread => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Threads)),
+            CommandId::ChooseDebugSession => return CatalogAction::Interface(InterfaceAction::Choose(crate::navigation::Scope::Sessions)),
             CommandId::CopyDebugValue => match self.selected_debug_value() {
                 Some(value) => Command::CopyText(value),
                 None => return CatalogAction::Disabled("Select a variable in the debug view or the Evaluate window"),
@@ -862,7 +863,7 @@ impl CommandId {
             | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
-            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread => G::Debug,
+            | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread | Self::ChooseDebugSession => G::Debug,
             Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::CloseWindow | Self::QuitAll

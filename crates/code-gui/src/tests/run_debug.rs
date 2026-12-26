@@ -531,6 +531,111 @@ fn gui_the_top_bar_runs_the_chosen_configuration_and_chooses_another(cx: &mut Te
     assert!(f.view.read_with(&v, |r, _| r.nav_buttons().iter().all(|b| b.2 != CommandId::ChooseRunConfiguration)));
 }
 
+/// A project whose configurations each run until they are stopped.
+#[cfg(target_os = "linux")]
+fn programs_project(cx: &mut TestAppContext, names: &[&str]) -> (Fixture, PathBuf) {
+    let (f, root) = ruby_project(cx);
+    let runs: String = names.iter().map(|n| format!("[[configuration]]\nname = \"{n}\"\nkind = \"command\"\nprogram = \"sleep\"\nargs = [\"30\"]\n")).collect();
+    std::fs::write(root.join(".lenz/run.toml"), runs).unwrap();
+    f.view.update(cx, |r, cx| r.dispatch(Command::SelectRunConfiguration(names[0].into()), cx));
+    settle(cx, &f, |r| r.session().state().run_selected() == Some(names[0]));
+    (f, root)
+}
+
+#[cfg(target_os = "linux")]
+fn runs(r: &ReaderView, name: &str) -> bool { r.session().running(name).is_some() }
+
+/// Starts `name` and waits until its program runs, so a Stop reaches the program.
+#[cfg(target_os = "linux")]
+fn start_program(cx: &mut TestAppContext, f: &Fixture, name: &str) {
+    f.view.update(cx, |r, cx| r.dispatch(Command::Launch { name: name.into(), debug: false }, cx));
+    settle(cx, f, |r| r.session().state().terminal().view(code_core::terminal::Panel::Run).tabs().any(|t| t.label() == name && t.running()));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_the_run_widget_follows_its_program_and_its_list_stops_another(cx: &mut TestAppContext) {
+    use code_core::terminal::Panel;
+    let (f, _root) = programs_project(cx, &["web", "api", "job"]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0)));
+    draw(&mut v);
+    let bar = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.nav_buttons());
+    let ids = |v: &mut VisualTestContext| bar(v).iter().rev().map(|b| b.2).filter(|id| matches!(id, CommandId::RunSelectedConfiguration | CommandId::Relaunch | CommandId::DebugSelectedConfiguration | CommandId::StopLaunch)).collect::<Vec<_>>();
+    let at = |v: &mut VisualTestContext, id: CommandId| bar(v).iter().find(|b| b.2 == id).map(|b| point(px((b.0 + b.1) / 2.0), px(crate::frame::toolbar_h() / 2.0))).expect("its button");
+    // Another program does not give the widget a Stop.
+    start_program(cx, &f, "api");
+    f.view.update(cx, |r, cx| r.dispatch(Command::SelectRunConfiguration("web".into()), cx));
+    draw(&mut v);
+    assert_eq!(ids(&mut v), [CommandId::RunSelectedConfiguration, CommandId::DebugSelectedConfiguration]);
+    let chooser = |v: &mut VisualTestContext| bar(v).into_iter().find(|b| b.2 == CommandId::ChooseRunConfiguration).unwrap();
+    let quiet = chooser(&mut v);
+    let run = at(&mut v, CommandId::RunSelectedConfiguration);
+    v.simulate_click(run, Modifiers::default());
+    settle(cx, &f, |r| r.session().state().terminal().view(Panel::Run).tabs().any(|t| t.label() == "web" && t.running()));
+    draw(&mut v);
+    assert_eq!(ids(&mut v), [CommandId::Relaunch, CommandId::DebugSelectedConfiguration, CommandId::StopLaunch]);
+    let marked = chooser(&mut v);
+    assert!(marked.1 - marked.0 > quiet.1 - quiet.0, "its state's mark before the name");
+    // Its list: a Stop on each running row; the list stays and follows.
+    let list = at(&mut v, CommandId::ChooseRunConfiguration);
+    v.simulate_click(list, Modifiers::default());
+    draw(&mut v);
+    let stop = |v: &mut VisualTestContext, name: &str| f.view.read_with(v, |r, _| {
+        let row = r.session().state().navigation().unwrap().rows.iter().position(|row| row.label == name).unwrap();
+        r.navigation_stop_bounds(row).map(|b| b.center())
+    });
+    assert!(stop(&mut v, "job").is_none(), "nothing to stop");
+    let api = stop(&mut v, "api").expect("a Stop on the running row");
+    v.simulate_click(api, Modifiers::default());
+    settle(cx, &f, |r| !runs(r, "api"));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Navigation { .. })) && r.session().state().run_selected() == Some("web") && runs(r, "web")));
+    assert!(stop(&mut v, "api").is_none());
+    // Stop's key: the highlighted row's program.
+    let selected = f.view.read_with(&v, |r, _| r.session().state().navigation().unwrap().rows.iter().position(|row| row.label == "web").unwrap());
+    for _ in 0..selected { v.simulate_keystrokes("down"); }
+    if let Some(up) = f.view.read_with(&v, |r, _| match r.modal { Some(Modal::Navigation { at, .. }) => at.checked_sub(selected), _ => None }) { for _ in 0..up { v.simulate_keystrokes("up"); } }
+    v.simulate_keystrokes("ctrl-shift-f2");
+    settle(cx, &f, |r| !runs(r, "web"));
+    // A click elsewhere on a row chooses it.
+    draw(&mut v);
+    let job = f.view.read_with(&v, |r, _| r.navigation_row_center(r.session().state().navigation().unwrap().rows.iter().position(|row| row.label == "job").unwrap()));
+    v.simulate_click(job, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().run_selected() == Some("job")));
+    // The Run window's buttons are its front tab's, whatever the widget has.
+    start_program(cx, &f, "job");
+    start_program(cx, &f, "api");
+    f.view.update(cx, |r, cx| r.dispatch(Command::SelectRunConfiguration("job".into()), cx));
+    draw(&mut v);
+    let heading = |v: &mut VisualTestContext, id: CommandId| f.view.read_with(v, |r, _| r.terminal_layout(Panel::Run).unwrap().buttons.iter().find(|b| b.1 == id).expect("in the heading").0.center());
+    let stop = heading(&mut v, CommandId::StopLaunch);
+    v.simulate_click(stop, Modifiers::default());
+    settle(cx, &f, |r| !runs(r, "api"));
+    assert!(f.view.read_with(&v, |r, _| runs(r, "job") && r.session().state().terminal().prompt().is_none()));
+    draw(&mut v);
+    let again = heading(&mut v, CommandId::Relaunch);
+    v.simulate_click(again, Modifiers::default());
+    settle(cx, &f, |r| runs(r, "api") && runs(r, "job"));
+    // The widget's own Stop: the chosen one's.
+    draw(&mut v);
+    let stop = at(&mut v, CommandId::StopLaunch);
+    v.simulate_click(stop, Modifiers::default());
+    settle(cx, &f, |r| !runs(r, "job"));
+    assert!(f.view.read_with(&v, |r, _| runs(r, "api")));
+    // The narrowest window that shows the widget keeps its buttons apart; a narrower one leaves it out whole.
+    start_program(cx, &f, "job");
+    let shown = (600..900).step_by(10).find(|w| {
+        v.simulate_resize(size(px(*w as f32), px(500.0)));
+        draw(&mut v);
+        !ids(&mut v).is_empty()
+    }).expect("a width that shows it");
+    assert_eq!(ids(&mut v), [CommandId::Relaunch, CommandId::DebugSelectedConfiguration, CommandId::StopLaunch], "at {shown}");
+    let mut spans: Vec<(f32, f32)> = bar(&mut v).iter().map(|b| (b.0, b.1)).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(spans.windows(2).all(|w| w[0].1 <= w[1].0) && spans.iter().all(|s| s.1 <= shown as f32), "{spans:?}");
+}
+
 #[gpui::test]
 fn gui_the_environment_and_working_directory_open_lists_to_choose_from(cx: &mut TestAppContext) {
     let (f, root) = ruby_project(cx);
@@ -769,4 +874,120 @@ fn gui_a_variables_right_click_menu_copies_watches_and_evaluates_and_copy_takes_
     v.simulate_keystrokes("escape");
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Evaluate { .. }))));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_the_debug_window_picks_between_programs_and_its_tools_act_on_the_one_shown(cx: &mut TestAppContext) {
+    let (f, root) = programs_project(cx, &["api"]);
+    let path = root.join("app/x.rb");
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0)));
+    start_program(cx, &f, "api");
+    let two = |v: &mut VisualTestContext| { f.view.update(v, |r, cx| { r.session_mut_for_tests().debug_two_for_tests((&path, 2), (&path, 3)); cx.notify(); }); draw(v); };
+    let button = |v: &mut VisualTestContext, id: CommandId| f.view.read_with(v, |r, _| r.results_buttons().into_iter().find(|(_, i, _)| *i == id).map(|(b, ..)| b));
+    let shown = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| { let st = r.session().state(); (st.debug().unwrap().label.clone(), st.current_source().unwrap().line_of(st.selection().unwrap().head)) });
+    let programs = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().debug_sessions().iter().map(|s| (s.label.clone(), s.running.is_some())).collect::<Vec<_>>());
+    two(&mut v);
+    assert_eq!(shown(&mut v), ("web".into(), 1));
+    let picker = button(&mut v, CommandId::ChooseDebugSession).expect("the picker");
+    v.simulate_mouse_move(picker.center(), None, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.bar_tip.as_ref().is_some_and(|(t, _)| t.starts_with("Choose Debugged Program"))));
+    v.simulate_click(picker.center(), Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().navigation().is_some_and(|n| n.scope == code_core::navigation::Scope::Sessions && n.rows.len() == 2) && r.navigation_stop_bounds(0).is_none()));
+    v.simulate_keystrokes("down enter");
+    draw(&mut v);
+    assert_eq!(shown(&mut v), ("worker".into(), 2));
+    // The toolbar's Stop ends the one shown, though the run widget's program runs too.
+    let stop = button(&mut v, CommandId::StopLaunch).unwrap();
+    v.simulate_click(stop.center(), Modifiers::default());
+    assert_eq!(programs(&mut v), [("web".into(), true), ("worker".into(), false)]);
+    assert!(f.view.read_with(&v, |r, _| runs(r, "api")));
+    // So does Stop's key with the keys in the Debug window; elsewhere it is the widget's.
+    two(&mut v);
+    f.view.update(&mut v, |r, cx| { r.results_focus = true; cx.notify(); });
+    v.simulate_keystrokes("ctrl-shift-f2");
+    assert_eq!(programs(&mut v), [("web".into(), false), ("worker".into(), true)]);
+    assert!(f.view.read_with(&v, |r, _| runs(r, "api")));
+    f.view.update(&mut v, |r, cx| { r.results_focus = false; cx.notify(); });
+    v.simulate_keystrokes("ctrl-shift-f2");
+    settle(cx, &f, |r| !runs(r, "api"));
+    assert_eq!(programs(&mut v), [("web".into(), false), ("worker".into(), true)]);
+    // A narrow window keeps the picker and the toolbar apart.
+    v.simulate_resize(size(px(640.0), px(500.0)));
+    draw(&mut v);
+    let (picker, first) = (button(&mut v, CommandId::ChooseDebugSession).expect("the picker stays"), button(&mut v, CommandId::Relaunch).unwrap());
+    assert!(picker.left() >= px(0.0) && picker.size.width > px(40.0) && picker.right() <= first.left(), "{picker:?} {first:?}");
+}
+
+#[gpui::test]
+fn gui_a_compounds_programs_are_ticked_in_the_dialog(cx: &mut TestAppContext) {
+    use code_core::{run_config::{COMMAND, COMPOUND}, session::{DialogButton, DialogCommand}};
+    use crate::run_dialog::RunFocus;
+    let (f, root) = ruby_project(cx);
+    let file = root.join(".lenz/run.toml");
+    let jobs: String = (0..30).map(|i| format!("[[configuration]]\nname = \"job {i:02}\"\nkind = \"command\"\nprogram = \"true\"\n")).collect();
+    std::fs::write(&file, jobs).unwrap();
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| { draw(v); f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn")) };
+    let ticked = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().members().into_iter().filter(|m| m.ticked).map(|m| m.label).collect::<Vec<_>>());
+    let focus = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| match r.modal { Some(Modal::RunDialog { focus, .. }) => focus, _ => panic!("closed") });
+    v.simulate_keystrokes("ctrl-n");
+    let menu = layout(&mut v).menu.unwrap();
+    let at = menu.rows.iter().position(|(.., c)| c.kind == &COMPOUND).expect("a Compound row");
+    assert_eq!((menu.rows[at - 1].2.kind, menu.rows[at - 1].2.heading, menu.rows[at].2.heading), (&COMMAND, Some("Other"), None), "under Other");
+    v.simulate_click(menu.rows[at].0.center(), Modifiers::default());
+    type_text(&mut v, "All");
+    let l = layout(&mut v);
+    assert_eq!(l.fields.iter().map(|s| s.view.label).collect::<Vec<_>>(), ["Name", "Configurations"]);
+    let list = l.members.expect("the list");
+    assert!(list.rows.len() < 30 && list.rows.iter().all(|(b, ..)| list.bounds.contains(&b.center()) && b.bottom() <= list.bounds.bottom()));
+    // A click ticks a row and gives the list the keys; Space ticks the highlighted one.
+    v.simulate_click(list.rows[2].0.center(), Modifiers::default());
+    assert_eq!((ticked(&mut v), focus(&mut v)), (vec!["job 02".to_owned()], RunFocus::Members));
+    v.simulate_keystrokes("down space up up up space");
+    assert_eq!(ticked(&mut v), ["job 00", "job 02", "job 03"]);
+    v.simulate_click(list.rows[2].0.center(), Modifiers::default());
+    type_text(&mut v, "x");
+    assert_eq!(ticked(&mut v), ["job 00", "job 03"], "ticked again, it is not; letters do nothing");
+    assert!(layout(&mut v).fields.iter().all(|s| s.view.error.is_none()));
+    // Tab leaves the list, and comes back to it.
+    v.simulate_keystrokes("tab");
+    assert_eq!(focus(&mut v), RunFocus::Tree);
+    v.simulate_keystrokes("shift-tab");
+    assert_eq!(focus(&mut v), RunFocus::Members);
+    // In a low window the highlighted row stays in view; the wheel scrolls the list alone.
+    v.simulate_resize(size(px(640.0), px(420.0)));
+    let shown = |v: &mut VisualTestContext| { let m = layout(v).members.unwrap(); (m.at, m.rows.iter().map(|(_, i, _)| *i).collect::<Vec<_>>()) };
+    for _ in 0..40 { v.simulate_keystrokes("down") }
+    let (at, rows) = shown(&mut v);
+    assert_eq!((at, rows.last()), (29, Some(&29)));
+    assert!(!rows.contains(&0));
+    let middle = layout(&mut v).members.unwrap().bounds.center();
+    let turn = |v: &mut VisualTestContext, rows: f32| v.simulate_event(gpui::ScrollEvent { position: middle, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, rows)), ..Default::default() });
+    turn(&mut v, 100.0);
+    let (at, rows) = shown(&mut v);
+    assert_eq!((at, rows.first()), (29, Some(&0)), "the highlighted row stays where it is");
+    let first = layout(&mut v).members.unwrap().rows[1].clone();
+    v.simulate_click(first.0.center(), Modifiers::default());
+    assert_eq!((ticked(&mut v), shown(&mut v)), (["job 00", "job 01", "job 03"].map(String::from).to_vec(), (1, rows)), "a click takes the row it is on, and nothing moves");
+    turn(&mut v, -100.0);
+    assert_eq!(shown(&mut v).1.last(), Some(&29));
+    v.simulate_keystrokes("home");
+    assert_eq!(shown(&mut v).1.first(), Some(&0));
+    for (w, h) in [(400.0, 260.0), (160.0, 120.0), (1.0, 1.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+        v.simulate_keystrokes("down");
+    }
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    let ok = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
+    v.simulate_click(ok, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.session().state().run_dialog().is_none()));
+    let written = code_core::run_config::read(&root).unwrap().configurations;
+    assert_eq!((written.len(), written.last().unwrap().members()), (31, &["job 03", "job 00", "job 01"].map(String::from)[..]));
 }

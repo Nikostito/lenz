@@ -94,7 +94,14 @@ impl App {
             fill(buf, line, ground);
             // At the right a command's keys, or why it cannot run; the name keeps two fifths of the row.
             let side = fit(result.disabled.or(result.shortcut.as_deref()).unwrap_or_default(), line.width * 3 / 5);
-            let end = line.right().saturating_sub(1);
+            let mut end = line.right().saturating_sub(1);
+            // A running configuration's row ends in its Stop.
+            if result.stops() && end > line.x + 8 {
+                let stop = Rect::new(end - 3, y, 3, 1);
+                text(buf, stop.x, y, end, " ■ ", ground.fg(color(p.readable_on(p.error, if selected { p.menu_selected(p.status_bg) } else { p.status_bg }))));
+                geometry.navigation_stops.push((at, stop));
+                end = stop.x;
+            }
             let from = end.saturating_sub(side.width() as u16);
             text(buf, from, y, end, &side, quiet);
             let end = if side.is_empty() { end } else { from.saturating_sub(2) };
@@ -109,6 +116,7 @@ impl App {
                     after
                 }
                 Kind::Symbol => text(buf, x, y, end, &Icon::Book.label(nerd, &result.label), name),
+                Kind::Action if let Some(running) = result.running => { let x = text(buf, x, y, end, "● ", quiet.fg(color(p.readable_on(running.color(p), p.status_bg)))); text(buf, x, y, end, &result.label, name) }
                 Kind::Action => { let mark = code_core::chrome::toggle_mark(result.on); let x = text(buf, x, y, end, if mark.is_empty() { "  " } else { mark }, name); text(buf, x, y, end, &result.label, name) }
             };
             if !whole && x + 2 < end { text(buf, x + 2, y, end, &fit(&result.detail, end - x - 2), quiet); }
@@ -132,7 +140,7 @@ impl App {
             Scope::Watch => "watches",
             Scope::Condition | Scope::Logpoint | Scope::HitCount => "sets",
             Scope::Attach => "attaches",
-            Scope::Threads | Scope::Configurations => "chooses",
+            Scope::Threads | Scope::Sessions | Scope::Configurations => "chooses",
             Scope::All | Scope::Files | Scope::Symbols | Scope::Recent => "opens",
         };
         frame::hints(buf, Rect { width: from.saturating_sub(row.x + 2), ..row }, &[("Enter", run), ("↑↓", "choose"), ("Esc", "closes")], p);

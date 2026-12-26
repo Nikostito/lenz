@@ -17,7 +17,7 @@ pub(super) struct Terminals {
     decision: Option<Decision>,
     close_approved: Option<u64>,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Decision {
     Close(Id, u64),
     Stop(Id, u64),
@@ -56,6 +56,7 @@ impl Session {
     pub fn panel_disabled(&self, panel: Panel, id: CommandId) -> Option<&'static str> {
         match id {
             CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal => self.terminal_disabled_in(panel, id),
+            _ if panel == Panel::Run => self.disabled_on(id, &On::Tab),
             _ => self.disabled(id),
         }
     }
@@ -224,6 +225,15 @@ impl Session {
         reuse: &str,
         panel: Panel,
     ) -> Result<(Id, Effect), String> {
+        self.run_in_tab(program, reuse, panel, true)
+    }
+
+    /// [`Self::run_in_terminal`] in a tab that stays where it is: neither shown nor focused.
+    pub(super) fn run_behind(&mut self, program: terminal::Program, reuse: &str, panel: Panel) -> Result<(Id, Effect), String> {
+        self.run_in_tab(program, reuse, panel, false)
+    }
+
+    fn run_in_tab(&mut self, program: terminal::Program, reuse: &str, panel: Panel, front: bool) -> Result<(Id, Effect), String> {
         if !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Err("Integrated terminals are currently supported on Linux and macOS".into());
         }
@@ -246,7 +256,7 @@ impl Session {
             _ => {}
         }
         let existing = existing.map(|t| t.id);
-        Ok(self.run_program(program, existing, reuse, panel))
+        Ok(self.run_program(program, existing, reuse, panel, front))
     }
 
     /// Runs an agent in the agents' panel: in a tab whose `key` agent has ended, or in a new one, named after it and numbered
@@ -261,11 +271,12 @@ impl Session {
         };
         let ended = ended.map(|t| t.id);
         program.label = name;
-        self.run_program(program, ended, key, Panel::Agents).1
+        self.run_program(program, ended, key, Panel::Agents, true).1
     }
 
-    /// Runs `program` in the tab `existing`, whose process has ended, or in a new one of `panel`.
-    fn run_program(&mut self, program: terminal::Program, existing: Option<Id>, reuse: &str, panel: Panel) -> (Id, Effect) {
+    /// Runs `program` in the tab `existing`, whose process has ended, or in a new one of `panel`; `front` shows it, with
+    /// the keys.
+    fn run_program(&mut self, program: terminal::Program, existing: Option<Id>, reuse: &str, panel: Panel, front: bool) -> (Id, Effect) {
         self.cancel_close();
         let label = program_label(&program);
         let id = match existing {
@@ -287,10 +298,10 @@ impl Session {
                 id
             }
         };
-        let effect = self.terminal_command(T::Activate(id));
+        let effect = if front { self.terminal_command_now(T::Activate(id)) } else { Effect { repaint: true, ..Effect::default() } };
         self.start_terminal(id);
-        // Its new generation is a new program: the bottom is settled again for it.
-        self.terminal_shown();
+        // Now that its generation is the new program's: the tab's last one may have been debugged.
+        if front { self.terminal_shown() }
         (id, effect)
     }
 
@@ -316,10 +327,10 @@ impl Session {
     fn terminal_shown(&mut self) {
         let panel = self.state.terminal.panel();
         if panel == Panel::Agents || !self.state.terminal.view(panel).shown() { return }
-        if panel == Panel::Run && self.state.run_hosted() {
-            self.state.terminal.host_run();
-            if let Some(r) = self.state.results.as_mut().filter(|r| r.is_debug()) { r.hidden = false }
-            if let Some(d) = self.state.debug.as_mut() { d.tab = crate::session::DebugTab::Output; d.pane_at = None }
+        if panel == Panel::Run && let Some(id) = self.state.session_in_front() {
+            self.show_session(id);
+            if let Some(d) = self.state.debug_mut() { d.tab = crate::session::DebugTab::Output; d.pane_at = None }
+            self.show_debug_view();
         } else if let Some(r) = self.state.results.as_mut().filter(|r| r.is_debug()) {
             r.hidden = true;
         }
@@ -771,6 +782,8 @@ impl Session {
                 self.stop_terminal_process(id, generation);
                 if matches!(decision, Decision::Close(_, _)) {
                     self.state.terminal.remove(id);
+                    // The tab now in front may be a debugged program's.
+                    self.terminal_shown();
                 } else if let Some(tab) = self.state.terminal.tabs.get_mut(index) {
                     tab.running = false;
                     tab.starting = false;
@@ -827,6 +840,22 @@ impl Session {
             tab.status = if awaiting { "Stopping…" } else { "Stopped" }.into();
         }
     }
+    /// Stop the program of tab `id` without the question [`T::Stop`] asks.
+    pub(super) fn stop_terminal(&mut self, id: Id) {
+        let Some(generation) = self.state.terminal.tabs.iter().find(|t| t.id == id).map(|t| t.generation) else { return };
+        let decision = Decision::Stop(id, generation);
+        // A question whether to stop it has its answer.
+        if self.terminals.decision == Some(decision) { (self.terminals.decision, self.state.terminal.prompt) = (None, None) }
+        self.finish_terminal_decision(decision);
+    }
+
+    /// Whether what tab `id` ran as its start `generation` is over, with how it ended when that is known: a tab closed or
+    /// started again since does not run it, and a program killed early may leave no exit status.
+    pub(super) fn terminal_over(&self, id: Id, generation: u64) -> Option<Option<terminal::Exit>> {
+        let Some(tab) = self.state.terminal.tabs.iter().find(|t| t.id == id && t.generation == generation) else { return Some(None) };
+        (tab.exit.is_some() || !(tab.running || tab.starting || self.terminal_awaiting(id))).then_some(tab.exit)
+    }
+
     fn stop_terminal_process(&mut self, id: Id, generation: u64) {
         if let Some((_, cancel)) = self.terminals.starting.get(&id) {
             cancel.store(true, Ordering::Release);

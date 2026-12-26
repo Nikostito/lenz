@@ -19,17 +19,19 @@ Enter to start one. What Lenz finds by itself needs no setup (a Rails app's serv
 with the open file, when Lenz can run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
-configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run**, **Debug**,
-and **■ Stop** while something runs, a test run included. The first configuration is chosen when a project opens, and
-whatever is started from anywhere becomes the choice; **Choose Run Configuration…**, **Run Selected Configuration** and
-**Debug Selected Configuration** are the same in the Run menu. It gives way first in a narrow window or terminal.
+configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run** and
+**Debug**. While the chosen one's own program runs, a mark before the name says so, and the buttons are **Rerun**,
+**Debug** and **■ Stop**. The first configuration is chosen when a project opens, and whatever is started from anywhere
+becomes the choice; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration**
+are the same in the Run menu. It gives way first in a narrow window or terminal.
 
 **Run → Edit Run Configurations…** opens the Run/Debug Configurations dialog, laid out as RubyMine's: the project's
 configurations in a tree by framework on the left, with **+**, **−** (Delete in the tree) and **Copy** (Ctrl+D) above
 it, and the selected configuration's fields on the right, each labelled and in the order of its framework.
 
 **+** (Insert or Ctrl+N) opens a menu of the frameworks: **In this project** first, with what Lenz found and the folder
-it found it in (`Rails server · backend`), then each language's, and **Command** under Other. Up and Down choose one,
+it found it in (`Rails server · backend`), then each language's, and **Command** and [**Compound**](#compound) under
+Other. Up and Down choose one,
 Enter or a click adds it, with its working folder filled in when it was found in one.
 
 Arguments are typed as in a shell (`--pid 'tmp/my pid'`) and environment variables as `NAME=value` pairs. A field with
@@ -56,6 +58,19 @@ a subfolder offers carries the folder's name, `backend: Rails server`, and runs 
 at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
 
+### Compound
+
+A **Compound** starts several of the project's configurations together: a Rails server and the front end's dev server,
+say. It has no program of its own. In the dialog its field **Configurations** lists the project's programs, those Lenz
+found included: a click or Space ticks one, Up and Down go through them. A found one is written to the file when it is
+ticked, since a compound names configurations of the file. Renaming a configuration renames it in the compounds that
+list it; deleting one leaves its name there, marked as missing.
+
+Run starts them all at once, each in its own tab, and says what became of each (`running web · api was already
+running`); one that cannot start does not keep the others from starting. Debug debugs those whose language has
+a debugger and runs the rest. Stop and Rerun act on all of them, and each can still be stopped or run again alone. A
+compound starts programs only: not tests, and not another compound.
+
 ### .lenz/run.toml
 
 **Open .lenz/run.toml** opens the file, creating it with the detected configurations as an example. It can be committed
@@ -75,6 +90,11 @@ kind = "rspec"
 cwd = "engines/billing"          # inside the project
 path = "spec/models"             # read from cwd, as every path here
 test = "is valid"                # one test by its name; every one when left out
+
+[[configuration]]
+name = "All"
+kind = "compound"                # starts others of this file together
+configurations = ["API", "web"]
 ```
 
 | `kind` | Its own fields |
@@ -85,6 +105,7 @@ test = "is valid"                # one test by its name; every one when left out
 | `rake` | `task`, `environment`, `ruby_args` |
 | `ruby` | `script`, `ruby_args` |
 | `rspec`, `minitest` | `path`, `test`, `environment`, `ruby_args` |
+| `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
 Lenz added, spoils only itself: the dialog lists it under **Not understood** with its reason, Run says the same, and
@@ -94,13 +115,30 @@ save, delete or import in the dialog.
 
 ### Where a program runs
 
-The program runs in the **Run** terminal tab, in its working folder, with the environment its language server's settings
-give (Ruby's: `providers.ruby-lsp`). One runs at a time: **Stop Run or Debug** (Ctrl+Shift+F2) stops it, the tab's own
-Stop does too, and **Rerun Last Configuration** (Ctrl+F5) starts it again, run or debugged as before.
+The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
+settings give (Ruby's: `providers.ruby-lsp`). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
-beside a program; Stop then ends the one chosen in the top bar.
+beside programs.
+
+### Several programs at once
+
+Any number of configurations run or are debugged side by side, each once: starting one that runs says so. The run
+widget's list shows what each does (`running`, `debugging`, `paused`) with a **■** that stops it and keeps the list open.
+
+**Stop Run or Debug** (Ctrl+Shift+F2) and **Rerun Program** (Ctrl+F5) act where you are:
+
+| Where | What they stop or run again |
+| --- | --- |
+| The run widget's buttons | The chosen configuration's program |
+| The Run window: its **↻** and **■**, or the keys while it has the focus | The front tab's program |
+| The Debug window: its toolbar, or the keys while it has the focus | The program it shows |
+| The widget's open list | Stop only: the highlighted configuration's program |
+| The keys anywhere else | Stop: the chosen configuration's program, or the only one that runs. Rerun: the configuration or debugged test started last (tests run without the debugger have Rerun Last Test Run) |
+
+Neither asks a question: Rerun stops the program and starts it again, run or debugged as before. A second Stop ends a
+debugged program whose debugger does not react. Closing a tab whose program runs, or the window, still asks.
 
 ## Breakpoints
 
@@ -143,7 +181,9 @@ its line.
 
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
 runner's own command under the debugger and still records the test's result). A **Command** is debugged as the
-project's language; where Lenz has no debugger for it, Debug is off and says why. The program starts in the **Run**
+project's language; where Lenz has no debugger for it, Debug is off and says why. A command of another language (`npm`
+beside a Rails app) runs all the same, but its session stays at *Starting…* until Lenz gives up after two minutes: Run
+it instead. The program starts in the **Run**
 panel, apart from your own terminals; Lenz connects and the program runs until a breakpoint. Then:
 
 - the editor opens the stopped line, its whole width tinted with the accent (a breakpoint's line faintly red), and the
@@ -167,6 +207,11 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   them to the evaluate line, ready to type. **Breakpoints** lists each one's place, its line's code and what it does
   besides stopping (its condition, log message, hit count). When the debugger cannot read another thread's stack, Lenz
   says so instead of showing frames. In a narrow panel the frames are a tab of their own (Alt+1);
+- with more than one program debugged, the heading starts with the name of the one it shows, and says how many others
+  wait (`web ▾ · 1 more paused`): a click, or **Choose Debugged Program…** in the Debug menu, lists them, each with
+  what it does and where it stopped. Frames, variables, console and steps are those of the program shown. A program that
+  stops comes to the window by itself, unless another one is paused there: then it waits in the list, and a message
+  names it and its line;
 - the keys go to the stopped line, also from a focused terminal tab;
 - the lines above the stop show the values of the variables they name after their text (`count = 1  @user = #<User id:
   3>`), in italics in a muted accent, as RubyMine's inline debugger does (up to 40 lines above, four values a line),
@@ -224,7 +269,8 @@ Shift+Enter does); **Remove Watch** (Delete) removes the one selected.
 **Run to Cursor** (Alt+F9) continues to the caret's line, through a breakpoint there that lasts until the next stop.
 
 **Stop** ends a debugged program through the debugger (no question asked). The debug view stays after the program
-ends, with its console, until the next Debug; **Show Debugger** brings it back after another list replaced it.
+ends, with its console, until another program is debugged; **Show Debugger** brings it back after another list replaced
+it.
 
 ## Tool windows
 

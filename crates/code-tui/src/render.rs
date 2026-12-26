@@ -27,7 +27,7 @@ use ratatui::{
 };
 use code_core::{
     navigation::{Kind, Scope},
-    session::{Command, CommandId, MenuEntry, Rendering, Split, StartItem, State, View},
+    session::{Command, CommandId, MenuEntry, On, Rendering, Split, StartItem, State, View},
     tabs::{Tab, TabId},
     terminal::Panel,
     text::SnapshotKey,
@@ -43,6 +43,8 @@ pub(crate) struct Geometry {
     pub app_menu: Rect,
     /// The top bar's `?`.
     pub help: Rect,
+    /// The top bar's run widget.
+    pub run_widget: Rect,
     pub command_menus: Vec<Rect>,
     /// A host's buttons at the end of the tabs, as [`crate::host::Parts`] lists them.
     pub host_tools: Vec<Rect>,
@@ -101,6 +103,8 @@ pub(crate) struct Geometry {
     pub code_actions_first: usize,
     pub navigation_scopes: Vec<(Scope, Rect)>,
     pub navigation_revision: Option<u64>,
+    /// The Stop of each running configuration in the list, by its row.
+    pub navigation_stops: Vec<(usize, Rect)>,
     /// Project search: its text and file-pattern fields, and each option's toggle.
     pub search_fields: Vec<Rect>,
     pub search_toggles: Vec<(CommandId, Rect)>,
@@ -582,6 +586,7 @@ impl App {
 
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
         self.show_documentation();
+        self.say_debug_keys();
         // The Evaluate window follows the core's, also once a menu over it closed.
         self.sync_evaluate_window();
         for pane in 0..2 { self.session.dispatch(Command::SetNativeContext { pane, context: 1 }); }
@@ -919,8 +924,12 @@ impl App {
         let head = Icon::Search.label(self.nerd_icons(), &title);
         let title_fg = if header.error { p.error } else if self.focus == Focus::Results { p.accent } else { p.fg };
         fill(frame.buffer_mut(), Rect::new(area.x, area.y, area.width, 1), style(p.fg, p.header_bg));
-        line(frame.buffer_mut(), area, &head, style(title_fg, p.header_bg).add_modifier(Modifier::BOLD));
-        let detail_x = area.x.saturating_add(head.width() as u16 + 2);
+        let head_fg = style(title_fg, p.header_bg).add_modifier(Modifier::BOLD);
+        // The shown program's picker comes before the title, which is then drawn up to the buttons.
+        let picker = header.picker.as_ref().map(|t| format!(" {t} "));
+        let head_x = area.x.saturating_add(picker.as_ref().map_or(0, |t| t.width() as u16));
+        if picker.is_none() { line(frame.buffer_mut(), area, &head, head_fg); }
+        let detail_x = head_x.saturating_add(if picker.is_some() { title.width() } else { head.width() } as u16 + 2);
         // The buttons at the right, over a narrow heading's text; the keys left of them when they fit.
         let mut right = area.right();
         let debug = results.is_debug();
@@ -947,7 +956,7 @@ impl App {
                 if matches!(tool, T::Mute | T::Watch | T::StepOut | T::Pause | T::Stop) { right -= 1; }
                 right -= 2;
                 let rect = Rect::new(right, area.y, 2, 1);
-                let enabled = self.session.disabled(id).is_none();
+                let enabled = self.session.disabled_on(id, &On::Session).is_none();
                 let on = tool == T::Mute && self.session.state().breakpoints_muted();
                 let fg = if !enabled { p.dim } else { tone.unwrap_or(p.fg) };
                 let bg = if on || self.tool_hover == Some(id) && enabled { p.fold_bg } else { p.header_bg };
@@ -965,10 +974,18 @@ impl App {
             geometry.controls.push((id, rect));
             if debug && id == CommandId::ToggleResults { right = right.saturating_sub(1); }
         }
+        if let Some(text) = &picker {
+            let rect = Rect::new(area.x, area.y, (text.width() as u16).min(right.saturating_sub(area.x)), 1);
+            let bg = if self.tool_hover == Some(CommandId::ChooseDebugSession) { p.fold_bg } else { p.header_bg };
+            line(frame.buffer_mut(), rect, &parts::fit(text, rect.width), style(p.fg, bg));
+            if rect.width > 0 { geometry.controls.push((CommandId::ChooseDebugSession, rect)); }
+            let room = right.saturating_sub(head_x);
+            if room > 0 { line(frame.buffer_mut(), Rect::new(head_x, area.y, room, 1), &parts::fit(&title, room), head_fg); }
+        }
         // The found count and progress up to the buttons, ending in `…` when cut.
         let room = right.saturating_sub(detail_x + 1) as usize;
         // A debug tool under the pointer: its name and key (or why it cannot run now) in place of the detail.
-        let tip = self.tool_hover.filter(|id| geometry.controls.iter().any(|(i, _)| i == id)).map(|id| self.session.find_terminal_tooltip(id));
+        let tip = self.tool_hover.filter(|id| geometry.controls.iter().any(|(i, _)| i == id)).map(|id| self.session.terminal_tooltip_on(id, &On::Session));
         if room > 0 {
             let mut detail = tip.clone().unwrap_or_else(|| header.detail.clone());
             if detail.width() > room {

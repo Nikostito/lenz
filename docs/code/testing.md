@@ -52,7 +52,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Run Tests (explorer) | | The same for the file or folder highlighted in the explorer |
 | Rerun Last Test Run | Shift+F10 | Runs the same targets again |
 | Rerun Failed Tests | | Runs exactly the tests that failed in the last run |
-| Stop Test Run… | Ctrl+F2 | Stops the run, with the terminal's usual confirmation |
+| Stop Test Run | Ctrl+F2 | Stops the run |
 | Show Test Difference | | Lenz Diff on the failed comparison at the caret (else the run's first one) |
 | Show Test Results | | Lists every result, with failures' messages and backtrace frames to open |
 | Next / Previous Test Failure | | Opens the failing line of the next or previous failure |
@@ -64,11 +64,15 @@ Tests run from the saved file. A file with unsaved edits is refused with “Save
 saved for you. One run happens at a time.
 
 A folder's run takes the test files Lenz's file list has under it (`_spec.rb`, `_test.rb`, `test_*.rb`, test support
-skipped) and passes them to one command, named `RSpec: spec/models (12 files)` in the Tests tab; Rerun Last Test Run
-runs the same files again. Files of another runner or of another project (a nested `Gemfile`, an engine) cannot share
-that command: the largest group runs and the status says how many were left to run separately. A folder with no tests
-says so, an unsaved test file in it is refused like a file's, and so is a folder whose paths would pass 256 KiB of
-arguments.
+skipped) and passes them to one command, named `RSpec: spec/models (12 files)` in its tab; Rerun Last Test Run runs the
+same files again. A folder with no tests says so, an unsaved test file in it is refused like a file's, and so is a
+folder whose paths would pass 256 KiB of arguments.
+
+Files of another runner or of another project (a nested `Gemfile`, an engine) cannot share a command: each group runs
+by its own, one after the other, the largest first, for a folder and for the changes commands. It is one run: every
+file shows as running from the start, the failures are one list, each group has its own tab in the Run window, and a
+last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that cannot start does not hold the next.
+Stop ends the whole run; Rerun Last Test Run repeats every group, and Rerun Failed Tests only those with failures.
 
 A whole file runs by its name when no open tab has parsed it: `_spec.rb` is RSpec (Minitest's spec syntax under
 `test/`), `_test.rb` and `test_*.rb` are Minitest. Test support such as `spec_helper.rb`, `rails_helper.rb` and
@@ -79,7 +83,7 @@ any characters.
 
 A [Run Configuration](debugging.md#run-configurations) of RSpec or Minitest is a test run too: started from the top
 bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and Show Test Difference.
-It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Last Configuration repeat
+It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program repeat
 them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved edits
 is refused like a file's run.
 

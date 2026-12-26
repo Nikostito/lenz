@@ -72,10 +72,12 @@ mod test_runs;
 pub use test_runs::RunScope;
 #[path = "session/run_debug.rs"]
 mod run_debug;
+mod launches;
+pub use launches::{On, RunWidget, Running};
 pub mod debug_text;
 mod run_dialog;
-pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow, menu_rows};
+pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, SessionRow, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RunDialog, TreeRow, menu_rows};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
@@ -709,14 +711,14 @@ pub enum Command {
     LaunchFile { debug: bool },
     /// Run tests under the debugger (Debug Test at Caret, or a line's).
     DebugTests(RunScope),
-    /// Start the last Run or Debug again.
-    Relaunch,
+    /// Run a program again as it was started, stopping it first when it still runs.
+    Relaunch(On),
     /// The top bar's chooser picked the configuration its Run and Debug start.
     SelectRunConfiguration(String),
     /// Start the configuration the top bar shows (under the debugger when `debug`).
     LaunchSelected { debug: bool },
-    /// Stop what Run or Debug started.
-    StopLaunch,
+    /// Stop a program Run or Debug started, or the tests that run.
+    StopLaunch(On),
     /// Add or remove the breakpoint on a line of the active file (the caret's when `None`).
     ToggleBreakpoint { line: Option<usize> },
     ClearBreakpoints,
@@ -1260,6 +1262,7 @@ pub enum CommandId {
     ShowRunWindow,
     ShowDebugWindow,
     SelectThread,
+    ChooseDebugSession,
     /// The active file in the user's editor at the caret, or with the system's default app.
     OpenInEditor,
     OpenWithDefaultApp,
@@ -1416,7 +1419,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 379] = [
+    pub const ALL: [CommandId; 380] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1582,6 +1585,7 @@ impl CommandId {
         Self::ShowRunWindow,
         Self::ShowDebugWindow,
         Self::SelectThread,
+        Self::ChooseDebugSession,
         Self::OpenInEditor,
         Self::OpenWithDefaultApp,
         Self::CompareWith,
@@ -2053,7 +2057,7 @@ impl CommandId {
             Self::RunExplorerTests => "Run Tests",
             Self::RerunTests => "Rerun Last Test Run",
             Self::RerunFailedTests => "Rerun Failed Tests",
-            Self::StopTestRun => "Stop Test Run…",
+            Self::StopTestRun => "Stop Test Run",
             Self::ShowTestDifference => "Show Test Difference",
             Self::ShowTestResults => "Show Test Results",
             Self::NextTestFailure => "Next Test Failure",
@@ -2066,7 +2070,7 @@ impl CommandId {
             Self::RunCurrentFile => "Run Current File",
             Self::DebugCurrentFile => "Debug Current File",
             Self::DebugTestAtCaret => "Debug Test at Caret",
-            Self::Relaunch => "Rerun Last Configuration",
+            Self::Relaunch => "Rerun Program",
             Self::ChooseRunConfiguration => "Choose Run Configuration…",
             Self::RunSelectedConfiguration => "Run Selected Configuration",
             Self::DebugSelectedConfiguration => "Debug Selected Configuration",
@@ -2103,6 +2107,7 @@ impl CommandId {
             Self::ShowRunWindow => "Show / Hide Run",
             Self::ShowDebugWindow => "Show / Hide Debug",
             Self::SelectThread => "Select Thread…",
+            Self::ChooseDebugSession => "Choose Debugged Program…",
             Self::OpenInEditor => "Open in Editor",
             Self::OpenWithDefaultApp => "Open with Default App",
             Self::CompareWith => "Compare Saved Disk Inputs…",
@@ -2628,8 +2633,10 @@ pub struct State {
     recent_branches: std::collections::HashMap<PathBuf, String>,
     terminal: crate::terminal::State,
     test_results: crate::test_results::TestResults,
-    /// The current (or last) debug session; none before the first Debug.
-    debug: Option<Box<DebugSession>>,
+    /// The debug sessions, in the order they started: those that run, and those that ended since the last Debug.
+    debug: Vec<DebugSession>,
+    /// The one the Debug window shows.
+    debug_shown: Option<u64>,
     /// The Run/Debug Configurations dialog, while open.
     run_dialog: Option<RunDialog>,
     /// The configuration the top bar's Run and Debug start, and the project's configurations' names (read when the
@@ -4072,7 +4079,7 @@ pub struct Session {
     pub(crate) hierarchy_tip: std::cell::RefCell<Option<hierarchy_marks::KeptTip>>,
     terminals: terminal_work::Terminals,
     test_runs: test_runs::TestRuns,
-    launches: run_debug::Launches,
+    launches: launches::Launches,
     text_input_enabled: bool,
     vim_group_edit: bool,
     comparison_seq: u64,
@@ -4442,7 +4449,8 @@ impl Session {
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
                 test_results: Default::default(),
-                debug: None,
+                debug: Vec::new(),
+                debug_shown: None,
                 run_dialog: None,
                 run_selected: None,
                 breakpoints_muted: false,
@@ -4810,7 +4818,7 @@ impl Session {
     fn walk_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
     /// Whether a command's keys are Lenz's while the terminal has them; every other key goes to its program.
     #[cfg(not(feature = "ai"))]
-    pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() }
+    pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() || self.reruns_from_terminal(id) }
     #[cfg(not(all(feature = "ai", unix)))]
     fn start_agent(&mut self, _: CommandId) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
@@ -5044,7 +5052,7 @@ impl Session {
             | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
             | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::ShowRunWindow | CommandId::ShowDebugWindow | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
-            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::CopyDebugName | CommandId::WatchDebugValue | CommandId::EvaluateDebugValue | CommandId::SelectThread => self.launch_disabled(id),
+            | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::CopyDebugName | CommandId::WatchDebugValue | CommandId::EvaluateDebugValue | CommandId::SelectThread | CommandId::ChooseDebugSession => self.launch_disabled(id),
             // Path checks only: whether a test already exists is found when the command runs.
             CommandId::CreateTest => match self.state.active() {
                 None => Some("No file is open"),
@@ -6131,7 +6139,7 @@ impl Session {
             let updates: Vec<_> = n.rows.iter().enumerate().filter_map(|(i, row)| match row.target {
                 crate::navigation::Target::Action(id) => Some((i, self.disabled(id), self.on(id))),
                 crate::navigation::Target::Recent {ref path,..} => Some((i, self.state.missing.contains(path).then_some("File missing"), None)),
-                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} => None,
+                crate::navigation::Target::Open {..} | crate::navigation::Target::Run {..} | crate::navigation::Target::Select {..} | crate::navigation::Target::Evaluate {..} | crate::navigation::Target::Breakpoint {..} | crate::navigation::Target::Attach {..} | crate::navigation::Target::Thread {..} | crate::navigation::Target::Session {..} => None,
             }).collect();
             if let Some(n) = &mut self.state.navigation {
                 for (i, disabled, on) in updates {
@@ -6142,7 +6150,8 @@ impl Session {
                 }
             }
         }
-        if self.state.debug.is_some() { effect.repaint |= self.after_debug_input(); }
+        effect.repaint |= self.follow_programs();
+        if !self.state.debug.is_empty() { effect.repaint |= self.after_debug_input(); }
         // Documentation whose tab is no longer shown as it was is closed, not kept for its return.
         if self.state.documentation.is_some() && self.state.documentation().is_none() {
             self.state.documentation = None;
@@ -6351,6 +6360,7 @@ impl Session {
             Command::ToggleCurrentWorkspaceFile => self.toggle_current_workspace_file(),
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
             Command::Terminal(command) => {
+                if matches!(command, crate::terminal::Command::Restart) && let Some(effect) = self.restart_program() { return effect }
                 let watched = self.test_run_tab();
                 let mut effect = self.terminal_command(command);
                 // Closing or restarting the Tests tab ends its run even when no more output wakes it.
@@ -7476,10 +7486,10 @@ impl Session {
             Command::Launch { name, debug } => self.launch_named(&name, debug),
             Command::LaunchFile { debug } => self.launch_file(debug),
             Command::DebugTests(scope) => self.debug_tests(scope),
-            Command::Relaunch => self.relaunch(),
+            Command::Relaunch(on) => self.relaunch(&on),
             Command::SelectRunConfiguration(name) => self.select_run_configuration(name),
             Command::LaunchSelected { debug } => self.launch_selected(debug),
-            Command::StopLaunch => self.stop_launch(),
+            Command::StopLaunch(on) => self.stop_launch(&on),
             Command::ToggleBreakpoint { line } => self.toggle_breakpoint(line),
             Command::ClearBreakpoints => self.clear_breakpoints(),
             Command::Debug(c) => self.debug_command(c),
@@ -11322,6 +11332,7 @@ impl Session {
             Target::Run {name, debug} => Some(Chosen::Command(Command::Launch {name: name.clone(), debug: *debug})),
             Target::Select {name} => Some(Chosen::Command(Command::SelectRunConfiguration(name.clone()))),
             Target::Thread {id} => Some(Chosen::Command(Command::Debug(DebugCommand::SelectThread(*id)))),
+            Target::Session {id} => Some(Chosen::Command(Command::Debug(DebugCommand::ShowSession(*id)))),
             Target::Attach {socket} => Some(Chosen::Command(Command::Attach {socket: socket.clone()})),
             Target::Breakpoint {text, field} => Some(Chosen::Command(match field {
                 crate::navigation::BreakpointField::Log => Command::SetLogpoint(text.clone()),
@@ -11367,16 +11378,18 @@ impl Session {
             S::Run => parts.push("Enter runs".into()),
             S::Configurations => parts.push("Enter chooses what the top bar's Run and Debug start".into()),
             S::Debug => parts.push("Enter debugs".into()),
-            S::Evaluate => parts.push(format!("Type an expression · Enter evaluates in the selected frame{}", self.state.debug.as_ref().map_or("", |d| d.with.hint))),
+            S::Evaluate => parts.push(format!("Type an expression · Enter evaluates in the selected frame{}", self.state.debug().map_or("", |d| d.with.hint))),
             S::Watch => parts.push("Type an expression · Enter watches it".into()),
             S::Attach if n.rows.is_empty() && n.query.is_empty() => parts.push("No Ruby program waits for a debugger: start it with rdbg --open (or RUBY_DEBUG_OPEN=true)".into()),
             S::Attach => parts.push("Enter attaches".into()),
             S::Threads => parts.push("Enter shows the thread's frames; steps then act on it".into()),
+            S::Sessions => parts.push("Enter shows the program in the Debug window".into()),
             S::HitCount => parts.push("Type a hit count: 5 (the 5th hit only), >= 5, > 5, % 5 (every 5th)".into()),
             S::Condition => parts.push("Type a condition · Enter stops only when it is true".into()),
             S::Logpoint => parts.push("Type a message, {expressions} in braces · Enter prints it instead of stopping".into()),
             _ => {}
         }
+        if n.rows.iter().any(|r| r.stops()) && let Some(key) = self.key_hint(CommandId::StopLaunch) { parts.push(format!("{key} stops")) }
         parts.join(" · ")
     }
 
@@ -11399,12 +11412,13 @@ impl Session {
             _ => Default::default(),
         };
         let cannot_run = Some("Fix it in .lenz/run.toml first");
-        let undebugged = |c: &crate::run_config::Configuration| (scope == navigation::Scope::Debug).then(|| crate::run_config::for_kind(c.kind, &self.state.found).err()).flatten();
+        let undebugged: Vec<_> = configurations.configurations.iter().map(|c| (scope == navigation::Scope::Debug).then(|| crate::run_config::undebuggable(c, &configurations, &self.state.found)).flatten()).collect();
         // Those that can run, each with its command, then the file's entries Lenz cannot use, each with its reason.
         let unusable = configurations.broken.into_iter().map(|b| (b.name, b.why));
         let snapshot = Snapshot {
-            runs: configurations.configurations.iter().map(|c| navigation::RunRow { icon: Some(c.kind.icon), disabled: undebugged(c) })
-                .chain(unusable.clone().map(|_| navigation::RunRow { icon: None, disabled: cannot_run })).collect(),
+            runs: configurations.configurations.iter().zip(undebugged).map(|(c, disabled)| navigation::RunRow { icon: Some(c.kind.icon), disabled, running: self.running(&c.name) })
+                .chain(unusable.clone().map(|(name, _)| navigation::RunRow { icon: None, disabled: cannot_run, running: self.running(&name) })).collect(),
+            sessions: if scope == navigation::Scope::Sessions { self.state.debug_sessions() } else { Vec::new() },
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
             files: if matches!(scope, navigation::Scope::All | navigation::Scope::Files) { self.state.project.as_ref().map_or_else(Vec::new, Project::entries) } else { Vec::new() },
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
@@ -12689,6 +12703,18 @@ impl Session {
 
     /// The tooltip as a terminal shows it: without the chords terminals do not deliver (Ctrl+H, Ctrl+Alt+Shift+J).
     pub fn find_terminal_tooltip(&self, id: CommandId) -> String { self.find_tooltip_for(id, true) }
+
+    /// What Stop or Rerun shown with `on` does, its keys, and why it cannot now; [`Self::find_tooltip`] for every other command.
+    pub fn tooltip_on(&self, id: CommandId, on: &On) -> String { self.tooltip_on_for(id, on, false) }
+
+    /// The same as a terminal shows it (see [`Self::find_terminal_tooltip`]).
+    pub fn terminal_tooltip_on(&self, id: CommandId, on: &On) -> String { self.tooltip_on_for(id, on, true) }
+
+    fn tooltip_on_for(&self, id: CommandId, on: &On, terminal: bool) -> String {
+        if !matches!(id, CommandId::StopLaunch | CommandId::Relaunch) { return self.find_tooltip_for(id, terminal) }
+        let tip = self.tooltip_name(id, terminal);
+        match self.disabled_on(id, on) { Some(why) => format!("{tip} — {why}"), None => tip }
+    }
 
     /// What a button of `panel`'s heading does, its keys, and why it cannot now.
     pub fn panel_tooltip(&self, panel: crate::terminal::Panel, id: CommandId) -> String {

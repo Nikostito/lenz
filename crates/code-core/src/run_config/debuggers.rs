@@ -4,7 +4,7 @@ use std::path::Path;
 
 use lenz_content::highlight::{self, Language};
 
-use super::{Found, GROUPS, Kind, frameworks::group_of};
+use super::{COMPOUND, Configuration, Contents, Found, GROUPS, Kind, Origin, frameworks::group_of};
 use crate::test_run::Plan;
 
 /// One debugger, a Debug Adapter Protocol server Lenz starts with the program.
@@ -73,6 +73,13 @@ pub fn for_kind(kind: Kind, found: &Found) -> Result<&'static Debugger, &'static
         Some(g) => g.debugger.ok_or("Lenz has no debugger for this yet"),
         None => GROUPS.iter().filter(|g| found.has(g)).find_map(|g| g.debugger).ok_or("Lenz cannot tell what language a command runs, so it cannot debug it here"),
     }
+}
+
+/// Why `c` cannot be debugged; `all` holds the configurations a compound lists.
+pub fn undebuggable(c: &Configuration, all: &Contents, found: &Found) -> Option<&'static str> {
+    if c.kind != &COMPOUND { return for_kind(c.kind, found).err() }
+    let one = |m: &Configuration| m.origin == Origin::File && m.starts_alone() && for_kind(m.kind, found).is_ok() && c.members().contains(&m.name);
+    if all.configurations.iter().any(one) { None } else { Some("None of its configurations has a debugger") }
 }
 
 #[cfg(test)]

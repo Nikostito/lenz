@@ -400,6 +400,11 @@ impl State {
             if let Some(next) = next { self.panel = next; }
         }
     }
+    /// Puts the tab in front of its panel, which neither shows for it nor gives it the keys.
+    pub(crate) fn put_in_front(&mut self, id: Id) {
+        let Some(panel) = self.tabs.iter().find(|t| t.id == id).map(|t| t.panel) else { return };
+        if self.front_mut(panel).active.replace(id) != Some(id) && self.panel == panel { self.focused = false; }
+    }
     /// The Debug window shows the Run panel's tab (its program is debugged): the Run panel counts as shown, the
     /// Terminal panel gives way, and the keys stay where they are.
     pub(crate) fn host_run(&mut self) {

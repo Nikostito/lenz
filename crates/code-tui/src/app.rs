@@ -16,7 +16,7 @@ use code_core::{
     navigation::{Chosen, DoubleShift, Scope},
     search::{Group, Row},
     session::{
-        Command, CommandId, Completion, Config, MenuEntry, Motion, Place, PlaceList, Rendering,
+        Command, CommandId, Completion, Config, MenuEntry, Motion, On, Place, PlaceList, Rendering,
         SearchIn, Selection, Session, StartItem,
     },
     tabs::TabId,
@@ -38,7 +38,9 @@ pub(crate) enum Focus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
     /// The Run/Debug Configurations dialog (the core's): which part has the keys, and +'s kind menu while open.
-    RunDialog { focus: crate::run_dialog::RunFocus, adding: Option<usize> },
+    /// `member` is the highlighted row of a compound's list; `top` its first shown one once the wheel or a click placed
+    /// it (`None`: the highlighted one is in view).
+    RunDialog { focus: crate::run_dialog::RunFocus, adding: Option<usize>, member: usize, top: Option<usize> },
     /// The Evaluate window (the core's): whether its answer has the keys (else its code).
     Evaluate { result_focus: bool },
     /// The application menu under the toolbar's button: its groups (`None`) or one group's commands.
@@ -794,7 +796,14 @@ impl App {
         if id == CommandId::ShowDebugger && self.debug_shown() { self.focus_debug_evaluate(); }
     }
 
+    /// Says whether the Debug window has the keys: Stop and Rerun then mean the program it shows.
+    pub(crate) fn say_debug_keys(&mut self) {
+        let on = self.focus == Focus::Results && self.debug_shown();
+        self.session.set_debug_keys(on);
+    }
+
     pub(crate) fn run_command(&mut self, id: CommandId) {
+        self.say_debug_keys();
         if id == CommandId::PasteTerminalPath && let Some(command) = self.terminal_path_target.take() {
             if let Some(why) = self.session.disabled(id) { return self.dispatch(Command::Notice(why.into())); }
             match command {
@@ -1375,6 +1384,12 @@ impl App {
             Chosen::Command(command) => self.dispatch(command),
             Chosen::Action(id) => self.run(id),
         }
+    }
+    /// Stops the program of the configuration in the list's row `at`, if one runs.
+    fn navigation_stop(&mut self, at: usize) {
+        let Some(&index) = self.navigation_order().get(at) else { return };
+        let stop = self.session.state().navigation().and_then(|n| self.session.navigation_stop(n.revision, index));
+        if let Some(stop) = stop { self.dispatch(stop); }
     }
     fn choose_open_project(&mut self,choice:code_core::projects::OpenChoice) {
         if let Some(prompt)=self.session.open_project_prompt() { let ticket=prompt.ticket; self.dispatch(Command::ChooseOpenProject {ticket,choice}); }
@@ -2131,6 +2146,11 @@ impl App {
                 if changed { self.edit_prompt("", false); }
                 return;
             }
+        }
+        // Stop's key stops the highlighted configuration's program; the list stays.
+        if kind == Prompt::Navigation && key_press(key).and_then(|press| self.session.key_command(&press)) == Some(CommandId::StopLaunch) {
+            if let Some(at) = self.modal.as_ref().map(|m| m.at) { self.navigation_stop(at); }
+            return;
         }
         if kind == Prompt::Navigation && control {
             let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -3733,7 +3753,7 @@ impl App {
             self.find_hover = find_hover;
             self.breakpoint_hover = if self.modal.is_none() { self.breakpoint_target(x, y) } else { None };
             self.tool_hover = if self.modal.is_none() {
-                self.layout.controls.iter().find(|(id, r)| r.contains(point) && code_core::session::DebugTool::of(*id).is_some()).map(|(id, _)| *id)
+                self.layout.controls.iter().find(|(id, r)| r.contains(point) && (*id == CommandId::ChooseDebugSession || code_core::session::DebugTool::of(*id).is_some())).map(|(id, _)| *id)
                     .or_else(|| self.layout.stripe.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id))
             } else { None };
             self.hover_at(x, y);
@@ -3752,6 +3772,7 @@ impl App {
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.run_dialog_click(point.x, point.y) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left)) && self.evaluate_click(point.x, point.y, false) { return; }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Right)) && self.evaluate_right_click(point.x, point.y) { return; }
+            if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && self.run_dialog_wheel(event.kind == MouseEventKind::ScrollDown) { return; }
             // The wheel in the Evaluate window scrolls its answer; drawing keeps it in range.
             if matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) && matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Evaluate { .. })) {
                 self.evaluate_top.0 = if event.kind == MouseEventKind::ScrollDown { self.evaluate_top.0.saturating_add(3) } else { self.evaluate_top.0.saturating_sub(3) };
@@ -3829,6 +3850,11 @@ impl App {
                     .find(|(_, r)| r.contains(point))
                 {
                     self.navigation_scope(*scope);
+                    return;
+                }
+                if let Some((at, _)) = self.layout.navigation_stops.iter().find(|(_, r)| r.contains(point)).copied() {
+                    if let Some(modal) = &mut self.modal { modal.at = at; }
+                    self.navigation_stop(at);
                     return;
                 }
                 if self.layout.modal_rows.contains(point) {
@@ -4064,7 +4090,13 @@ impl App {
                 self.focus = Focus::Text;
                 self.dispatch(Command::FocusPane(pane));
             }
-            self.run(id);
+            // The run widget's Rerun and Stop are its own program's.
+            // The debug toolbar's are the shown program's.
+            let on = if self.layout.run_widget.contains(point) { Some(On::Chosen) } else { (self.debug_shown() && code_core::session::DebugTool::of(id).is_some()).then_some(On::Session) };
+            match on.and_then(|on| id.on(on)) {
+                Some(command) => self.dispatch(command),
+                None => self.run(id),
+            }
             return;
         }
         // A code block's Copy in a preview: the press chooses that block, then the shared command copies it.

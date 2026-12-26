@@ -178,6 +178,10 @@ A saved way to start a program or tests from Lenz Code: its **Framework** and th
 project or written in its `.lenz/run.toml`. Run starts it; Debug starts it under its **Debugger**.
 _Avoid_: launch config, target
 
+**Compound**:
+A **Run Configuration** that starts several others together; it has no program of its own.
+_Avoid_: group, multi-run
+
 **Framework**:
 What a **Run Configuration** runs with: a Rails server, RSpec, a command. It decides the settings it has and the command
 it becomes.
@@ -194,7 +198,7 @@ _Avoid_: stop point
 
 **Debug Session**:
 One program run under the debugger, from Debug to its end: where it stopped, its frames, variables, watches and
-console. The last one stays readable until the next Debug.
+console. Several can be open; the **Debug View** shows one. The last one stays readable until the next Debug.
 
 **Execution Point**:
 The line of the selected frame where a stopped program is, marked ➤ in the gutter.
@@ -214,6 +218,7 @@ _Avoid_: debug tool window, debug panel
 - A **Console File** belongs to exactly one **Connection**; a **Connection** has one or more **Console Files**
 - The **Results Pane** shows the last run of the active **Console File**
 - A **Run Configuration** has one **Framework**; a **Debugger** serves every framework of its language
+- A **Compound** lists one or more **Run Configurations** of programs, none of them tests or another **Compound**
 - A **Debug Session** runs one **Run Configuration** and sends its **Debugger** each **Breakpoint** in a file it reads; a stopped one has an **Execution Point**
 - A **Repository Window** shows one **Change Set** at a time, picked in its **Change Set Picker** (in the **Overview**) or given on the command line
 

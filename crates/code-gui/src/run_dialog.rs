@@ -3,7 +3,7 @@
 //! right, and Run, Debug, Cancel, Apply and OK. The caret of the focused field is the only state kept here.
 use super::*;
 use code_core::run_config::{Icon, Kind, NAME};
-use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, TreeRow, menu_rows};
+use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, MemberRow, TreeRow, menu_rows};
 use lenz_content::field_edit::Cursor;
 
 /// The icon of a framework, wherever its configurations are listed.
@@ -15,6 +15,7 @@ pub(super) fn run_icon(icon: Icon) -> char {
         Icon::Task => glyphs::RUN_ALL,
         Icon::File => glyphs::FILE_CODE,
         Icon::Tests => glyphs::PASS,
+        Icon::Several => glyphs::TYPE_HIERARCHY,
     }
 }
 
@@ -23,6 +24,14 @@ pub(super) fn run_icon(icon: Icon) -> char {
 pub enum RunFocus {
     Tree,
     Field(FieldId),
+    /// A compound's list of configurations.
+    Members,
+}
+
+impl RunFocus {
+    fn of(field: &FieldView) -> Self {
+        if field.input == FieldInput::Members { Self::Members } else { Self::Field(field.id) }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +65,8 @@ pub(super) struct RunDialogLayout {
     pub menu: Option<MenuLayout>,
     /// A field's open list: its box, its filter row (folders), and its rows (row, index among those shown).
     pub picker: Option<PickerLayout>,
+    /// A compound's list, in its field's box.
+    pub members: Option<MembersLayout>,
     heading: Option<(f32, f32, Kind)>,
     /// In place of the fields of an entry Lenz cannot use: where, its name, and why, in lines.
     pub broken: Option<(Bounds<Pixels>, String, Vec<String>)>,
@@ -81,6 +92,19 @@ pub(super) struct MenuLayout {
     pub rows: Vec<(Bounds<Pixels>, usize, Choice)>,
     /// The highlighted one.
     pub at: usize,
+}
+
+/// A compound's list, laid out: the rows in view, each with its index.
+#[derive(Clone)]
+pub(super) struct MembersLayout {
+    pub bounds: Bounds<Pixels>,
+    pub rows: Vec<(Bounds<Pixels>, usize, MemberRow)>,
+    /// The highlighted one.
+    pub at: usize,
+    first: usize,
+    total: usize,
+    /// How many rows there is room for.
+    fits: usize,
 }
 
 /// A field's open list, laid out.
@@ -112,7 +136,7 @@ impl ReaderView {
             (true, None) => {
                 let focus = if self.session.state().run_dialog().is_some_and(|d| d.kind().is_some()) { RunFocus::Field(NAME.key) } else { RunFocus::Tree };
                 let cursor = self.run_field_cursor(focus, true);
-                self.modal = Some(Modal::RunDialog { focus, cursor, adding: None, scroll: 0 });
+                self.modal = Some(Modal::RunDialog { focus, cursor, adding: None, member: 0, top: None });
             }
             (false, Some(Modal::RunDialog { .. })) => self.modal = None,
             _ => {}
@@ -126,19 +150,19 @@ impl ReaderView {
     fn run_field_cursor(&self, focus: RunFocus, selected: bool) -> Cursor {
         match focus {
             RunFocus::Field(id) => Cursor::at(None, selected, &self.run_field_value(id)),
-            RunFocus::Tree => Cursor::default(),
+            RunFocus::Tree | RunFocus::Members => Cursor::default(),
         }
     }
 
     /// The tab order: the tree, then the fields.
     fn run_focus_order(&self) -> Vec<RunFocus> {
         let mut order = vec![RunFocus::Tree];
-        if let Some(d) = self.session.state().run_dialog() { order.extend(d.fields().into_iter().map(|f| RunFocus::Field(f.id))) }
+        if let Some(d) = self.session.state().run_dialog() { order.extend(d.fields().iter().map(RunFocus::of)) }
         order
     }
 
     pub(super) fn run_dialog_layout(&self) -> Option<RunDialogLayout> {
-        let Some(Modal::RunDialog { focus, cursor, adding, scroll }) = self.modal.clone() else { return None };
+        let Some(Modal::RunDialog { focus, cursor, adding, member, top }) = self.modal.clone() else { return None };
         let d = self.session.state().run_dialog()?;
         // The interface's font and sizes, as the app's other dialogs: rows of 24, fields of 28, buttons of 30.
         let (size, k) = (ui_size(), ui_scale(1.0));
@@ -226,13 +250,19 @@ impl ReaderView {
         let strip_h = lh + 14.0 * k;
         let reserve = strip_h + lh + 26.0 * k;
         let fields_h = (body_bottom - reserve - fields_top).max(0.0);
-        let row = |v: &FieldView| field_h + 8.0 * k + if v.error.is_some() { lh } else { 0.0 };
+        // A compound's list takes what the other fields leave.
+        let edge = 4.0 * k;
+        let around = |v: &FieldView| 8.0 * k + if v.error.is_some() { lh } else { 0.0 };
+        let left = fields_h - views.iter().map(|v| around(v) + if v.input == FieldInput::Members { 0.0 } else { field_h }).sum::<f32>();
+        let list_h = left.min(fields_h - 8.0 * k).max(row_h + 2.0 * edge);
+        let high = |v: &FieldView| if v.input == FieldInput::Members { list_h } else { field_h };
+        let row = |v: &FieldView| high(v) + around(v);
         let total = views.len();
         // The groups stand apart only where every field fits with the gaps.
         let groups = views.windows(2).filter(|v| v[0].part != v[1].part).count() as f32;
         let gap = if views.iter().map(row).sum::<f32>() + groups * 12.0 * k <= fields_h { 12.0 * k } else { 0.0 };
-        let focused = views.iter().position(|v| focus == RunFocus::Field(v.id)).unwrap_or(0);
-        let mut first = scroll.min(focused).min(views.len().saturating_sub(1));
+        let focused = views.iter().position(|v| focus == RunFocus::of(v)).unwrap_or(0);
+        let mut first = 0;
         while first < focused && views[first..=focused].iter().map(row).sum::<f32>() > fields_h { first += 1 }
         let mut fields = Vec::new();
         let mut fy = fields_top;
@@ -243,12 +273,22 @@ impl ReaderView {
             if fy + row(&v) > fields_top + fields_h + 0.5 && !fields.is_empty() { break }
             // A port is five digits.
             let field_w = if v.narrow { (fw - label_w).min(120.0 * k) } else { fw - label_w };
-            let field = fit(rect(fx + label_w, fy, field_w, field_h));
-            let choice = (!matches!(v.input, FieldInput::Text)).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
+            let field = fit(rect(fx + label_w, fy, field_w, high(&v)));
+            let choice = matches!(v.input, FieldInput::Choice(_) | FieldInput::Folder).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
             fy += row(&v);
             fields.push(FieldSlot { field, choice, view: v });
             shown_to += 1;
         }
+        let members = fields.iter().find(|s| s.view.input == FieldInput::Members).map(|s| {
+            let (mx, my, mw, mh) = bx(&s.field);
+            let all = d.members();
+            let fits = (((mh - 2.0 * edge) / row_h + 0.01) as usize).max(1);
+            let (total, at) = (all.len(), member.min(all.len().saturating_sub(1)));
+            let first = top.unwrap_or((at + 1).saturating_sub(fits)).min(total.saturating_sub(fits));
+            let rows = all.into_iter().enumerate().skip(first).take(fits)
+                .map(|(i, m)| (fit(rect(mx + edge, my + edge + (i - first) as f32 * row_h, mw - 2.0 * edge, row_h)), i, m)).collect();
+            MembersLayout { bounds: s.field, rows, at, first, total, fits }
+        });
         let command_line = d.command_line().map(|c| (fit(rect(fx, body_bottom - 12.0 * k - strip_h, fw, strip_h)), c));
         let status = d.error.clone().map(|e| (e, true)).or_else(|| d.notice.clone().map(|n| (n, false)))
             .map(|(t, e)| (fx, body_bottom - 12.0 * k - if command_line.is_some() { strip_h + 6.0 * k } else { 0.0 } - lh, t, e));
@@ -281,12 +321,14 @@ impl ReaderView {
             Some(PickerLayout { bounds: rect(sx, top, sw, h), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, top + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, filter_text: p.filter.clone(), folders: matches!(slot.view.input, FieldInput::Folder) })
         });
         Some(RunDialogLayout {
-            bounds, tree_pane, tree, tools, fields, buttons, links, menu, picker, heading, broken, command_line, status, focus, cursor,
+            bounds, tree_pane, tree, tools, fields, buttons, links, menu, picker, members, heading, broken, command_line, status, focus, cursor,
             char_w: cw, code_w: self.char_w.max(1.0), pad, label_w, hidden: (first, total.saturating_sub(shown_to)),
         })
     }
 
     fn run_dialog(&mut self, command: DialogCommand, cx: &mut Context<Self>) {
+        // Another configuration's list starts at its top.
+        if matches!(command, DialogCommand::Select(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
         self.dispatch(Command::RunDialog(command), cx);
     }
 
@@ -305,6 +347,23 @@ impl ReaderView {
     fn run_focus(&mut self, focus: RunFocus) {
         let cursor = self.run_field_cursor(focus, true);
         if let Some(Modal::RunDialog { focus: f, cursor: c, .. }) = &mut self.modal { *f = focus; *c = cursor; }
+    }
+
+    /// Highlight row `at` of the compound's list, the list's first row being `first` (`None`: `at` comes into view).
+    fn run_member(&mut self, at: usize, first: Option<usize>) {
+        if let Some(Modal::RunDialog { member, top, .. }) = &mut self.modal { *member = at; *top = first }
+    }
+
+    /// The wheel over the dialog scrolls a compound's list, a row at a time from a trackpad's pixels: true when it is open.
+    pub(super) fn run_dialog_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) -> bool {
+        let Some(l) = self.run_dialog_layout() else { return false };
+        let Some(m) = l.members.filter(|_| l.menu.is_none()) else { return true };
+        let rows = self.modal_wheel.get() + match ev.delta { gpui::ScrollDelta::Pixels(p) => -f32::from(p.y) / pop_h().max(24.0 * ui_scale(1.0)), gpui::ScrollDelta::Lines(l) => -l.y * 3.0 };
+        self.modal_wheel.set(rows.fract());
+        let first = m.first.saturating_add_signed(rows.trunc() as isize).min(m.total.saturating_sub(m.fits));
+        self.run_member(m.at, Some(first));
+        cx.notify();
+        true
     }
 
     /// Keys for the dialog: true when they were its.
@@ -376,6 +435,20 @@ impl ReaderView {
                     _ => {}
                 }
             }
+            RunFocus::Members => {
+                let Some(m) = self.run_dialog_layout().and_then(|l| l.members) else { return true };
+                let last = m.total.saturating_sub(1);
+                match key {
+                    "up" => self.run_member(m.at.saturating_sub(1), None),
+                    "down" => self.run_member((m.at + 1).min(last), None),
+                    "pageup" => self.run_member(m.at.saturating_sub(m.fits), None),
+                    "pagedown" => self.run_member((m.at + m.fits).min(last), None),
+                    "home" => self.run_member(0, None),
+                    "end" => self.run_member(last, None),
+                    "space" if !ev.is_held => self.run_dialog(DialogCommand::ToggleMember(m.at), cx),
+                    _ => {}
+                }
+            }
             RunFocus::Field(id) => {
                 let listed = self.session.state().run_dialog().and_then(|d| d.fields().into_iter().find(|f| f.id == id)).is_some_and(|f| !matches!(f.input, FieldInput::Text));
                 if listed && k.modifiers.alt && key == "down" {
@@ -436,6 +509,15 @@ impl ReaderView {
         if let Some((_, row, _)) = l.tree.iter().find(|(b, _, _)| b.contains(&point)) {
             if let Some(e) = row.entry { self.run_dialog(DialogCommand::Select(e), cx) }
             self.run_focus(RunFocus::Tree);
+            cx.notify();
+            return true;
+        }
+        if let Some(m) = l.members.filter(|m| m.bounds.contains(&point)) {
+            if let Some((_, i, _)) = m.rows.iter().find(|(b, ..)| b.contains(&point)) {
+                self.run_dialog(DialogCommand::ToggleMember(*i), cx);
+                self.run_member(*i, Some(m.first));
+            }
+            self.run_focus(RunFocus::Members);
             cx.notify();
             return true;
         }
@@ -545,14 +627,18 @@ impl RunDialogLayout {
             }
             for slot in &self.fields {
                 let (fx, fy, fw, fh) = o(&slot.field);
-                let focused = self.focus == RunFocus::Field(slot.view.id);
+                let focused = self.focus == RunFocus::of(&slot.view);
                 let label = ui.fit(slot.view.label, size, false, self.label_w - 12.0 * k);
-                ui.text(window, cx, fx - self.label_w, fy, fh, &label, size, false, if slot.view.error.is_some() { p.readable_on(p.error, bg) } else { ink.normal });
+                // A list's label stands beside its first row.
+                let label_h = if slot.view.input == FieldInput::Members { fh.min(28.0 * k) } else { fh };
+                ui.text(window, cx, fx - self.label_w, fy, label_h, &label, size, false, if slot.view.error.is_some() { p.readable_on(p.error, bg) } else { ink.normal });
                 let edge = if slot.view.error.is_some() { p.error } else if focused { p.accent } else { border };
                 lenz_gpui::popup::field(window, fx, fy, fw, fh, edge, p.bg);
                 let text_w = (fw - 20.0 * k - if slot.choice.is_some() { fh } else { 0.0 }).max(0.0);
                 let text_y = fy + (fh - lh) / 2.0;
-                if slot.view.value.is_empty() && !focused {
+                if slot.view.input == FieldInput::Members {
+                    if let Some(m) = &self.members { m.paint(window, cx, ui, p, (x0, y0), focused) }
+                } else if slot.view.value.is_empty() && !focused {
                     ui.text(window, cx, fx + 10.0 * k, fy, fh, &ui.fit(slot.view.placeholder, size, false, text_w), size, false, p.ink(p.bg).secondary);
                 } else {
                     let cursor = if focused { self.cursor } else { Cursor::at(Some(0), false, &slot.view.value) };
@@ -662,5 +748,43 @@ impl RunDialogLayout {
                 }
             }
         });
+    }
+}
+
+impl MembersLayout {
+    /// Its rows: a tick, the framework's icon, the name, and that it was found or why the compound does not start it.
+    fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, p: &lenz_content::theme::Palette, (x0, y0): (f32, f32), focused: bool) {
+        use lenz_gpui::icons as glyphs;
+        let (size, small, k) = (ui_size(), ui_scale(12.0), ui_scale(1.0));
+        let ink = p.ink(p.bg);
+        let mouse = window.mouse_position();
+        for (b, i, m) in &self.rows {
+            let (x, y, w, h) = bx(b);
+            let (x, y) = (x0 + x, y0 + y);
+            let hover = rect(x, y, w, h).contains(&mouse);
+            if *i == self.at && focused || hover { lenz_gpui::popup::row(window, x, y, w, h, if *i == self.at && focused { p.menu_selected(p.bg) } else { lenz_content::theme::mix(p.bg, p.fg, 0.06) }) }
+            let side = 14.0 * k;
+            let edge = if m.ticked { p.accent } else { lenz_content::theme::mix(p.bg, p.fg, 0.45) };
+            lenz_gpui::ui::outline(window, x + 6.0 * k, y + (h - side) / 2.0, side, side, 3.0, if m.ticked { p.accent } else { p.bg }, edge);
+            if m.ticked { ui.icon(window, cx, x + 7.0 * k, y, h, glyphs::CHECK, side - 2.0 * k, p.bg) }
+            let (glyph, tint) = match (m.kind, &m.why) {
+                (Some(kind), None) => (run_icon(kind.icon), ink.secondary),
+                (_, _) => (glyphs::WARNING, p.readable_on(p.error, p.bg)),
+            };
+            ui.icon(window, cx, x + 28.0 * k, y, h, glyph, 15.0 * k, tint);
+            let at = x + 50.0 * k;
+            let name = ui.fit(&m.label, size, false, x + w - at - 8.0 * k);
+            ui.text(window, cx, at, y, h, &name, size, false, if m.why.is_none() { ink.strong } else { ink.secondary });
+            if let Some(note) = m.why.as_deref().or(m.found.then_some("detected")) {
+                let after = at + ui.width(&name, size, false) + 8.0 * k;
+                ui.text(window, cx, after, y, h, &ui.fit(note, small, false, x + w - after - 8.0 * k), small, false, ink.secondary);
+            }
+        }
+        if self.total == 0 {
+            let (x, y, w, _) = bx(&self.bounds);
+            ui.text(window, cx, x0 + x + 10.0 * k, y0 + y, 28.0 * k, &ui.fit("No configurations to start yet: add them with +", size, false, w - 20.0 * k), size, false, ink.secondary);
+        }
+        let (x, y, w, h) = bx(&self.bounds);
+        lenz_gpui::popup::scrollbar(window, x0 + x, y0 + y, w, h, lenz_gpui::popup::Scrolled { total: self.total, first: self.first, visible: self.fits }, p);
     }
 }

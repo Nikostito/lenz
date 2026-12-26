@@ -19,7 +19,7 @@ pub struct Framework {
     /// The heading of its configurations in the dialog's tree.
     pub heading: &'static str,
     pub icon: Icon,
-    /// Its whole form, in order; [`NAME`], arguments, [`ENV`] and [`CWD`] are in every one.
+    /// Its whole form, in order; [`NAME`], arguments, [`ENV`] and [`CWD`] are in every one but [`COMPOUND`]'s.
     pub fields: &'static [Field],
     /// The command `c` starts as a row shows it, without `c`'s arguments.
     pub line: fn(c: &Configuration) -> String,
@@ -62,6 +62,7 @@ pub enum Icon {
     Task,
     File,
     Tests,
+    Several,
 }
 
 /// A field of a framework's form.
@@ -118,6 +119,8 @@ pub enum Input {
     Folder,
     /// Text, with the usual values to choose from and more that the project has.
     Choice { usual: &'static [&'static str], more: fn(&Place) -> Vec<String> },
+    /// Other configurations of the file, by name.
+    Members,
 }
 
 /// The parts of a form, drawn a little apart.
@@ -166,7 +169,7 @@ pub struct Group {
     pub debugger: Option<&'static Debugger>,
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &OTHER];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {
@@ -197,7 +200,7 @@ pub(super) fn group_of(kind: Kind) -> Option<&'static Group> {
 /// What belongs to no language.
 static OTHER: Group = Group {
     name: "Other",
-    frameworks: &[&COMMAND],
+    frameworks: &[&COMMAND, &COMPOUND],
     manifests: &[],
     file: |_| false,
     offers: |_| Vec::new(),
@@ -221,3 +224,22 @@ pub static COMMAND: Framework = Framework {
     },
     tests: None,
 };
+
+/// Several configurations started together: it runs nothing itself.
+pub static COMPOUND: Framework = Framework {
+    id: "compound",
+    label: "Compound",
+    heading: "Compound",
+    icon: Icon::Several,
+    fields: &[NAME, Field::new("configurations", "Configurations", "", Input::Members, Part::What).needed("Choose the configurations it starts")],
+    line: |c| c.members().join(", "),
+    plan: |_, _| Err("A compound starts other configurations".into()),
+    tests: None,
+};
+
+/// A language Lenz does not debug, as each new one starts.
+#[cfg(test)]
+static UNDEBUGGED_GROUP: Group = Group { name: "Undebugged", frameworks: &[&UNDEBUGGED], manifests: &["undebugged.toml"], ..OTHER };
+
+#[cfg(test)]
+pub(super) static UNDEBUGGED: Framework = Framework { id: "undebugged", label: "Undebugged", heading: "Undebugged", ..COMMAND };

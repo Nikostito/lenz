@@ -22,9 +22,9 @@ mod frameworks;
 pub mod ruby;
 pub mod rubymine;
 
-pub use debuggers::{Debugger, debugged, for_file, for_kind, unused};
+pub use debuggers::{Debugger, debugged, for_file, for_kind, undebuggable, unused};
 pub use find::{Found, SUBPROJECTS, find};
-pub use frameworks::{COMMAND, CWD, ENV, Field, Framework, GROUPS, Group, Icon, Input, Kind, NAME, Part, Place, Tests, framework, frameworks, runs_tests, test_framework};
+pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Field, Framework, GROUPS, Group, Icon, Input, Kind, NAME, Part, Place, Tests, framework, frameworks, runs_tests, test_framework};
 pub use ruby::{Debuggable, debuggable};
 
 /// The project file of hand-written configurations.
@@ -85,6 +85,15 @@ impl Configuration {
 
     pub fn list(&self, key: &str) -> &[String] {
         match self.values.get(key) { Some(Value::List(l)) => l, _ => &[] }
+    }
+
+    /// The configurations a compound lists.
+    pub fn members(&self) -> &[String] {
+        self.list("configurations")
+    }
+
+    pub(crate) fn starts_alone(&self) -> bool {
+        starts_alone(self.kind)
     }
 
     /// What a menu row says beside its name: the command it starts.
@@ -226,6 +235,12 @@ impl Configuration {
                     let port = value.as_integer().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| format!("“{key}” must be a number up to 65535"))?;
                     c.values.insert(own, Value::Number(port));
                 }
+                (own, Input::Members) => {
+                    // Each once.
+                    let mut l: Vec<String> = Vec::new();
+                    for name in list()? { let name = name.trim(); if !name.is_empty() && !l.iter().any(|n| n == name) { l.push(name.to_owned()) } }
+                    if !l.is_empty() { c.values.insert(own, Value::List(l)); }
+                }
                 (own, Input::Args) => { let l = list()?; if !l.is_empty() { c.values.insert(own, Value::List(l)); } }
                 (own, _) => { let t = text()?; if !t.is_empty() { c.values.insert(own, Value::Text(t)); } }
             }
@@ -345,31 +360,29 @@ pub fn join_env(env: &[(String, String)]) -> String {
     env.iter().map(|(k, v)| format!("{k}={}", if v.is_empty() { String::new() } else { quote_arg(v) })).collect::<Vec<_>>().join(" ")
 }
 
-/// Write `c` into `root`'s [`FILE`] in place of the configuration named `replacing` (`None` deletes that one), or
-/// after the others when the file has none by that name. The rest of the file (comments, other configurations) stays
-/// as it was; the result is read back and compared before it replaces the file.
-pub fn save(root: &Path, replacing: Option<&str>, c: Option<&Configuration>) -> Result<(), String> {
-    let path = root.join(FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => GENERAL.to_owned(),
-        Err(e) => return Err(format!("{FILE}: {e}")),
-    };
-    let before = parse(&text)?;
-    let new = edited(&text, replacing, c)?;
-    let after = parse(&new).map_err(|e| format!("Lenz could not edit {FILE} safely ({e}); edit it by hand"))?;
-    let mut expected = before;
-    expected.configurations.retain(|b| Some(b.name.as_str()) != replacing);
-    expected.broken.retain(|b| Some(b.name.as_str()) != replacing);
-    if let Some(c) = c { expected.configurations.push(Configuration { origin: Origin::File, ..c.clone() }) }
-    // A replaced one keeps its place in the file; the rest do too.
-    let same = |a: &[Configuration], b: &[Configuration]| a.len() == b.len() && a.iter().all(|x| b.contains(x));
-    if !same(&after.configurations, &expected.configurations) || after.broken != expected.broken { return Err(format!("Lenz could not edit {FILE} safely; edit it by hand")) }
-    write_file(&path, new.as_bytes()).map_err(|e| format!("{FILE}: {e}"))
+/// Whether a configuration of `kind` starts one program, which a compound can start too: it neither runs tests nor is a
+/// compound.
+pub(crate) fn starts_alone(kind: Kind) -> bool {
+    kind.tests.is_none() && kind != &COMPOUND
 }
 
-/// Add `list` after the configurations in `root`'s [`FILE`], creating it if needed; the rest stays as it was.
-pub fn add(root: &Path, list: &[Configuration]) -> Result<(), String> {
+/// Why a compound does not start what it lists: nothing of that name (`None`), or a configuration of `kind`.
+pub(crate) fn not_started(kind: Option<Kind>) -> String {
+    match kind {
+        None => format!("is not in {FILE}"),
+        Some(k) if k == &COMPOUND => "is a compound, which a compound does not start".into(),
+        Some(_) => "runs tests, which a compound does not start".into(),
+    }
+}
+
+/// One change of [`FILE`]: a configuration in place of the one of that name (after the others when the file has none);
+/// `None` deletes that one.
+pub type Edit<'a> = (Option<&'a str>, Option<&'a Configuration>);
+
+/// Make `edits` in `root`'s [`FILE`], in that order, creating it if needed: all of them or, when one cannot be made,
+/// none. The rest of the file (comments, other configurations) stays as it was; the result is read back and compared
+/// before it replaces the file.
+pub fn save(root: &Path, edits: &[Edit]) -> Result<(), String> {
     let path = root.join(FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -378,13 +391,22 @@ pub fn add(root: &Path, list: &[Configuration]) -> Result<(), String> {
     };
     let mut expected = parse(&text)?;
     let mut new = text;
-    for c in list {
-        new = edited(&new, None, Some(c))?;
-        expected.configurations.push(Configuration { origin: Origin::File, ..c.clone() });
+    for &(replacing, c) in edits {
+        new = edited(&new, replacing, c)?;
+        expected.configurations.retain(|b| Some(b.name.as_str()) != replacing);
+        expected.broken.retain(|b| Some(b.name.as_str()) != replacing);
+        if let Some(c) = c { expected.configurations.push(Configuration { origin: Origin::File, ..c.clone() }) }
     }
     let after = parse(&new).map_err(|e| format!("Lenz could not edit {FILE} safely ({e}); edit it by hand"))?;
-    if after != expected { return Err(format!("Lenz could not edit {FILE} safely; edit it by hand")) }
+    // A replaced one keeps its place in the file; the rest do too.
+    let same = |a: &[Configuration], b: &[Configuration]| a.len() == b.len() && a.iter().all(|x| b.contains(x));
+    if !same(&after.configurations, &expected.configurations) || after.broken != expected.broken { return Err(format!("Lenz could not edit {FILE} safely; edit it by hand")) }
     write_file(&path, new.as_bytes()).map_err(|e| format!("{FILE}: {e}"))
+}
+
+/// Add `list` after the configurations in `root`'s [`FILE`], creating it if needed; the rest stays as it was.
+pub fn add(root: &Path, list: &[Configuration]) -> Result<(), String> {
+    save(root, &list.iter().map(|c| (None, Some(c))).collect::<Vec<_>>())
 }
 
 /// `text` with the `[[configuration]]` table named `replacing` replaced by `c`'s (or removed), or `c`'s appended.
@@ -558,8 +580,8 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "command"]);
-        for kind in frameworks() {
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "command", "compound", "undebugged"]);
+        for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);
             c.args = vec!["a b".into()];
@@ -570,6 +592,35 @@ mod tests {
             }
             assert_eq!(parse(&c.entry()).unwrap().configurations, [c.clone()], "{}", kind.id);
         }
+    }
+
+    #[test]
+    fn a_compound_lists_configurations_and_has_no_settings_of_its_own() {
+        let c = Configuration::new("All", &COMPOUND).with("configurations", Value::List(vec!["api".into(), "web: dev".into()]));
+        assert_eq!(c.entry(), "[[configuration]]\nname = \"All\"\nkind = \"compound\"\nconfigurations = [\"api\", \"web: dev\"]\n");
+        assert_eq!(parse(&c.entry()).unwrap().configurations, std::slice::from_ref(&c));
+        assert_eq!(c.detail(), "api, web: dev");
+        let why = |more: &str| parse(&format!("[[configuration]]\nname = \"All\"\nkind = \"compound\"\n{more}\n")).unwrap().broken.remove(0).why;
+        for (key, line) in [("args", "args = []"), ("env", "env = {}"), ("cwd", "cwd = \"web\"")] {
+            assert_eq!(why(&format!("configurations = [\"api\"]\n{line}")), format!("“{key}” is not a field of Compound"));
+        }
+        assert_eq!(why(""), "Choose the configurations it starts");
+        assert_eq!(why("configurations = []"), "Choose the configurations it starts");
+        assert_eq!(why("configurations = \"api\""), "“configurations” must be a list of texts");
+    }
+
+    #[test]
+    fn a_compound_is_debugged_when_one_of_its_configurations_can_be() {
+        let list = |members: &[&str]| Configuration::new("All", &COMPOUND).with("configurations", Value::List(members.iter().map(|m| m.to_string()).collect()));
+        let file = Contents { configurations: vec![
+            Configuration::new("app", &ruby::RUBY), Configuration::new("plain", &frameworks::UNDEBUGGED), Configuration::new("specs", &ruby::RSPEC), list(&["app"]),
+            Configuration { origin: Origin::Detected, ..Configuration::new("found", &ruby::RUBY) },
+        ], broken: Vec::new() };
+        let why = |c: &Configuration| undebuggable(c, &file, &Found::default());
+        assert_eq!(why(&list(&["plain", "app"])), None);
+        for members in [&["plain"][..], &["specs"], &["All"], &["found"], &["gone"]] { assert_eq!(why(&list(members)), Some("None of its configurations has a debugger"), "{members:?}") }
+        assert_eq!(why(&file.configurations[0]), None);
+        assert_eq!(why(&file.configurations[1]), Some("Lenz has no debugger for this yet"));
     }
 
     #[test]
@@ -623,12 +674,12 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
         std::fs::write(d.path().join(FILE), text).unwrap();
-        save(d.path(), Some("Seed"), Some(&seed)).unwrap();
+        save(d.path(), &[(Some("Seed"), Some(&seed))]).unwrap();
         add(d.path(), &[Configuration::new("Console", &ruby::RAILS_CONSOLE)]).unwrap();
-        save(d.path(), Some("Typo"), None).unwrap();
+        save(d.path(), &[(Some("Typo"), None)]).unwrap();
         let after = read(d.path()).unwrap();
         assert_eq!((after.names().collect::<Vec<_>>(), &after.broken[..]), (vec!["Seed", "Console", "API"], &c.broken[..1]));
-        assert!(save(d.path(), Some("Seed"), Some(&Configuration { name: "API".into(), ..seed })).unwrap_err().contains("two configurations are named “API”"));
+        assert!(save(d.path(), &[(Some("Seed"), Some(&Configuration { name: "API".into(), ..seed }))]).unwrap_err().contains("two configurations are named “API”"));
         for (entry, why) in [
             ("kind = \"rake\"\n", "A Rake task needs its task"),
             ("task = \"x\"\n", "It has no kind"),
@@ -750,12 +801,12 @@ mod tests {
         let go = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"\n\n";
         let seed = "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n";
         std::fs::write(&file, format!("{go}{seed}[configuration.env]\nRAILS_ENV = \"production\"\n")).unwrap();
-        save(d.path(), Some("Seed"), None).unwrap();
+        save(d.path(), &[(Some("Seed"), None)]).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), go);
         // A header written in a way Lenz does not look for: refused, not given to the entry above.
         let odd = format!("{go}{seed}[\"configuration\".env]\nRAILS_ENV = \"production\"\n");
         std::fs::write(&file, &odd).unwrap();
-        assert!(save(d.path(), Some("Seed"), None).is_err_and(|e| e.contains("edit it by hand")));
+        assert!(save(d.path(), &[(Some("Seed"), None)]).is_err_and(|e| e.contains("edit it by hand")));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), odd);
     }
 
@@ -837,28 +888,28 @@ mod tests {
         web.args = vec!["-p".into(), "4000".into()];
         web.env = vec![("RAILS_ENV".into(), "development".into())];
         web.cwd = Some("app dir".into());
-        save(root, Some("Web"), Some(&web)).unwrap();
+        save(root, &[(Some("Web"), Some(&web))]).unwrap();
         let after = std::fs::read_to_string(root.join(FILE)).unwrap();
         assert!(after.starts_with("# my notes\n\n[[configuration]]\nname = \"Seed\" # inline\nkind = \"rake\"\ntask = \"db:seed\"\n\n# about the server\n"), "{after}");
         assert_eq!(read(root).unwrap().configurations[1], web);
         // Seed changed: its trailing comment stays for Web.
         let mut seed = read(root).unwrap().configurations.remove(0);
         seed = seed.with("task", Value::Text("db:reset".into()));
-        save(root, Some("Seed"), Some(&seed)).unwrap();
+        save(root, &[(Some("Seed"), Some(&seed))]).unwrap();
         let after = std::fs::read_to_string(root.join(FILE)).unwrap();
         assert!(after.contains("task = \"db:reset\"\n\n# about the server\n[[configuration]]\nname = \"Web \\\"main\\\"\""), "{after}");
         // A detected one saved is added; deleting removes only that table.
         let console = Configuration { origin: Origin::Detected, ..Configuration::new("Rails console", &ruby::RAILS_CONSOLE) };
-        save(root, Some("Rails console"), Some(&console)).unwrap();
+        save(root, &[(Some("Rails console"), Some(&console))]).unwrap();
         assert_eq!(read(root).unwrap().configurations.len(), 3);
-        save(root, Some("Seed"), None).unwrap();
+        save(root, &[(Some("Seed"), None)]).unwrap();
         let names: Vec<String> = read(root).unwrap().configurations.into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Web \"main\"", "Rails console"]);
         assert!(std::fs::read_to_string(root.join(FILE)).unwrap().starts_with("# my notes\n\n# about the server\n"));
         // A name another one has is refused, and so is an incomplete one; the file stays.
         let before = std::fs::read_to_string(root.join(FILE)).unwrap();
         let dup = Configuration { name: "Rails console".into(), ..console.clone() };
-        assert!(save(root, Some("Web \"main\""), Some(&dup)).unwrap_err().contains("two configurations are named"));
+        assert!(save(root, &[(Some("Web \"main\""), Some(&dup))]).unwrap_err().contains("two configurations are named"));
         assert_eq!(Configuration::new("Rails console", &ruby::RAKE).check(), Err("A Rake task needs its task"));
         assert_eq!(Configuration { cwd: Some("../x".into()), ..console.clone() }.check(), Err("The working folder must stay inside the project"));
         assert_eq!(std::fs::read_to_string(root.join(FILE)).unwrap(), before);

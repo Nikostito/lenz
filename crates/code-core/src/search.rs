@@ -488,6 +488,8 @@ pub struct Header {
     pub hint: String,
     /// The search could not run: the title says why.
     pub error: bool,
+    /// While several programs are debugged: the one shown, before the title; it opens their list.
+    pub picker: Option<String>,
 }
 
 /// A result list in the bottom panel: its query, results as they stream in, completion and limits, which

@@ -4,7 +4,7 @@
 //! one test replaces only that test's result. They last until Lenz exits; closing a file keeps them.
 
 use crate::test_items::{TabTests, Test};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -173,6 +173,13 @@ impl Summary {
         }
     }
 
+    /// Counts what `other` counted.
+    pub(crate) fn join(&mut self, other: Summary) {
+        self.passed += other.passed;
+        self.failed += other.failed;
+        self.skipped += other.skipped;
+    }
+
     pub fn total(&self) -> usize {
         self.passed + self.failed + self.skipped
     }
@@ -241,6 +248,14 @@ impl TestResults {
             None => entries.push(entry),
         }
         self.revision += 1;
+    }
+
+    /// Of run `run` only the tests of `files` still run.
+    pub(crate) fn run_only(&mut self, run: u64, files: &HashSet<&Path>) {
+        if let Some(running) = self.running.as_mut().filter(|r| r.run == run) {
+            running.targets.retain(|file, _| files.contains(file.as_path()));
+            self.revision += 1;
+        }
     }
 
     pub(crate) fn finish(&mut self, run: u64) {

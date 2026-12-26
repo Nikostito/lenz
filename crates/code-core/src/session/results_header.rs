@@ -161,6 +161,7 @@ impl Session {
                 let (title, detail) = self.state.debug_headline().unwrap_or_else(|| ("Breakpoints".into(), "nothing debugged yet".into()));
                 h.title = title;
                 h.detail = detail;
+                h.picker = self.state.debug_picker();
                 let key = |id: CommandId| self.key_hint(id).map(|k| format!(" ({k})")).unwrap_or_default();
                 // The keys that apply now.
                 h.hint = match self.state.debug().map(|d| d.debugger.status()) {
