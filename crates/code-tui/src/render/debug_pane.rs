@@ -103,8 +103,9 @@ pub(super) fn draw_pane_row(buf: &mut Buffer, r: Rect, row: &PaneRow, selected: 
             } else {
                 spans.push((name.clone(), style(p.fg, rbg).add_modifier(Modifier::BOLD)));
                 spans.push((" = ".into(), style(p.dim, rbg)));
-                if let Some(k) = kind.as_deref().filter(|k| !error && !k.is_empty()) { spans.push((format!("{{{k}}} "), style(p.dim, rbg))) }
-                spans.push((value.clone(), style(if error { p.readable_on(p.error, rbg) } else { p.fg }, rbg)));
+                use code_core::session::debug_text;
+                if let Some(k) = debug_text::shown_type(kind.as_deref(), value) { spans.push((format!("{{{k}}} "), style(p.dim, rbg))) }
+                spans.push((debug_text::plain_value(value), style(if error { p.readable_on(p.error, rbg) } else { p.readable_on(debug_text::value_color(value, p).unwrap_or(p.fg), rbg) }, rbg)));
             }
         }
         PaneRow::Console { kind, text } => {

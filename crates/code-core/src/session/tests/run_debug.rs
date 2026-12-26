@@ -475,6 +475,9 @@ fn remove_watch_removes_the_watch_selected_in_the_debug_view() {
     let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
     let file = d.path().join("app/x.rb");
     s.debug_stop_for_tests(&file, 2);
+    // Its rows as parts: the threads' line, then the frame that stopped.
+    let rows: Vec<_> = (0..2).filter_map(|i| s.state().debug_list_row(i)).collect();
+    assert!(matches!(&rows[..], [crate::session::DebugListRow::Threads { name, count: 1, open: false }, crate::session::DebugListRow::Frame { name: frame, current: true, .. }] if name == "#1 main" && frame == "<main>"), "{rows:?}");
     s.dispatch(Command::Debug(DebugCommand::AddWatch("a * 2".into())));
     s.dispatch(Command::Debug(DebugCommand::AddWatch("b".into())));
     assert_eq!(s.disabled(CommandId::RemoveWatch), Some("Select a watch in the debug view"));

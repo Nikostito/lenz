@@ -48,8 +48,8 @@ impl ReaderView {
                 // While stopped, the values a line names (the debugger's inline values), then an agent's chip, then
                 // the caret's blame.
                 (None, chip) => match (state.inline_debug_values(tab.id(), logical.line).filter(|_| !sticky), chip) {
-                    // Muted, as RubyMine's: values, not code.
-                    (Some(values), _) => (values, code_core::chrome::mix(palette.dim, code_core::chrome::EXECUTION_LINE, 0.35), None),
+                    // Muted: values, not code.
+                    (Some(values), _) => (values, code_core::session::debug_text::inline_value_color(palette), None),
                     (None, Some(chip)) => (format!("{}{}", chip.lead, chip.text), chip.fg, Some(chip)),
                     (None, None) => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim, None),
                 },

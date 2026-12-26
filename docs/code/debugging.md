@@ -15,8 +15,8 @@ Enter to start one. A Rails app (an executable `bin/rails`) offers **Rails serve
 setup, and the list ends with the open Ruby file as a script (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
-configurations to choose another, then **Edit Run Configurations…**), **▶ Run**, **Debug**, and **■ Stop** while
-something runs. The first configuration is chosen when a project opens, and whatever is started from anywhere becomes
+configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run**,
+**Debug**, and **■ Stop** while something runs. The first configuration is chosen when a project opens, and whatever is started from anywhere becomes
 the choice; **Choose Run Configuration…**, **Run Selected Configuration** and **Debug Selected Configuration** are the
 same in the Run menu. It gives way first in a narrow window or terminal.
 
@@ -34,8 +34,8 @@ project's folders as a tree, the project folder first; typing in the list narrow
 what is typed. The fields edit as the app's others: a double-click takes a word, a triple-click all of it, and the
 platform's shortcuts copy, cut and paste. A Rails server's IP address, port or environment is not passed a second time
 when its Server arguments set it (`-b 'ssl://…'`). A field that cannot take what is typed turns red and says why, and
-the dialog then cannot apply. Below the fields, **Command** shows the command line as typed. Tab moves between the tree
-and the fields.
+the dialog then cannot apply. Below the fields, a strip shows the command line they make (**Command** in a terminal).
+Tab moves between the tree and the fields.
 
 Nothing is written until **Apply**, **OK** (Enter), **Run** or **Debug**, which write every changed, added and removed
 configuration at once (each one's table rewritten in place, the rest of `.lenz/run.toml` and its comments kept) and,
@@ -43,7 +43,7 @@ for Run and Debug, start the selected one. **Cancel** (Esc) drops them. A tab wi
 written over (save or revert it first), and a tab showing it without changes shows the saved file. Configurations Lenz
 finds in a Rails app show as *detected* until changed, which writes them to the file. **Import from
 RubyMine…** at the dialog's foot adds the project's RubyMine configurations to the list, to apply with the rest, and
-**Open .lenz/run.toml** opens the file itself. In a terminal the dialog is the same, its buttons also on Alt+R (Run),
+**Open run.toml** opens the file itself. In a terminal the dialog is the same, its buttons also on Alt+R (Run),
 Alt+D (Debug), Alt+A (Apply), Alt+I (import) and Alt+O (the file).
 
 **Import RubyMine Run Configurations** (also in the dialog) reads RubyMine's `.run/*.run.xml`,
@@ -84,10 +84,10 @@ time: **Stop Run or Debug** (Ctrl+Shift+F2) stops it, the tab's own Stop does to
 
 ## Breakpoints
 
-A Ruby file has a narrow **breakpoint column** at the left of its gutter (any other file gets one once it has a
-breakpoint). As in RubyMine, click a **line number** (or the column beside it), or press **Toggle Breakpoint** (Ctrl+F8)
-on the caret's line, to add or remove a breakpoint. With the pointer on a line number, a faint breakpoint shows where a
-click adds one. On a changed line, the change bar at the numbers' left edge still shows the change. No program needs to
+As in RubyMine, click a **line number** of a Ruby file (or of any other file that has a breakpoint), or press **Toggle
+Breakpoint** (Ctrl+F8) on the caret's line, to add or remove a breakpoint. In the desktop app the breakpoint takes the
+number's place; a terminal keeps a narrow column for it beside the numbers, which a click works on too. With the
+pointer on a line number, a faint breakpoint shows where a click adds one. On a changed line, the change bar at the numbers' left edge still shows the change. No program needs to
 be running: breakpoints are kept with the project and sent to the debugger when Debug starts.
 
 | Mark | Meaning |
@@ -96,7 +96,7 @@ be running: breakpoints are kept with the project and sent to the debugger when 
 | ● (faded) | Not set yet: its file is not loaded (Rails loads files on first use), or the line has no code |
 | ◆ | A breakpoint with a condition, or a logpoint |
 | ○ | A disabled breakpoint |
-| ➤ (accent) | Where the program is stopped (over the breakpoint's dot when it is on one) |
+| ➤ (accent) | Where the program is stopped: a pointer in the desktop app, with the breakpoint's dot inside when it is on one |
 
 Breakpoints follow their lines as you edit, and find their lines again by their text when the file changes on
 disk. Set them before Debug or while it runs: they are sent at once. They are saved for the project (beside its
@@ -116,17 +116,18 @@ shows as not set and says why. **Enable / Disable Breakpoint** keeps a breakpoin
 
 ## Debugging
 
-![Lenz Code in a dark theme, paused at a breakpoint in a Rails controller: the tool window bar at the left edge, the stopped line tinted blue with the values of the lines above after their text, and below it the Debug window with its heading and icon toolbar, the tabs Threads & Variables, Console, Breakpoints and Output, the thread and its whole stack beside the evaluate line and the local variables](../images/code-debugger.png)
+![Lenz Code in a dark theme, paused in a Ruby program: the tool window bar at the left edge, the stopped line tinted with the accent and the values its lines name after their text, and below it the Debug window with its heading and icon toolbar, the tabs Threads & Variables, Console, Breakpoints and Output, the thread and its whole stack beside the evaluate line and the local variables](../images/code-debugger.png)
 
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
 runner's own command under the debugger and still records the test's result). The program starts in the **Run**
 panel, apart from your own terminals; Lenz connects and the program runs until a breakpoint. Then:
 
-- the editor opens the stopped line, its whole width tinted blue (a breakpoint's line is tinted red), and the
+- the editor opens the stopped line, its whole width tinted with the accent (a breakpoint's line faintly red), and the
   **Debug window** opens at the bottom, laid out as RubyMine's debugger: one window, its parts in tabs instead of
   panels stacked on each other. Its heading says what happened in plain
   words and where: *Paused at a breakpoint · PostsController#index · posts_controller.rb:10* (or *Paused after a
-  step*, *Paused on an exception: …*, *Running*, *Ended (exit code 0)*). On the left the thread shown (Enter or a
+  step*, *Paused on an exception: …*, *Running*, *Ended (exit code 0)*), after a dot in the desktop app that says the
+  same by its colour. On the left the thread shown (Enter or a
   click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method first and
   its place dimmed after it (a gem's name before its file: `actionpack · rendering.rb:199`; Ruby's own `ruby · …`),
   frames outside the project dimmed whole (Enter or a click on one shows its variables and opens its line), and beside
@@ -134,9 +135,9 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   variables), **Console**, **Breakpoints** and **Output**, the program's own terminal (the Rails log, and the place
   to type into a Rails console) (Alt+1…Alt+4, or a click). Console, Breakpoints and Output take the whole window;
 - at the top of the variables, the **evaluate line**: type an expression and Enter evaluates it in the selected frame,
-  its answer the first row, a tree to open (`= user {User} #<User id: 3>`); Shift+Enter (Alt+Enter in a terminal) adds
-  it as a watch instead. Below it the watches (◉), each a tree to open too, then the frame's scopes (locals with their
-  `{Type}`, instance variables under `self`, a finished method's `return value`, globals): Enter, a click on ▸, or Right and Left open and close them; the wheel scrolls them,
+  its answer the first row, a tree to open (`= user #<User id: 3>`); Shift+Enter (Alt+Enter in a terminal) adds
+  it as a watch instead. Below it the watches (◉), each a tree to open too, then the frame's scopes (locals, with
+  their `{Type}` where the value does not say it, instance variables under `self`, a finished method's `return value`, globals): Enter, a click on ▸, or Right and Left open and close them; the wheel scrolls them,
   and Delete removes a selected watch. Tab moves the keys between the frames, the evaluate line and the variables;
   **Show Debugger** gives them to the evaluate line, ready to type. **Breakpoints** lists each one's place, its line's
   code and what it does besides stopping (its condition, log message, hit count). The
@@ -145,7 +146,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   showing frames. In a narrow panel the frames are a tab of their own (Alt+1);
 - the keys go to the stopped line, also from a focused terminal tab;
 - the lines above the stop show the values of the variables they name after their text (`count = 1  @user = #<User
-  id: 3>`), in italics in a muted blue, as RubyMine's inline debugger does (up to 40 lines above, four values a line), and so does the caret's
+  id: 3>`), in italics in a muted accent, as RubyMine's inline debugger does (up to 40 lines above, four values a line), and so does the caret's
   line anywhere in the stopped frame's file, like inline blame (eight values). The values are the frame's now, not
   when that line ran. **Show Values Inline** (Debug menu, remembered) turns them off and on;
 - Lenz comes forward, as RubyMine does, so a stop is seen while the browser that sent the request has the screen: the

@@ -2723,12 +2723,12 @@ fn source_cells(
     cells
 }
 
-/// The line the program is stopped on, its text's background tinted blue as RubyMine has it; a breakpoint's red.
+/// The line the program is stopped on, its text's background tinted toward the accent; a breakpoint's toward red.
 /// Only plain cells change: a selection or a match keeps its own background.
 fn tint_debug_row(buf: &mut Buffer, text: Rect, y: u16, mark: Option<code_core::session::DebugMark>, p: &Palette) {
     let tint = match mark {
-        Some(code_core::session::DebugMark::Execution { .. }) => code_core::chrome::mix(p.bg, code_core::chrome::EXECUTION_LINE, 0.30),
-        Some(code_core::session::DebugMark::Breakpoint { enabled: true, muted: false, .. }) => code_core::chrome::mix(p.bg, p.error, 0.14),
+        Some(code_core::session::DebugMark::Execution { .. }) => code_core::session::debug_text::execution_ground(p),
+        Some(code_core::session::DebugMark::Breakpoint { enabled: true, muted: false, .. }) => code_core::session::debug_text::breakpoint_ground(p),
         _ => return,
     };
     let (plain, tint) = (color(p.bg), color(tint));
@@ -3017,7 +3017,7 @@ fn draw_source_row(
     } else if r.last && !sticky && native.end.is_some() && !native.pending && let Some(values) = state.inline_debug_values(tab.id(), r.line) {
         // While stopped, the values the line names (the debugger's inline values).
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
-        if x < area.right() { line(buf, Rect::new(x, y, area.right() - x, 1), &values, style(code_core::chrome::mix(p.dim, code_core::chrome::EXECUTION_LINE, 0.35), base).add_modifier(Modifier::ITALIC)); }
+        if x < area.right() { line(buf, Rect::new(x, y, area.right() - x, 1), &values, style(code_core::session::debug_text::inline_value_color(p), base).add_modifier(Modifier::ITALIC)); }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.

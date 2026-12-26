@@ -324,6 +324,11 @@ impl DebugMark {
     }
 }
 
+/// The debug gem gives `nil`, `true` and every number a class to open; they are read whole, so they do not open.
+fn shown_fold(fold: debug_core::Fold, value: &str) -> debug_core::Fold {
+    if fold == debug_core::Fold::Closed && (super::debug_text::is_number(value) || matches!(value, "nil" | "true" | "false")) { debug_core::Fold::Leaf } else { fold }
+}
+
 /// What the debug view's row `i` stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DebugRow {
@@ -336,6 +341,20 @@ pub(crate) enum DebugRow {
     Thread(i64),
     /// The breakpoint at this index of [`crate::breakpoints::Breakpoints::all`].
     Breakpoint(usize),
+}
+
+/// A row of the debug view's list for a frontend that draws its parts itself; others draw the row's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DebugListRow {
+    /// The thread shown, how many there are, and whether the others are listed below it.
+    Threads { name: String, count: usize, open: bool },
+    /// Another thread, and whether the program stopped in it.
+    Thread { name: String, stopped: bool },
+    /// A method on the stack and where it is; the selected one; one outside the project.
+    Frame { name: String, place: String, current: bool, library: bool },
+    MoreFrames(usize),
+    Breakpoint,
+    Note(String),
 }
 
 /// The tabs of the debug view's second column (in a narrow panel, of the whole view, with Frames).
@@ -507,12 +526,11 @@ impl State {
         Some((f.path.as_deref()?, (f.line as usize).checked_sub(1)?))
     }
 
-    /// Whether `tab`'s gutter has the breakpoint column: Ruby files, and any file with a breakpoint or the execution
-    /// point. Lenz SQL's host has none.
     /// What the top bar's run widget shows: the chosen configuration's name (none in a project without any).
     pub fn run_selected(&self) -> Option<&str> { self.run_selected.as_deref() }
 
-
+    /// Whether `tab` takes breakpoints in its gutter: Ruby files, and any file with a breakpoint or the execution
+    /// point. Lenz SQL's host takes none.
     pub fn has_debug_column(&self, tab: TabId) -> bool {
         if self.host.is_some() { return false }
         let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return false };
@@ -571,7 +589,7 @@ impl State {
                 let g = &d.debugger;
                 // The gem's `%self` and `%return` read as `self` and `return value`.
                 let shown_name = |n: String| match n.as_str() { "%self" => "self".to_owned(), "%return" => "return value".to_owned(), "%raised" => "raised exception".to_owned(), _ => n };
-                let var = |r: debug_core::VariableRow, source: VarSource| PaneRow::Variable { depth: r.depth, name: shown_name(r.name), value: r.value.replace('\n', " "), kind: r.kind, fold: r.fold, key: r.key, source };
+                let var = |r: debug_core::VariableRow, source: VarSource| PaneRow::Variable { depth: r.depth, name: shown_name(r.name), value: r.value.replace('\n', " "), kind: r.kind, fold: shown_fold(r.fold, &r.value), key: r.key, source };
                 let mut rows: Vec<PaneRow> = g.inspect_rows(debug_core::Slot::Line).into_iter().map(|r| var(r, VarSource::Evaluated)).collect();
                 for r in g.watch_rows() {
                     let expression = r.key.get(1).cloned().unwrap_or_default();
@@ -600,7 +618,7 @@ impl State {
         let Some(d) = self.debug.as_ref() else { return vec![PaneRow::Note("Nothing was debugged yet".into())] };
         let rows: Vec<PaneRow> = d.debugger.inspect_rows(debug_core::Slot::Window).into_iter().map(|r| PaneRow::Variable {
             depth: r.depth, name: r.name.lines().next().unwrap_or_default().to_owned() + if r.name.contains('\n') { " …" } else { "" },
-            value: r.value.replace('\n', " "), kind: r.kind, fold: r.fold, key: r.key, source: VarSource::Evaluated,
+            fold: shown_fold(r.fold, &r.value), value: r.value.replace('\n', " "), kind: r.kind, key: r.key, source: VarSource::Evaluated,
         }).collect();
         if !rows.is_empty() { return rows }
         vec![PaneRow::Note(match d.debugger.status() {
@@ -640,6 +658,25 @@ impl State {
     pub fn debug_hit_detail(&self, hit: usize) -> Option<usize> {
         let r = self.results.as_ref().filter(|r| r.kind == ResultsKind::Debug)?;
         r.debug_details.get(hit).copied().flatten()
+    }
+
+    /// Result `hit` of the debug view as its parts.
+    pub fn debug_list_row(&self, hit: usize) -> Option<DebugListRow> {
+        let r = self.results.as_ref().filter(|r| r.kind == ResultsKind::Debug)?;
+        let g = self.debug.as_ref().map(|d| &d.debugger);
+        let thread = |id: i64| g.and_then(|g| g.threads().iter().find(|t| t.id == id)).map_or_else(|| id.to_string(), |t| super::debug_text::thread_label(&t.name));
+        let text = || r.hits.get(hit).map_or_else(String::new, |h| h.text.trim().to_owned());
+        Some(match r.debug_rows.get(hit)? {
+            DebugRow::Heading => DebugListRow::Note(text()),
+            DebugRow::Breakpoint(_) => DebugListRow::Breakpoint,
+            DebugRow::MoreFrames => DebugListRow::MoreFrames(g?.more_frames()),
+            DebugRow::ThreadChooser => DebugListRow::Threads { name: thread(g?.selected_thread()?), count: g?.threads().len(), open: r.debug_rows.iter().any(|r| matches!(r, DebugRow::Thread(_))) },
+            DebugRow::Thread(id) => DebugListRow::Thread { name: thread(*id), stopped: g?.stop().is_some_and(|s| s.thread == *id) },
+            DebugRow::Frame(n) => {
+                let f = g?.frames().get(*n)?;
+                DebugListRow::Frame { name: f.name.clone(), place: frame_place(f.path.as_deref(), f.line, self.project.as_ref().map(|p| p.root())), current: *n == g?.selected_index(), library: self.debug_hit_dim(hit) }
+            }
+        })
     }
 
     /// Whether results row `hit` of the debug view is a frame outside the project (Rails', a gem's), drawn dimmed.
@@ -683,8 +720,7 @@ impl State {
             } else {
                 match d.debugger.local(name) { Some((v, _)) => v, None => continue }
             };
-            let value: String = value.replace('\n', " ").chars().take(INLINE_VALUE_CHARS).collect();
-            shown.push(format!("{name} = {value}"));
+            shown.push(format!("{name} = {}", super::debug_text::brief_value(value, INLINE_VALUE_CHARS)));
         }
         (!shown.is_empty()).then(|| shown.join("  "))
     }
@@ -1674,7 +1710,7 @@ impl Session {
                 };
                 r.provider = Some(format!("{}: {status}", d.label));
                 if let Some(id) = g.selected_thread() {
-                    let name = g.threads().iter().find(|t| t.id == id).map_or_else(|| id.to_string(), |t| t.name.clone());
+                    let name = g.threads().iter().find(|t| t.id == id).map_or_else(|| id.to_string(), |t| super::debug_text::thread_label(&t.name));
                     let n = g.threads().len();
                     let detail = match (n > 1, threads_open) {
                         (false, _) => String::new(),
@@ -1687,7 +1723,7 @@ impl Session {
                         let stopped = g.stop().map(|s| s.thread);
                         for t in g.threads().iter().filter(|t| t.id != id) {
                             let detail = if Some(t.id) == stopped { "   stopped here".to_owned() } else { String::new() };
-                            let at = push_detail(format!("    {}", t.name), detail, 0, DebugRow::Thread(t.id), &mut push);
+                            let at = push_detail(format!("    {}", super::debug_text::thread_label(&t.name)), detail, 0, DebugRow::Thread(t.id), &mut push);
                             split.push((count.get() - 1, at));
                         }
                     }

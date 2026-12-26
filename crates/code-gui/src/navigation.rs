@@ -334,7 +334,9 @@ impl Frame {
                 match row.kind {
                     Kind::File => paint_icon(window, cx, nerd, logos, bounds, p, icons::file(&row.label), x + 17.0 * k, top, row_h),
                     Kind::Symbol => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::FILE_CODE, 16.0 * k, ink.secondary),
-                    // a setting that is on shows a check mark
+                    // A Run Configuration has its kind's icon; a setting that is on shows a check mark.
+                    Kind::Action if row.run.is_some() => if let Some(kind) = row.run { ui.icon(window, cx, x + 17.0 * k, top, row_h, crate::run_dialog::kind_icon(kind), 16.0 * k, ink.secondary); },
+                    Kind::Action if row.action() == Some(CommandId::EditRunConfigurations) => ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::SETTINGS_GEAR, 16.0 * k, ink.secondary),
                     Kind::Action => if row.on == Some(true) { ui.icon(window, cx, x + 17.0 * k, top, row_h, glyphs::CHECK, 16.0 * k, p.readable_on(p.accent, bg)); },
                 }
                 let (from, end) = (x + 42.0 * k, x + w - 17.0 * k);

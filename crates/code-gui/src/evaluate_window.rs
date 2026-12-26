@@ -1,5 +1,6 @@
 //! The Evaluate window, as RubyMine's: a code fragment (an expression, or a method pasted and called) above its
-//! answer, a tree to open. Enter evaluates, Shift+Enter starts a new line, Tab moves between the code and the answer,
+//! answer, a tree to open. It stands at the window's foot, over the Debug window, so the code it asks about stays in
+//! view; its code box grows with what is typed. Enter evaluates, Shift+Enter starts a new line, Tab moves between the code and the answer,
 //! Escape closes. The core holds the code and the answer; the caret is kept here.
 use super::*;
 use code_core::chrome::multiline;
@@ -22,6 +23,8 @@ pub(super) struct EvaluateLayout {
     pub first: usize,
     fits: usize,
     pub at: Option<usize>,
+    /// The frame the code is evaluated in.
+    place: String,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -131,22 +134,25 @@ impl ReaderView {
         let lh = line_h();
         let row_h = debug_panel::pane_row_h();
         let cw = self.char_w.max(1.0);
-        let w = (self.width - 24.0).clamp(0.0, 860.0 * k);
-        let h = (self.height - 24.0).clamp(0.0, 600.0 * k);
-        let (x, y) = ((self.width - w) / 2.0, (self.height - h) / 2.0);
-        let pad = (if h < 300.0 { 8.0 } else { 18.0 }) * k;
-        let footer_h = (30.0 * k).max(ui_h + 6.0);
-        let header = ui_h + 4.0 * k + ui_h + 10.0 * k;
-        let body = (h - 2.0 * pad - header - footer_h - 16.0 * k).max(0.0);
-        // The code gets two-fifths of the room (twelve lines at most), the answer the rest.
-        let code_lines = (((body * 0.4) / lh).floor() as usize).clamp(1, 12);
+        let w = (self.width - 24.0).clamp(0.0, 720.0 * k);
+        let most = (self.height - 24.0).max(0.0);
+        let pad = (if most < 300.0 { 8.0 } else { 16.0 }) * k;
+        let footer_h = (28.0 * k).max(ui_h + 6.0);
+        let header = ui_h + 10.0 * k;
+        // Around the code and the answer: the title, the code box's edges, the answer's heading and the buttons.
+        let around = 2.0 * pad + header + 12.0 * k + 12.0 * k + ui_h + 4.0 * k + 12.0 * k + footer_h;
+        let wanted = window.text.split('\n').count().clamp(3, 12);
+        let h = (around + wanted as f32 * lh + 8.0 * row_h).min(most);
+        let (x, y) = ((self.width - w) / 2.0, ((self.height - h) / 2.0).max(self.height - self.status_h() - h - 16.0 * k));
+        // In a low window the code gets two-fifths of the room, the answer the rest.
+        let code_lines = wanted.min((((h - around) * 0.4) / lh).floor().max(1.0) as usize);
         let code_top = y + pad + header;
         let code = rect(x + pad, code_top, w - 2.0 * pad, code_lines as f32 * lh + 12.0 * k);
         let (line, _) = multiline::line_col(&window.text, cursor.caret(&window.text));
         let first_line = line.saturating_sub(code_lines.saturating_sub(1));
-        let rows_top = code_top + code_lines as f32 * lh + 12.0 * k + 14.0 * k + ui_h + 4.0 * k;
+        let rows_top = code_top + code_lines as f32 * lh + 12.0 * k + 12.0 * k + ui_h + 4.0 * k;
         let footer_y = y + h - pad - footer_h;
-        let fits = (((footer_y - 12.0 * k - rows_top) / row_h).floor().max(0.0)) as usize;
+        let fits = (((footer_y - 12.0 * k - rows_top) / row_h + 0.01).floor().max(0.0)) as usize;
         let at = window.at;
         let all = state.evaluate_rows();
         // The wheel's place, kept within the answer; a newly selected row comes into view.
@@ -157,10 +163,11 @@ impl ReaderView {
             _ => first,
         };
         let rows = all.into_iter().enumerate().skip(first).take(fits).map(|(i, r)| (rect(x + pad - 4.0 * k, rows_top + (i - first) as f32 * row_h, w - 2.0 * pad + 8.0 * k, row_h), i, r, Some(i) == at)).collect();
-        let bw = |label: &str, strong: bool| (self.ui.width(label, ui_size(), strong) + 28.0 * k).max(88.0 * k);
+        let bw = |label: &str, strong: bool| (self.ui.width(label, ui_size(), strong) + 28.0 * k).max(80.0 * k);
+        let place = state.debug_headline().map(|(_, place)| place).unwrap_or_default();
         let (ew, cwid) = (bw("Evaluate", true), bw("Close", false));
         let buttons = [(rect(x + w - pad - cwid - 8.0 * k - ew, footer_y, ew, footer_h), "Evaluate"), (rect(x + w - pad - cwid, footer_y, cwid, footer_h), "Close")];
-        Some(EvaluateLayout { bounds: rect(x, y, w, h), code, rows, buttons, text: window.text.clone(), cursor, first_line, code_lines, result_focus, char_w: cw, first, fits, at })
+        Some(EvaluateLayout { bounds: rect(x, y, w, h), code, rows, buttons, text: window.text.clone(), cursor, first_line, code_lines, result_focus, char_w: cw, first, fits, at, place })
     }
 
     /// The wheel in the window scrolls the answer, a line at a time from a trackpad's pixels: true when it is open.
@@ -177,7 +184,6 @@ impl ReaderView {
         true
     }
 
-    /// A click in the window: true when it is open.
     /// A right-click on one of the answer's rows: it is selected and its menu opens over the window (Copy Value,
     /// Copy Name, Evaluate Variable…, Add to Watches). True when the window is open.
     pub(super) fn evaluate_right_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
@@ -193,6 +199,7 @@ impl ReaderView {
         true
     }
 
+    /// A click in the window: true when it is open.
     pub(super) fn evaluate_click(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         if !matches!(self.modal, Some(Modal::Evaluate { .. })) { return false }
         let Some(l) = self.evaluate_layout() else { return false };
@@ -253,8 +260,8 @@ impl EvaluateLayout {
         lenz_gpui::popup::surface(window, x, y, w, h, p);
         window.with_content_mask(Some(gpui::ContentMask { bounds: rect(x, y, w, h) }), |window| {
             ui.text(window, cx, x + pad, y + pad, ui_h, "Evaluate", size, true, ink.strong);
-            let hint = "Enter evaluates · Shift+Enter adds a line · Tab moves to the result · Esc closes";
-            ui.text(window, cx, x + pad, y + pad + ui_h + 4.0 * k, ui_h, &ui.fit(hint, small, false, w - 2.0 * pad), small, false, ink.secondary);
+            let at = x + pad + ui.width("Evaluate", size, true) + 10.0 * k;
+            ui.text(window, cx, at, y + pad, ui_h, &ui.fit(&self.place, small, false, x + w - pad - at), small, false, ink.secondary);
             // The code: a field in the code's font, its selection and caret.
             let (cx0, cy0, cwid, chei) = b(&self.code);
             lenz_gpui::popup::field(window, cx0, cy0, cwid, chei, if self.result_focus { border } else { p.accent }, p.bg);
@@ -279,13 +286,17 @@ impl EvaluateLayout {
                 start = end + 1;
             }
             // The answer: a small heading, then its tree, drawn as the debug view's variables.
-            ui.text(window, cx, cx0, cy0 + chei + 14.0 * k, ui_h, "Result", small, true, ink.secondary);
+            ui.text(window, cx, cx0, cy0 + chei + 12.0 * k, ui_h, "Result", small, true, ink.secondary);
             if self.rows.is_empty() {
-                ui.text(window, cx, cx0, cy0 + chei + 14.0 * k + ui_h + 4.0 * k, ui_h, &ui.fit("Nothing evaluated yet: Enter evaluates the code above", size, false, cwid), size, false, ink.disabled);
+                ui.text(window, cx, cx0, cy0 + chei + 12.0 * k + ui_h + 4.0 * k, ui_h, &ui.fit("Nothing evaluated yet: Enter evaluates the code above", size, false, cwid), size, false, ink.secondary);
             }
             for (r, _, row, selected) in &self.rows {
-                debug_panel::paint_pane_row(window, cx, ui, m, cw, p, b(r), row, selected.then_some(self.result_focus));
+                debug_panel::paint_pane_row(window, cx, ui, m, cw, p, bg, b(r), row, selected.then_some(self.result_focus));
             }
+            // The keys, left of the buttons where they fit.
+            let (ex, ey, _, eh) = b(&self.buttons[0].0);
+            let hint = "Enter evaluates · Shift+Enter new line · Tab to the result";
+            if x + pad + ui.width(hint, small, false) + 12.0 * k < ex { ui.text(window, cx, x + pad, ey, eh, hint, small, false, ink.secondary); }
             for (i, (r, label)) in self.buttons.iter().enumerate() {
                 let (bx, by, bw, bh) = b(r);
                 lenz_gpui::ui::dialog_button(ui, window, cx, p, rect(bx, by, bw, bh), label, size, if i == 0 { lenz_gpui::ui::Press::Main } else { lenz_gpui::ui::Press::Plain });

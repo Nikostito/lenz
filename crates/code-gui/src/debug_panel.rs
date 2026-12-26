@@ -4,7 +4,7 @@
 //! (the thread and its whole stack). The core holds the tab, the line's text and the selected row; the caret and which
 //! part has the keys are kept here.
 use super::*;
-use code_core::session::{DebugCommand, DebugTab, PaneRow, VarSource};
+use code_core::session::{debug_text, DebugCommand, DebugListRow, DebugTab, PaneRow, VarSource};
 use lenz_content::field_edit::Cursor;
 
 /// What has the keys in the debug panel.
@@ -43,6 +43,84 @@ fn tab_row_h() -> f32 { ui_scale(30.0).max(pop_h() + 8.0) }
 pub(super) fn window_tabs_h() -> f32 { tab_row_h() }
 /// A variables row: a code line and a little air.
 pub(super) fn pane_row_h() -> f32 { line_h() + ui_scale(4.0) }
+/// The room above the Debug window's list, so its first row's box is level with the evaluate line and the rows below it
+/// with the variables.
+pub(super) fn list_head() -> f32 { ui_scale(18.0) }
+
+/// The colour of what the debugged program is doing: stopped, stopped by an exception, running, or ended.
+pub(super) fn state_color(g: &code_core::debug::Debugger, p: &lenz_content::theme::Palette) -> u32 {
+    use code_core::debug::Status;
+    match g.status() {
+        Status::Stopped if g.stop().is_some_and(|s| s.reason == "exception") => p.error,
+        Status::Stopped => p.accent,
+        Status::Starting | Status::Running => p.status[0],
+        Status::Ended => p.ink(p.sidebar_bg).disabled,
+    }
+}
+
+/// A row of the Debug window's list: the thread shown (a list to open where there are more), the others below it, and
+/// its stack, each method and then where it is. The frame whose variables show has the gutter's pointer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_list_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, code: Metrics, cw: f32, p: &lenz_content::theme::Palette, (x, y, w, h): (f32, f32, f32, f32), row: &DebugListRow, selected: Option<bool>, first: bool) {
+    use lenz_gpui::icons as glyphs;
+    let (k, size, small) = (ui_scale(1.0), ui_size(), ui_scale(12.0));
+    let ground = p.sidebar_bg;
+    let ink = p.ink(ground);
+    // The first row stands in the evaluate line's row, a little taller than the list's.
+    let (hy, hh) = if first { (y - 12.0 * k, line_h() + 10.0 * k) } else { (y, h) };
+    let fill = |window: &mut Window, current: bool| {
+        let color = match selected { Some(true) => p.menu_selected(ground), Some(false) => lenz_content::theme::mix(ground, p.fg, 0.08), None if current => lenz_content::theme::mix(ground, p.fg, 0.08), None => return };
+        lenz_gpui::popup::row(window, x, y, w, h, color);
+    };
+    let name_x = x + 28.0 * k;
+    match row {
+        DebugListRow::Threads { name, count, open } => {
+            let (bx, bw) = (x + 8.0 * k, (w - 16.0 * k).max(0.0));
+            let field = p.ink(p.bg);
+            if *count > 1 { lenz_gpui::popup::field(window, bx, hy, bw, hh, if selected == Some(true) { p.accent } else { p.border }, p.bg) }
+            let mut end = bx + bw - 10.0 * k;
+            if *count > 1 {
+                ui.icon(window, cx, end - 14.0 * k, hy, hh, if *open { glyphs::CHEVRON_UP } else { glyphs::CHEVRON_DOWN }, 14.0 * k, field.secondary);
+                end -= 22.0 * k;
+                let threads = format!("{count} threads");
+                let tw = ui.width(&threads, small, false);
+                if bw > tw + 140.0 * k { ui.text(window, cx, end - tw, hy, hh, &threads, small, false, field.secondary); end -= tw + 12.0 * k; }
+            }
+            let from = bx + if *count > 1 { 10.0 * k } else { 2.0 * k };
+            let label = ui.fit("Thread", size, false, end - from);
+            ui.text(window, cx, from, hy, hh, &label, size, false, field.secondary);
+            let at = from + ui.width(&label, size, false) + 6.0 * k;
+            ui.text(window, cx, at, hy, hh, &ui.fit(name, size, false, end - at), size, false, field.strong);
+        }
+        DebugListRow::Thread { name, stopped } => {
+            fill(window, false);
+            let ink = if selected == Some(true) { p.ink(p.menu_selected(ground)) } else { ink };
+            let label = ui.fit(name, size, false, x + w - name_x - 8.0 * k);
+            ui.text(window, cx, name_x, y, h, &label, size, false, ink.normal);
+            if *stopped {
+                let at = name_x + ui.width(&label, size, false) + 10.0 * k;
+                ui.text(window, cx, at, y, h, &ui.fit("stopped here", small, false, x + w - at - 8.0 * k), small, false, ink.secondary);
+            }
+        }
+        DebugListRow::Frame { name, place, current, library } => {
+            fill(window, *current);
+            let ink = if selected == Some(true) { p.ink(p.menu_selected(ground)) } else { ink };
+            if *current { paint_debug_mark(window, x + 17.0 * k, y + h / 2.0, code.line_h * 0.85, code_core::session::DebugMark::Execution { on_breakpoint: false }, p.accent, p.error); }
+            let shown = code_core::chrome::ellipsize(name, ((x + w - name_x - 8.0 * k) / cw).max(0.0) as usize);
+            lenz_gpui::text(window, cx, code, name_x, y + (h - code.line_h) / 2.0, &shown, if *library { ink.secondary } else if *current { ink.strong } else { ink.normal });
+            let at = name_x + shown.chars().count() as f32 * cw + 12.0 * k;
+            ui.text(window, cx, at, y, h, &ui.fit(place, small, false, x + w - at - 8.0 * k), small, false, ink.secondary);
+        }
+        DebugListRow::MoreFrames(n) => {
+            fill(window, false);
+            ui.text(window, cx, name_x, y, h, &ui.fit(&format!("{n} more frames (Enter loads them)"), size, false, x + w - name_x - 8.0 * k), size, false, ink.secondary);
+        }
+        DebugListRow::Note(text) => { ui.text(window, cx, x + 12.0 * k, hy, hh, &ui.fit(text, size, false, w - 20.0 * k), size, false, ink.secondary); }
+        // Only a list without a debug session has them, and then the Breakpoints tab shows instead.
+        DebugListRow::Breakpoint => {}
+    }
+}
+
 /// Where a variables row's chevron is, from the row's left: its depth's indent, then the chevron's 16.
 pub(super) fn chevron_span(depth: usize) -> (f32, f32) {
     let k = ui_scale(1.0);
@@ -50,16 +128,21 @@ pub(super) fn chevron_span(depth: usize) -> (f32, f32) {
 }
 
 /// One row of a variables tree (the debug view's, the Evaluate window's), drawn the same in both: the chevron and a
-/// watch's eye as icons, the name, type and value in the code's font (they are data), headings in the interface's.
+/// watch's eye as icons, the name, type and value in the code's font (they are data), headings in the interface's. A
+/// literal has the editor's colour; an object or a list, whose parts open below it, is quieter.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, code: Metrics, cw: f32, p: &lenz_content::theme::Palette, (x, y, w, h): (f32, f32, f32, f32), row: &PaneRow, selected: Option<bool>) {
+pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, code: Metrics, cw: f32, p: &lenz_content::theme::Palette, ground: u32, (x, y, w, h): (f32, f32, f32, f32), row: &PaneRow, selected: Option<bool>) {
     use lenz_gpui::icons as glyphs;
     let k = ui_scale(1.0);
-    let ground = p.bg;
+    let ground = match selected {
+        Some(focused) => {
+            let fill = if focused { p.menu_selected(ground) } else { lenz_content::theme::mix(ground, p.fg, 0.08) };
+            lenz_gpui::popup::row(window, x, y, w, h, fill);
+            fill
+        }
+        None => ground,
+    };
     let ink = p.ink(ground);
-    if let Some(focused) = selected {
-        lenz_gpui::popup::row(window, x, y, w, h, if focused { p.menu_selected(ground) } else { lenz_content::theme::mix(ground, p.fg, 0.08) });
-    }
     let text_y = y + (h - code.line_h) / 2.0;
     let fit = |s: &str, room: f32| code_core::chrome::ellipsize(s, (room / cw).max(0.0) as usize);
     let icon = 14.0 * k;
@@ -83,12 +166,19 @@ pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
             tx += (name_shown.chars().count() as f32 + 1.0) * cw;
             lenz_gpui::text(window, cx, code, tx, text_y, "=", ink.secondary);
             tx += 2.0 * cw;
-            if let Some(kd) = kind.as_deref().filter(|kd| !error && !kd.is_empty()) {
+            if let Some(kd) = debug_text::shown_type(kind.as_deref(), value) {
                 let shown = format!("{{{kd}}}");
                 lenz_gpui::text(window, cx, code, tx, text_y, &shown, ink.secondary);
                 tx += (shown.chars().count() as f32 + 1.0) * cw;
             }
-            lenz_gpui::text(window, cx, code, tx, text_y, &fit(value, x + w - tx - 4.0 * k), if error { p.readable_on(p.error, ground) } else { ink.normal });
+            let color = match debug_text::value_color(value, p) {
+                _ if error => p.readable_on(p.error, ground),
+                Some(color) => p.readable_on(color, ground),
+                None if value.starts_with(['#', '[', '{']) => ink.secondary,
+                None => ink.normal,
+            };
+            let room = ((x + w - tx - 4.0 * k) / cw).max(0.0) as usize;
+            lenz_gpui::text(window, cx, code, tx, text_y, &debug_text::brief_value(value, room), color);
         }
         PaneRow::Console { kind, text } => {
             let tx = x + 6.0 * k;
@@ -389,7 +479,7 @@ impl DebugPaneLayout {
                 let inner = rect(x + 30.0 * k, y + (h - m.line_h) / 2.0, (w - 38.0 * k).max(0.0), m.line_h);
                 if self.text.is_empty() && !active {
                     let hint = "Evaluate an expression · Shift+Enter adds a watch";
-                    ui.text(window, cx, x + 30.0 * k, y, h, &ui.fit(hint, ui_size(), false, w - 40.0 * k), ui_size(), false, ink.disabled);
+                    ui.text(window, cx, x + 30.0 * k, y, h, &ui.fit(hint, ui_size(), false, w - 40.0 * k), ui_size(), false, ink.secondary);
                 } else {
                     lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.text, cursor: if active { self.cursor } else { Cursor::at(Some(0), false, &self.text) }, bounds: inner, char_w: cw, active }, window, cx, m, p);
                 }
@@ -398,7 +488,7 @@ impl DebugPaneLayout {
             for (b, _, row, selected) in &self.rows {
                 let b = &at(b);
                 let bounds = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-                paint_pane_row(window, cx, ui, m, cw, p, bounds, row, selected.then_some(focused));
+                paint_pane_row(window, cx, ui, m, cw, p, p.sidebar_bg, bounds, row, selected.then_some(focused));
             }
             // More rows than shown: a scrollbar as the app's lists have.
             if let Some((first, _)) = self.rows.first().map(|(b, i, ..)| (*i, b)) {

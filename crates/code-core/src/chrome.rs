@@ -40,9 +40,6 @@ fn provider_message(mut provider: ProviderView) -> String {
 }
 
 /// Public identity shared by the desktop, terminal and language-server client.
-/// The colour the debugger's stopped line is tinted toward (RubyMine's blue), in both editors.
-pub const EXECUTION_LINE: u32 = 0x2f6fd6;
-
 /// `a` moved `t` (0 to 1) of the way toward `b`, per RGB channel: a tint of `b` over `a`.
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |c: u32, shift: u32| ((c >> shift) & 0xff) as f32;

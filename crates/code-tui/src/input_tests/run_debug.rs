@@ -108,7 +108,7 @@ fn the_debug_view_and_execution_point_show_after_a_stop() {
     assert!(screen.contains("a = 1  a = 1"), "the line naming `a` shows its value after its text: {screen}");
     assert!(screen.contains("➤ <main>   x.rb:2"), "a frame shows its method, then its place: {screen}");
     assert!(screen.contains("Thread #1 main") && screen.contains("Threads & Variables"), "{screen}");
-    assert!(screen.contains("    a = {Integer} 1"), "the variables beside the frames: {screen}");
+    assert!(screen.contains("zz1 = 1") && !screen.contains("{Integer}"), "the variables beside the frames, a number without its type: {screen}");
     let buf = buffer(&mut a, 100, 30);
     assert_eq!(column(&a, &buf), [(1, "➤".to_owned())], "the execution point over the breakpoint on its line");
     assert_eq!(a.session.caret_debug_tooltip().as_deref().map(|t| t.starts_with("Stopped here (breakpoint)")), Some(true));

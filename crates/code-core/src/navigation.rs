@@ -66,6 +66,8 @@ pub struct Row {
     pub disabled: Option<&'static str>,
     pub on: Option<bool>,
     pub shortcut: Option<String>,
+    /// What kind of Run Configuration it is, in the choosers of those.
+    pub run: Option<crate::run_config::Kind>,
     pub(crate) target: Target,
 }
 impl Row {
@@ -106,6 +108,8 @@ pub(crate) struct Snapshot {
     pub nearby: bool,
     /// Run and Debug: the configurations (name, what it runs); Evaluate and Watch: earlier expressions, newest first.
     pub choices: Vec<(String, String)>,
+    /// The kinds of the configurations among them, in their order.
+    pub runs: Vec<crate::run_config::Kind>,
 }
 pub(crate) fn rank(snapshot: Snapshot, scope: Scope, query: &str, current: impl Fn() -> bool) -> Option<(Vec<Row>, usize)> {
     rank_with_total(snapshot, scope, query, current, None)
@@ -185,7 +189,7 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
             let label = item.decl.name.to_string();
             if !loose(query, &label) { matched = matched.saturating_sub(1); continue; }
             let score = lenz_content::fuzzy::score(query, &label).unwrap_or(0);
-            ranked.push((score, Row {label, detail: format!("{} · {}:{}", item.decl.kind.label(), path, item.line + 1), kind: Kind::Symbol, disabled: None, on: None, shortcut: None,
+            ranked.push((score, Row {label, detail: format!("{} · {}:{}", item.decl.kind.label(), path, item.line + 1), kind: Kind::Symbol, disabled: None, on: None, shortcut: None, run: None,
                 target: Target::Open {path: root.join(&*path), at: Some(LineColumn {line: item.line.saturating_add(1), column: None})}}));
         }
     }
@@ -194,7 +198,7 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
             let score = lenz_content::fuzzy::score(query, action.label).or_else(|| lenz_content::fuzzy::score(query, &format!("{} {}", action.id.group().label(), action.label)));
             if let Some(score) = score.filter(|_| loose(query, action.label) || loose(query, &format!("{} {}", action.id.group().label(), action.label))) {
                 matched += 1;
-                ranked.push((score, Row {label: action.label.into(), detail: action.id.group().label().into(), kind: Kind::Action, disabled: action.disabled, on: action.on, shortcut: action.shortcut.clone(), target: Target::Action(action.id)}));
+                ranked.push((score, Row {label: action.label.into(), detail: action.id.group().label().into(), kind: Kind::Action, disabled: action.disabled, on: action.on, shortcut: action.shortcut.clone(), run: None, target: Target::Action(action.id)}));
             }
         }
     }
@@ -232,7 +236,7 @@ fn file_row(path: PathBuf, detail: String, at: Option<LineColumn>) -> Row {
     let archive = crate::archive::Location::from_uri(&path);
     let label = archive.as_ref().and_then(|location| location.member_name()).and_then(|name| std::path::Path::new(name).file_name())
         .map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.file_name().map_or_else(|| detail.clone(), |name| name.to_string_lossy().into_owned()));
-    Row {label, detail, kind: Kind::File, disabled: None, on: None, shortcut: None, target: Target::Open {path, at}}
+    Row {label, detail, kind: Kind::File, disabled: None, on: None, shortcut: None, run: None, target: Target::Open {path, at}}
 }
 
 pub use lenz_content::double_shift::DoubleShift;
@@ -240,7 +244,7 @@ pub use lenz_content::double_shift::DoubleShift;
 /// The rows of a scope that lists choices instead of searching: Run's and Debug's configurations (their names
 /// matched loosely), and Evaluate's and Watch's typed expression followed by the earlier ones.
 fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row>> {
-    let row = |label: String, detail: String, target: Target| Row { label, detail, kind: Kind::Action, disabled: None, on: None, shortcut: None, target };
+    let row = |label: String, detail: String, target: Target| Row { label, detail, kind: Kind::Action, disabled: None, on: None, shortcut: None, run: None, target };
     match scope {
         Scope::Run | Scope::Debug => {
             let debug = scope == Scope::Debug;
@@ -249,13 +253,13 @@ fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row
             scored.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
             Some(scored.into_iter().map(|(_, i)| {
                 let (name, detail) = &snapshot.choices[i];
-                row(name.clone(), detail.clone(), Target::Run { name: name.clone(), debug })
+                Row { run: snapshot.runs.get(i).copied(), ..row(name.clone(), detail.clone(), Target::Run { name: name.clone(), debug }) }
             }).collect())
         }
         Scope::Configurations => {
-            let mut rows: Vec<Row> = snapshot.choices.iter()
-                .filter(|(name, _)| query.is_empty() || lenz_content::fuzzy::score(query, name).is_some())
-                .map(|(name, detail)| row(name.clone(), detail.clone(), Target::Select { name: name.clone() })).collect();
+            let mut rows: Vec<Row> = snapshot.choices.iter().enumerate()
+                .filter(|(_, (name, _))| query.is_empty() || lenz_content::fuzzy::score(query, name).is_some())
+                .map(|(i, (name, detail))| Row { run: snapshot.runs.get(i).copied(), ..row(name.clone(), detail.clone(), Target::Select { name: name.clone() }) }).collect();
             // Then the dialog, as RubyMine's list ends with Edit Configurations.
             if query.is_empty() || lenz_content::fuzzy::score(query, "Edit Run Configurations").is_some() {
                 rows.push(row("Edit Run Configurations…".into(), "add, change or remove configurations".into(), Target::Action(CommandId::EditRunConfigurations)));
@@ -328,7 +332,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
     fn snapshot() -> Snapshot {
-        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], name_letters: false, nearby: false, choices: Vec::new()}
+        Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("src/NetworkParserEngine.rs"),Entry::new("test/NetworkParserEngine.rs"),Entry::new("src/Other.rs")].into()], symbols: Vec::new(), recent: vec!["/project/src/Other.rs".into()], actions: vec![Action {id: CommandId::SoftWrap,label: "Soft Wrap",disabled: None,on: Some(false),shortcut: None}], name_letters: false, nearby: false, choices: Vec::new(), runs: Vec::new()}
     }
     #[test]
     fn filename_subsequence_disambiguates_paths_and_preserves_line_column() {
@@ -361,7 +365,7 @@ mod tests {
     }
     #[test]
     fn everywhere_finds_files_by_letters_in_order_in_their_name_when_that_is_on() {
-        let snap = |name_letters| Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new()};
+        let snap = |name_letters| Snapshot {root: Some("/project".into()), files: vec![vec![Entry::new("billing/invoice_summary.csv"), Entry::new("billing/summary.csv"), Entry::new("sums/invoice.csv")].into()], symbols: Vec::new(), recent: Vec::new(), actions: Vec::new(), name_letters, nearby: false, choices: Vec::new(), runs: Vec::new()};
         for query in ["i_summary", "invc_smry"] {
             assert!(rank(snap(false), Scope::All, query, || true).unwrap().0.is_empty(), "off by default: {query}");
             let (rows, _) = rank(snap(true), Scope::All, query, || true).unwrap();
@@ -375,7 +379,7 @@ mod tests {
     #[test]
     fn with_rank_by_open_files_on_files_near_them_rank_first_and_an_exact_name_leads() {
         let snap = |recent: &[&str], files: &[&str]| Snapshot {root: Some("/project".into()), files: vec![files.iter().map(|f| Entry::new(f)).collect::<Vec<_>>().into()],
-            symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true, choices: Vec::new()};
+            symbols: Vec::new(), recent: recent.iter().map(|r| PathBuf::from(format!("/project/{r}"))).collect(), actions: Vec::new(), name_letters: true, nearby: true, choices: Vec::new(), runs: Vec::new()};
         let labels = |rows: Vec<Row>| rows.into_iter().map(|r| r.detail).collect::<Vec<_>>();
         let files = ["qa/specs/foo_bar.rb", "dev/app/fizz_bar_helper.rb", "docs/f_alpha.md"];
         // Working nowhere in particular: the closer match first.
@@ -434,7 +438,7 @@ mod tests {
             let name = format!("ReaderSearchPanel{i}");
             Indexed::new(Declaration {kind:DeclKind::Function,name:name.into(),name_range:0..1,range:0..1,first_line:i,last_line:i,depth:0,parent:None,lineage:None},i,0)
         }).collect::<Vec<_>>().into();
-        let make = || Snapshot {root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new()};
+        let make = || Snapshot {root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false,choices:Vec::new(), runs: Vec::new()};
         // With the most context ranking uses: ten recent files in different folders.
         let near = || Snapshot {nearby:true,recent:(0..10).map(|i| PathBuf::from(format!("/project/src/module{}/ReaderSearchPanel{}.rs", i * 997, i * 997))).collect(),..make()};
         let mut old = Vec::new(); let mut file = Vec::new(); let mut all = Vec::new(); let mut near_files = Vec::new();

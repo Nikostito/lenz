@@ -153,11 +153,12 @@ impl ReaderView {
         let grid = Bounds { origin: point(px(left + inset), px(top + header + find_h)), size: size(bounds.size.width - px(free), px((height - header - find_h).max(0.0))) };
         let right = f32::from(bounds.size.width);
         // A narrow heading has signs for its buttons, so that the name in front stays readable.
-        let words = self.columns(right) >= WORDS;
+        // Run's are the debug toolbar's icons at every width: the same two commands (their tooltips name them).
+        let words = panel != Panel::Run && self.columns(right) >= WORDS;
         // Run's heading: its programs' tabs, Rerun in the place of a new tab.
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent), Panel::Run => (CommandId::ShowRunWindow, CommandId::Relaunch) };
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel, "Move", "⇄"));
-        let new = if panel == Panel::Run { (new, if words { "Rerun" } else { "↻" }, "↻") } else { (new, "+", "+") };
+        let new = if panel == Panel::Run { (new, "↻", "↻") } else { (new, "+", "+") };
         let signs: Vec<_> = [(CommandId::PreviousTerminal, "‹", "‹"), (CommandId::NextTerminal, "›", "›"), new].into_iter().chain(dock)
             .chain([(CommandId::StopTerminal, "Stop", "■"), (hide, "×", "×")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
         let mut buttons = self.heading_buttons(left, right, top, signs);

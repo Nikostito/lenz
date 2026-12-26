@@ -72,8 +72,9 @@ mod test_runs;
 pub use test_runs::RunScope;
 #[path = "session/run_debug.rs"]
 mod run_debug;
+pub mod debug_text;
 mod run_dialog;
-pub use run_debug::{DebugCommand, DebugMark, DebugSession, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
+pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
 pub use run_dialog::{DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
@@ -11376,7 +11377,14 @@ impl Session {
         let recent = if scope == navigation::Scope::Recent {
             self.state.place_rows(PlaceList::RecentFiles, "").into_iter().filter_map(|row| match row.place { Place::File(path) => Some(path), Place::Bookmark(..) | Place::Location(..) => None }).take(navigation::LIMIT).collect()
         } else { self.state.active().into_iter().chain(self.state.tabs.iter().rev()).map(|t| t.source().to_owned()).chain(self.state.places.recent_files().iter().cloned()).take(navigation::LIMIT).collect() };
+        // The configurations a chooser lists, read from the project's file once.
+        let configurations = match scope {
+            navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations(),
+            navigation::Scope::Configurations => self.saved_run_configurations(),
+            _ => Vec::new(),
+        };
         let snapshot = Snapshot {
+            runs: configurations.iter().map(|c| c.kind).collect(),
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
             files: if matches!(scope, navigation::Scope::All | navigation::Scope::Files) { self.state.project.as_ref().map_or_else(Vec::new, Project::entries) } else { Vec::new() },
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
@@ -11385,9 +11393,9 @@ impl Session {
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
             choices: match scope {
-                navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations().into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
+                navigation::Scope::Run | navigation::Scope::Debug => configurations.into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
                 // The chosen one says so; the current file's script is Run Current File's, not a choice here.
-                navigation::Scope::Configurations => self.saved_run_configurations().into_iter().map(|c| {
+                navigation::Scope::Configurations => configurations.into_iter().map(|c| {
                     let d = c.detail();
                     let detail = if self.state.run_selected.as_deref() == Some(c.name.as_str()) { format!("selected · {d}") } else { d };
                     (c.name, detail)
@@ -11397,7 +11405,7 @@ impl Session {
                 navigation::Scope::HitCount => self.caret_breakpoint_texts(navigation::BreakpointField::HitCount),
                 navigation::Scope::Threads => self.state.debug().map(|d| {
                     let (g, stopped) = (&d.debugger, d.debugger.stop().map(|s| s.thread));
-                    g.threads().iter().map(|t| (t.name.clone(), format!("{}{}", t.id, if Some(t.id) == stopped { " · stopped here" } else { "" }))).collect()
+                    g.threads().iter().map(|t| (debug_text::thread_label(&t.name), format!("{}{}", t.id, if Some(t.id) == stopped { " · stopped here" } else { "" }))).collect()
                 }).unwrap_or_default(),
                 navigation::Scope::Attach => crate::run_config::debuggable().into_iter().map(|d| (format!("Ruby {}: {}", d.pid, d.what), d.socket.to_string_lossy().into_owned())).collect(),
                 navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),

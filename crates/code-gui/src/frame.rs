@@ -36,27 +36,32 @@ pub(super) enum StripeItem {
     Tool(code_core::session::ToolWindow),
 }
 
-/// The stripe, drawn left of the view: its width, buttons (with whether their window shows) and the bars' look.
+/// The stripe, drawn left of the view: its width, its top and bottom, its buttons (with whether their window shows),
+/// the state of a debugged program, and the bars' look.
 pub(super) struct StripePaint {
     pub width: f32,
+    pub span: (f32, f32),
     pub buttons: Vec<(Bounds<Pixels>, StripeItem, bool)>,
+    pub live: Option<u32>,
     pub bars: Bars,
 }
 
 impl StripePaint {
     /// Drawn at `x0, y0` (the view's origin): the strip in the bar's colour with a line at its right, each button's
-    /// icon, the shown ones on the accent, the pointer's on a hover fill.
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, p: &lenz_content::theme::Palette, x0: f32, y0: f32, h: f32) {
+    /// icon, the shown ones on the bars' pressed fill, the pointer's on a hover fill. A program being debugged has a
+    /// dot on Debug, so a paused one is seen while its window is hidden.
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, x0: f32, y0: f32) {
         use code_core::session::ToolWindow as T;
         let c = &self.bars.chrome;
         let left = self.buttons.first().map_or(x0 - self.width, |(b, ..)| x0 + f32::from(b.left()) - (self.width - f32::from(b.size.width)) / 2.0);
-        lenz_gpui::fill(window, left, y0, self.width, h, c.bar);
-        lenz_gpui::fill(window, left + self.width - 1.0, y0, 1.0, h, c.line);
+        let (top, h) = (y0 + self.span.0, self.span.1 - self.span.0);
+        lenz_gpui::fill(window, left, top, self.width, h, c.bar);
+        lenz_gpui::fill(window, left + self.width - 1.0, top, 1.0, h, c.line);
         let mouse = window.mouse_position();
         for (b, item, shown) in &self.buttons {
             let (x, y, s) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width));
             let at = Bounds { origin: gpui::point(px(x), px(y)), size: b.size };
-            if *shown { ui::round(window, x, y, s, s, 6.0, p.accent) } else if at.contains(&mouse) { ui::round(window, x, y, s, s, 6.0, c.hover) }
+            if *shown { ui::round(window, x, y, s, s, 5.0, c.on) } else if at.contains(&mouse) { ui::round(window, x, y, s, s, 5.0, c.hover) }
             let glyph = match item {
                 StripeItem::Explorer => glyphs::FILES,
                 StripeItem::Tool(T::Terminal) => glyphs::TERMINAL,
@@ -65,7 +70,13 @@ impl StripePaint {
                 StripeItem::Tool(T::Agents) => glyphs::SPARKLE,
             };
             let icon = ui_scale(16.0);
-            self.bars.ui.icon(window, cx, x + (s - icon) / 2.0, y, s, glyph, icon, if *shown { p.readable_on(0xffffff, p.accent) } else { c.ink.normal });
+            self.bars.ui.icon(window, cx, x + (s - icon) / 2.0, y, s, glyph, icon, if *shown { c.ink.strong } else { c.ink.secondary });
+            if let Some(color) = self.live.filter(|_| *item == StripeItem::Tool(T::Debug)) {
+                let (d, ring) = (ui_scale(7.0), ui_scale(1.5));
+                let (dx, dy) = (x + s - d - ui_scale(3.0), y + ui_scale(3.0));
+                ui::round(window, dx - ring, dy - ring, d + 2.0 * ring, d + 2.0 * ring, d, if *shown { c.on } else { c.bar });
+                ui::round(window, dx, dy, d, d, d / 2.0, color);
+            }
         }
     }
 }
@@ -136,8 +147,15 @@ impl ReaderView {
     /// Where the text and the explorer's rows start.
     pub(super) fn body_y(&self) -> f32 { self.bar_h() + tabs_h() }
 
+    /// How far the top and status bars reach left of the view: over the stripe, which stands between them. An agents'
+    /// panel at the left stands between the stripe and the view, so there the stripe has the window's whole height.
+    pub(super) fn corner(&self) -> f32 {
+        if matches!(self.dock, Some((code_core::terminal::Side::Left, _))) { 0.0 } else { self.stripe }
+    }
+
+    /// The menu: above the stripe's buttons, in line with them.
     pub(super) fn app_menu_button(&self) -> Bounds<Pixels> {
-        let left = ui_scale(8.0).min(self.width / 2.0);
+        let left = if self.corner() > 0.0 { (self.corner() - icon_button()) / 2.0 - self.corner() } else { ui_scale(8.0).min(self.width / 2.0) };
         rect(left, (self.bar_h() - ui_scale(ui::BUTTON_H)) / 2.0, icon_button().min(self.width - left), ui_scale(ui::BUTTON_H))
     }
 
@@ -145,7 +163,7 @@ impl ReaderView {
         if self.bar_h() == 0.0 { return TopBar::default(); }
         let k = ui_scale(1.0);
         let (gap, edge) = (2.0 * k, 8.0 * k);
-        let mut x = f32::from(self.app_menu_button().right()) + gap;
+        let mut x = if self.corner() > 0.0 { 6.0 * k } else { f32::from(self.app_menu_button().right()) + gap };
         let mut bar = TopBar::default();
         let fits = |id: CommandId| (id, self.session.disabled(id).is_none());
         // The explorer's switch is in the status bar with the other panels'.
@@ -262,11 +280,14 @@ impl ReaderView {
         };
         let mut left = Vec::new();
         if !plain {
-            left.push(switch(Slot::Explorer, glyphs::FILES, "Explorer", state.shows_explorer() && self.tree_shown, CommandId::ToggleExplorer));
-            left.push(switch(Slot::Terminal, glyphs::TERMINAL, "Terminal", state.terminal().view(code_core::terminal::Panel::Shells).shown(), CommandId::ShowTerminal));
+            // The stripe has these two while it shows.
+            if self.stripe <= 0.0 {
+                left.push(switch(Slot::Explorer, glyphs::FILES, "Explorer", state.shows_explorer() && self.tree_shown, CommandId::ToggleExplorer));
+                left.push(switch(Slot::Terminal, glyphs::TERMINAL, "Terminal", state.terminal().view(code_core::terminal::Panel::Shells).shown(), CommandId::ShowTerminal));
+            }
             let problems = state.results().is_some_and(|r| r.results_kind() == ResultsKind::Problems);
             let hidden = self.session.hidden_results_label();
-            left.push(StatusItem { drop: if hidden.is_some() { 6 } else { 5 }, ..switch(Slot::Results, glyphs::SEARCH, hidden.as_deref().unwrap_or("Results"), state.results().is_some() && !problems, CommandId::ToggleResults) });
+            left.push(StatusItem { drop: if hidden.is_some() { 6 } else { 5 }, ..switch(Slot::Results, glyphs::SEARCH, hidden.as_deref().unwrap_or("Results"), state.results().is_some_and(|r| !r.is_debug()) && !problems, CommandId::ToggleResults) });
             left.push(switch(Slot::Problems, glyphs::WARNING, "Problems", problems, if problems { CommandId::ToggleResults } else { CommandId::ShowProblems }));
         }
         let mut right = Vec::new();
@@ -316,7 +337,7 @@ impl ReaderView {
         let message = self.session.status_message();
         let (k, h, y) = (ui_scale(1.0), self.status_h(), self.height - self.status_h());
         let edge = (6.0 * k).min(self.width / 2.0);
-        let whole = (self.width - 2.0 * edge).max(0.0);
+        let whole = (self.width + self.corner() - 2.0 * edge).max(0.0);
         let wide = |i: &StatusItem| 14.0 * k + i.icon.map_or(0.0, |_| 14.0 * k) + if i.label.is_empty() { 0.0 } else { width(&i.label).max(room(i)) + i.icon.map_or(0.0, |_| 5.0 * k) };
         let said = if message.is_empty() { 0.0 } else { (self.ui.width(&message, small(), false) + 14.0 * k).min(180.0 * k) };
         for step in 0..FITS {
@@ -327,7 +348,7 @@ impl ReaderView {
             }
             if left.iter().chain(&right).map(&wide).sum::<f32>() + said <= whole { break; }
         }
-        let mut x = edge;
+        let mut x = edge - self.corner();
         for i in &mut left {
             let w = wide(i);
             i.bounds = rect(x, y, w, h);
@@ -435,6 +456,8 @@ impl ReaderView {
 
     /// A click on the stripe: its window comes to the bottom or goes. True when it was there.
     pub(super) fn stripe_click(&mut self, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (top, bottom) = self.stripe_span();
+        if !(top..bottom).contains(&f32::from(at.y)) { return false }
         if self.stripe <= 0.0 || f32::from(at.x) >= -match self.dock { Some((code_core::terminal::Side::Left, w)) => w, _ => 0.0 } { return false }
         match self.stripe_buttons().into_iter().find(|(b, ..)| b.contains(&at)) {
             Some((_, StripeItem::Tool(tool), _)) => self.dispatch(Command::ToggleToolWindow(tool), cx),
@@ -447,7 +470,13 @@ impl ReaderView {
 
     /// The stripe as it is drawn this frame.
     pub(super) fn stripe_paint(&self) -> Option<StripePaint> {
-        (self.stripe > 0.0).then(|| StripePaint { width: self.stripe, buttons: self.stripe_buttons(), bars: self.bars() })
+        let live = self.session.state().debug().map(|d| &d.debugger).filter(|g| *g.status() != code_core::debug::Status::Ended);
+        (self.stripe > 0.0).then(|| StripePaint { width: self.stripe, span: self.stripe_span(), buttons: self.stripe_buttons(), live: live.map(|g| debug_panel::state_color(g, self.session.state().palette())), bars: self.bars() })
+    }
+
+    /// The stripe's top and bottom: between the top and status bars where they reach over it.
+    fn stripe_span(&self) -> (f32, f32) {
+        if self.corner() > 0.0 { (self.bar_h(), self.height - self.status_h()) } else { (0.0, self.height) }
     }
 
     /// What names the icon button at `at`: its command and keys, or why it cannot run now.
@@ -485,6 +514,7 @@ impl ReaderView {
             more_on: self.more_hover,
             status: self.status_items(),
             hover: self.nav_hover,
+            corner: self.corner(),
             sidebar: self.sidebar_w,
             #[cfg(feature = "ai")]
             agents: self.session.state().terminal().view(code_core::terminal::Panel::Agents).shown(),
@@ -507,6 +537,7 @@ pub(super) struct Bars {
     more_on: bool,
     status: Vec<StatusItem>,
     hover: Option<CommandId>,
+    corner: f32,
     sidebar: f32,
     #[cfg(feature = "ai")]
     agents: bool,
@@ -521,6 +552,7 @@ fn heading_icon(label: &str) -> Option<char> {
         "+" => glyphs::ADD,
         "–" => glyphs::CHEVRON_DOWN,
         "■" => glyphs::STOP,
+        "↻" => glyphs::DEBUG_RESTART,
         "⇄" => glyphs::LAYOUT_SIDEBAR_RIGHT,
         _ => return None,
     })
@@ -548,8 +580,9 @@ impl Bars {
         }
     }
 
-    /// One of the debug toolbar's icons, as RubyMine's: Rerun and Resume green, Stop and the breakpoints red, the rest
-    /// in the bar's ink; dimmed when it cannot run now; Mute Breakpoints filled while on.
+    /// One of the debug toolbar's icons: Resume green and Stop red, the two that decide what the program does; the rest
+    /// in the bar's ink; the breakpoints the gutter's dot; dimmed when it cannot run now; Mute Breakpoints filled and
+    /// red while on.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_debug_tool(&self, window: &mut Window, cx: &mut App, x0: f32, y0: f32, b: Bounds<Pixels>, id: CommandId, tool: code_core::session::DebugTool, enabled: bool, on: bool, p: &lenz_content::theme::Palette) {
         use code_core::session::DebugTool as T;
@@ -558,19 +591,20 @@ impl Bars {
         let (side, icon) = (icon_button().min(w), ui_scale(16.0).min(w));
         if on || enabled && self.hover == Some(id) { ui::round(window, x + (w - side) / 2.0, y + (h - side) / 2.0, side, side, 5.0, if on { self.chrome.on } else { self.chrome.hover }); }
         let (glyph, tone) = match tool {
-            T::Rerun => (glyphs::DEBUG_RESTART, Some(p.status[0])),
+            T::Rerun => (glyphs::DEBUG_RESTART, None),
             T::Stop => (glyphs::STOP, Some(p.error)),
             T::Resume => (glyphs::DEBUG_CONTINUE, Some(p.status[0])),
             T::Pause => (glyphs::DEBUG_PAUSE, None),
-            T::StepOver => (glyphs::DEBUG_STEP_OVER, Some(p.accent)),
-            T::StepInto => (glyphs::DEBUG_STEP_INTO, Some(p.accent)),
-            T::StepOut => (glyphs::DEBUG_STEP_OUT, Some(p.accent)),
+            T::StepOver => (glyphs::DEBUG_STEP_OVER, None),
+            T::StepInto => (glyphs::DEBUG_STEP_INTO, None),
+            T::StepOut => (glyphs::DEBUG_STEP_OUT, None),
             T::Evaluate => (glyphs::SYMBOL_OPERATOR, None),
             T::Watch => (glyphs::EYE, None),
             T::Breakpoints => (glyphs::CIRCLE_LARGE_FILLED, Some(p.error)),
             T::Mute => (glyphs::CIRCLE_SLASH, on.then_some(p.error)),
         };
         let color = match (enabled, tone) { (false, _) => self.chrome.ink.disabled, (true, Some(t)) => p.readable_on(t, p.sidebar_bg), (true, None) => self.chrome.ink.normal };
+        let icon = if tool == T::Breakpoints { icon * 0.72 } else { icon };
         self.ui.icon(window, cx, x + (w - icon) / 2.0, y, h, glyph, icon, color);
     }
 
@@ -601,8 +635,8 @@ impl Bars {
 
     fn paint_bar(&self, window: &mut Window, cx: &mut App, p: &lenz_content::theme::Palette, x0: f32, y0: f32, w: f32) {
         let (h, k, c) = (self.h, ui_scale(1.0), &self.chrome);
-        lenz_gpui::fill(window, x0, y0, w, h, c.bar);
-        lenz_gpui::fill(window, x0, y0 + h - 1.0, w, 1.0, c.line);
+        lenz_gpui::fill(window, x0 - self.corner, y0, w + self.corner, h, c.bar);
+        lenz_gpui::fill(window, x0 - self.corner, y0 + h - 1.0, w + self.corner, 1.0, c.line);
         self.icon(window, cx, x0 + f32::from(self.menu.left()), y0, h, glyphs::MENU, true, false, self.menu_on);
         for (from, _, id, enabled, label) in &self.top.buttons {
             #[cfg(feature = "ai")]
@@ -670,8 +704,8 @@ impl Bars {
 
     pub(super) fn paint_status(&self, window: &mut Window, cx: &mut App, p: &lenz_content::theme::Palette, x0: f32, y: f32, w: f32) {
         let (h, k, c) = (status_h(), ui_scale(1.0), &self.chrome);
-        lenz_gpui::fill(window, x0, y, w, h, c.bar);
-        lenz_gpui::fill(window, x0, y, w, 1.0, c.line);
+        lenz_gpui::fill(window, x0 - self.corner, y, w + self.corner, h, c.bar);
+        lenz_gpui::fill(window, x0 - self.corner, y, w + self.corner, 1.0, c.line);
         for i in &self.status {
             let (x, w) = (x0 + f32::from(i.bounds.left()), f32::from(i.bounds.size.width));
             let hover = i.action.is_some() && self.hover == i.action && i.tone != Tone::Off;

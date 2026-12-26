@@ -101,8 +101,8 @@ fn paint_run_mark(window: &mut Window, x: f32, y: f32, line_h: f32, mark: code_c
     if let Ok(path) = path.build() { window.paint_path(path, color); }
 }
 /// A breakpoint or the execution point drawn as a shape filling most of a line, as the run marks are: a breakpoint a
-/// dot (a disabled one a ring, a conditional one a diamond), the execution point an arrow (over the breakpoint's dot
-/// when it is on one, in `under`).
+/// dot (a disabled one a ring, a conditional one a diamond), the execution point a pointer to its line (holding the
+/// breakpoint's dot when it is on one, in `under`).
 fn paint_debug_mark(window: &mut Window, x: f32, y: f32, line_h: f32, mark: code_core::session::DebugMark, color: u32, under: u32) {
     use code_core::session::DebugMark;
     use code_core::test_results::{Mark, Outcome};
@@ -117,8 +117,12 @@ fn paint_debug_mark(window: &mut Window, x: f32, y: f32, line_h: f32, mark: code
         }
         DebugMark::Breakpoint { .. } => paint_run_mark(window, x, y, line_h, Mark::Running, color),
         DebugMark::Execution { on_breakpoint } => {
-            if on_breakpoint { paint_run_mark(window, x, y, line_h, Mark::Running, under); }
-            paint_run_mark(window, x, y, line_h, Mark::NotRun, color);
+            let r = (line_h * 0.36).max(3.0);
+            let at = |dx: f32, dy: f32| gpui::point(px(x + dx * r), px(y + dy * r));
+            let mut p = gpui::PathBuilder::fill();
+            p.move_to(at(-1.15, -0.8)); p.line_to(at(0.3, -0.8)); p.line_to(at(1.15, 0.0)); p.line_to(at(0.3, 0.8)); p.line_to(at(-1.15, 0.8)); p.close();
+            if let Ok(path) = p.build() { window.paint_path(path, lenz_gpui::color(color)); }
+            if on_breakpoint { paint_run_mark(window, x - r * 0.25, y, line_h * 0.55, Mark::Running, under); }
         }
     }
 }
@@ -426,7 +430,7 @@ pub struct ReaderView {
     gutter_hover: Option<u8>,
     /// Where the pointer rests over a test run control (its tooltip shows beside it).
     run_hover: Option<gpui::Point<Pixels>>,
-    /// The line whose breakpoint a click would add or remove (the pointer on its number or the breakpoints' column):
+    /// The line whose breakpoint a click would add or remove (the pointer on its number):
     /// a faint breakpoint shows there, as RubyMine's.
     breakpoint_hover: Option<(u8, usize)>,
     /// Whether the pointer is over a value chip.
@@ -949,8 +953,8 @@ pub struct PaneGeom {
     pub run: f32,
     /// The hierarchy markers' column width, left of the run controls' (0: none; only a tab with markers).
     pub hier: f32,
-    /// The breakpoints' column width, leftmost (0: none; Ruby files and files with a breakpoint).
-    pub dbg: f32,
+    /// Whether a click on a line number sets a breakpoint (Ruby files and files with one).
+    pub dbg: bool,
     /// The Walkthrough's rail, between the line numbers and the fold marks, part of the gutter (0: none).
     pub rail: f32,
     /// The Walkthrough's notes' column, right of `text` (0: none; the pane is too narrow, or has no Walkthrough).
@@ -2192,7 +2196,7 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     pub fn result_point_of(&self, index: usize) -> Option<(f32, f32)> {
         let row = self.session.state().results()?.row_of_hit(index)?.checked_sub(self.results_scroll)?;
-        (row < self.panel_list_rows).then_some((self.sidebar_w + 16.0, self.panel_list_y + (row as f32 + 0.5) * line_h()))
+        (row < self.panel_list_rows).then_some((self.sidebar_w + 16.0, self.panel_list_y + (row as f32 + 0.5) * self.panel_row_h()))
     }
 
     fn draft_context(&self) -> bool {
@@ -3623,6 +3627,9 @@ impl ReaderView {
         true
     }
 
+    /// A row of the results list: a code line, or in the Debug window as tall as the variables' rows beside it.
+    fn panel_row_h(&self) -> f32 { if self.debug_panel_shown() { debug_panel::pane_row_h() } else { line_h() } }
+
     /// Scroll the list so result `i`'s row is in view (unless it is folded away).
     fn reveal_result(&mut self, i: usize) {
         let Some(i) = self.session.state().results().and_then(|r| r.row_of_hit(i)) else { return };
@@ -4166,22 +4173,16 @@ impl ReaderView {
         Some((g.pane, state.test_control(tab.id(), line)?))
     }
 
-    /// The breakpoints' column under a window point: its pane and the 0-based line whose first row (or sticky line)
-    /// is there.
-    /// Also its line numbers, as RubyMine's: a click on one adds or removes that line's breakpoint, except on the
-    /// change bar at their left, which shows the change.
+    /// The line number under a window point where breakpoints are set: its pane and the 0-based line whose first row
+    /// (or sticky line) is there. A click on one adds or removes that line's breakpoint, except on the change bar at
+    /// their left, which shows the change.
     fn debug_column_at(&self, at: gpui::Point<Pixels>) -> Option<(u8, usize)> {
         let x = f32::from(at.x);
-        let mut numbers = false;
         let g = self.panes.iter().find(|g| {
-            let left = f32::from(g.text.origin.x) - g.ann - g.run - g.hier;
             let start = f32::from(g.text.origin.x);
-            let in_numbers = (start..start + self.pane_metrics(g.pane).num_w - fold_w()).contains(&x);
-            let hit = g.dbg > 0.0 && ((left - g.dbg..left).contains(&x) || in_numbers) && at.y >= g.text.origin.y && at.y < g.text.origin.y + g.text.size.height;
-            if hit { numbers = in_numbers; }
-            hit
+            g.dbg && (start..start + self.pane_metrics(g.pane).num_w - fold_w()).contains(&x) && at.y >= g.text.origin.y && at.y < g.text.origin.y + g.text.size.height
         })?;
-        let change_bar = numbers && x < f32::from(g.text.origin.x) + 2.0 + self.char_w * 2.0;
+        let change_bar = x < f32::from(g.text.origin.x) + 2.0 + self.char_w * 2.0;
         let state = self.session.state();
         let tab = state.shown(g.pane)?;
         if !self.current_source_geometry(tab) { return None; }
@@ -4791,8 +4792,8 @@ impl ReaderView {
         }
         if self.debug_pane_click(ev, window, cx) { return; }
         // The results list: a click selects for preview, a double-click opens.
-        if y >= self.panel_list_y && y < self.panel_list_y + self.panel_list_rows as f32 * line_h() && x < self.panel_list_w {
-            let at = self.results_scroll + ((y - self.panel_list_y) / line_h()) as usize;
+        if y >= self.panel_list_y && y < self.panel_list_y + self.panel_list_rows as f32 * self.panel_row_h() && x < self.panel_list_w {
+            let at = self.results_scroll + ((y - self.panel_list_y) / self.panel_row_h()) as usize;
             let row = self.session.state().results().and_then(|r| r.rows().get(at).cloned());
             if row.is_some() {
                 self.results_focus = true;
@@ -4922,7 +4923,7 @@ impl ReaderView {
             return self.dispatch(Command::HierarchyMark { line, up }, cx);
         }
         // A click on a test's run control runs that test (its pane first takes focus: the run is of the active file).
-        // A click in the breakpoints' column adds or removes the breakpoint on that line.
+        // A click on a line number adds or removes the breakpoint on that line.
         if let Some((pane, line)) = self.debug_column_at(ev.position) {
             if pane != self.session.state().focused_pane() {
                 self.dispatch(Command::FocusPane(pane), cx);
@@ -5463,7 +5464,7 @@ impl ReaderView {
         if self.panel_top < f32::MAX && near(y, self.panel_top) {
             return Some(Drag::Results);
         }
-        if self.panel_list_w < self.width && near(x, self.panel_list_w) && y >= self.panel_list_y && y < self.body_bottom() {
+        if self.panel_list_w < self.width && near(x, self.panel_list_w) && y >= self.panel_list_y - if self.debug_panel_shown() { debug_panel::list_head() } else { 0.0 } && y < self.body_bottom() {
             return Some(Drag::ResultsList);
         }
         if self.sidebar_w > 0.0 && self.sidebar_w < self.width && near(x, self.sidebar_w) && below_toolbar {
@@ -6455,13 +6456,6 @@ impl ReaderView {
     /// For tests: the breakpoints and execution point painted: pane, 0-based line, glyph and colour.
     #[cfg(feature = "test-support")]
     pub fn debug_marks_painted(&self) -> Vec<(u8, usize, char, u32)> { self.painted_debug.clone() }
-    /// For tests: the window point in the middle of a pane's breakpoints column, beside its text row `row`.
-    #[cfg(feature = "test-support")]
-    pub fn debug_column_point(&self, pane: u8, row: usize) -> Option<(f32, f32)> {
-        let g = self.panes.iter().find(|g| g.pane == pane && g.dbg > 0.0)?;
-        let at = self.global(Bounds { origin: gpui::point(g.text.origin.x - px(g.ann + g.run + g.hier + g.dbg / 2.0), g.text.origin.y + px(line_h() * (row as f32 + 0.5))), size: Default::default() });
-        Some((f32::from(at.origin.x), f32::from(at.origin.y)))
-    }
     /// For tests: the window point over a pane's line number on its text row `row` (right of the change bar).
     #[cfg(feature = "test-support")]
     pub fn line_number_point(&self, pane: u8, row: usize) -> Option<(f32, f32)> {
@@ -7208,7 +7202,7 @@ impl ReaderView {
         drawn.runs.extend(runs.iter().map(|&(_, line, mark, color)| (g.pane, line, mark.glyph(), color)));
         // Breakpoints and the execution point (viewport only), the same way.
         let debug: Vec<(f32, code_core::session::DebugMark, u32)> = match tab {
-            Some(t) if g.dbg > 0.0 && !transient => {
+            Some(t) if g.dbg && !transient => {
                 let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
                 let below = match (starts.first(), starts.last()) {
                     (Some(&(lo, _)), Some(&(hi, _))) => state.debug_marks(t.id(), lo..hi + 1),
@@ -7224,13 +7218,13 @@ impl ReaderView {
             _ => Vec::new(),
         };
         let debug_ghost = match (tab, self.breakpoint_hover) {
-            (Some(t), Some((pane, line))) if pane == g.pane && g.dbg > 0.0 && !transient && self.modal.is_none() && state.debug_marks(t.id(), line..line + 1).is_empty() =>
+            (Some(t), Some((pane, line))) if pane == g.pane && g.dbg && !transient && self.modal.is_none() && state.debug_marks(t.id(), line..line + 1).is_empty() =>
                 sticky.iter().find(|(l, _)| *l == line).map(|(_, row)| row.y)
                     .or_else(|| rows.iter().find(|r| r.number as usize == line + 1 && r.y >= band).map(|r| r.y)),
             _ => None,
         };
         #[cfg(feature = "test-support")]
-        if let Some(t) = tab.filter(|_| g.dbg > 0.0 && !transient) {
+        if let Some(t) = tab.filter(|_| g.dbg && !transient) {
             let starts: Vec<usize> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| r.number as usize - 1).collect();
             if let (Some(&lo), Some(&hi)) = (starts.first(), starts.last()) {
                 drawn.debug.extend(state.debug_marks(t.id(), lo..hi + 1).into_iter().map(|(line, m)| (g.pane, line, m.glyph(), m.color(&palette))));
@@ -7390,7 +7384,7 @@ impl Render for ReaderView {
             _ => (false, true),
         };
         let (list_rows, preview_rows) = if debug_window {
-            let rows = (window_body / line_h()).floor().max(0.0) as usize;
+            let rows = ((window_body - debug_panel::list_head()) / debug_panel::pane_row_h()).floor().max(0.0) as usize;
             self.panel_list_w = match (debug_list, debug_pane_on) { (true, true) => self.panel_list_w.min(self.width), (true, false) => self.width, _ => 0.0 };
             (if debug_list { rows } else { 0 }, if debug_pane_on { rows } else { 0 })
         } else {
@@ -7401,7 +7395,8 @@ impl Render for ReaderView {
         let text_rows = ((panel_top - body_top) / line_h()).floor().max(0.0) as usize;
         self.tree_rows = ((panel_top - body_top) / tree_h()).floor().max(0.0) as usize;
         self.panel_top = if panel_rows > 0 { panel_top } else { f32::MAX };
-        self.panel_list_y = if panel_rows > 0 { panel_top + tabs_h + window_tabs } else { f32::MAX };
+        let window_y = panel_top + tabs_h + window_tabs;
+        self.panel_list_y = if panel_rows > 0 { window_y + if debug_window { debug_panel::list_head() } else { 0.0 } } else { f32::MAX };
         let status = self.session.results_header();
         let results_buttons = self.results_buttons();
         // The debug toolbar's icons: each with whether it can run now and whether it is on (Mute Breakpoints).
@@ -7410,18 +7405,21 @@ impl Render for ReaderView {
         } else { Vec::new() };
         let (list_w, list_y) = (self.panel_list_w, self.panel_list_y);
         let (list, preview) = self.panel_contents(list_rows, preview_rows.saturating_sub(1));
+        // The Debug window's list draws its rows' parts itself: the threads, the stack.
+        let debug_list_rows: Option<Vec<_>> = debug_window.then(|| list.iter().filter_map(|row| Some((self.session.state().debug_list_row(row.hit?)?, row.selected))).collect());
+        let debug_state = self.session.state().debug().filter(|_| debug_window).map(|d| debug_panel::state_color(&d.debugger, &palette));
         let preview_title = self.session.state().results().and_then(|r| r.preview().and_then(|p| r.location(p.index)));
         // The Debug window's tabs and the part its tab shows: the variables beside the frames, or the whole body.
         let debug_pane = debug_window.then(|| {
             let tab_row = Bounds { origin: gpui::point(px(0.0), px(panel_top + tabs_h)), size: gpui::size(px(self.width), px(window_tabs)) };
             let x = if debug_list && debug_pane_on { list_w + 1.0 } else { 0.0 };
             let h = if debug_pane_on { window_body } else { 0.0 };
-            let area = Bounds { origin: gpui::point(px(x), px(self.panel_list_y)), size: gpui::size(px((self.width - x).max(0.0)), px(h)) };
+            let area = Bounds { origin: gpui::point(px(x), px(window_y)), size: gpui::size(px((self.width - x).max(0.0)), px(h)) };
             self.debug_pane_layout(tab_row, area, side)
         }).flatten();
         // Output: the program's terminal in the window's body (the Run panel's tab, which the core keeps off the bottom).
         self.debug_output_area = (debug_window && debug_tab == code_core::session::DebugTab::Output && self.session.state().run_hosted())
-            .then(|| Bounds { origin: gpui::point(px(0.0), px(self.panel_list_y)), size: gpui::size(px(self.width), px(window_body)) });
+            .then(|| Bounds { origin: gpui::point(px(0.0), px(window_y)), size: gpui::size(px(self.width), px(window_body)) });
         if let Some(l) = &debug_pane { (self.debug_pane_scroll, self.debug_pane_revealed) = (l.first, l.at); }
         self.debug_pane_drawn = debug_pane.clone();
         #[cfg(feature = "ai")]
@@ -7432,7 +7430,7 @@ impl Render for ReaderView {
         let (fx, fw) = (self.sidebar_w, (self.width - self.sidebar_w).max(0.0));
         let share = self.layout.split_permille.map_or(0.5, |k| (k as f32 / 1000.0).clamp(0.1, 0.9));
         let area = |x: f32, y: f32, w: f32, rows: usize| Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(rows as f32 * line_h())) };
-        let geom = |pane, bar, text, rows| PaneGeom { pane, bar, text, rows, ann: 0.0, run: 0.0, hier: 0.0, dbg: 0.0, rail: 0.0, notes: 0.0, head: 0.0, bar_strip: Bounds::default() };
+        let geom = |pane, bar, text, rows| PaneGeom { pane, bar, text, rows, ann: 0.0, run: 0.0, hier: 0.0, dbg: false, rail: 0.0, notes: 0.0, head: 0.0, bar_strip: Bounds::default() };
         let mut panes = Vec::new();
         match split {
             None => panes.push(geom(0, (nav_end, self.width, self.bar_h()), area(fx, body_top, fw, text_rows), text_rows)),
@@ -7483,12 +7481,8 @@ impl Render for ReaderView {
                 g.text.origin.x += px(run);
                 g.text.size.width -= px(run);
             }
-            // The breakpoints' column, leftmost, for Ruby files and any file with a breakpoint (same 40 px rule).
-            if text && state.has_debug_column(t.id()) && f32::from(g.text.size.width) - run - num_w() - 16.0 >= 40.0 {
-                g.dbg = run;
-                g.text.origin.x += px(run);
-                g.text.size.width -= px(run);
-            }
+            // Breakpoints, in Ruby files and any file with one, stand in the line numbers' place: no column of theirs.
+            g.dbg = text && state.has_debug_column(t.id());
             // The hierarchy markers' column, left of the run controls', while the tab has markers (same 40 px rule).
             if text && state.has_hierarchy_marks(t.id()) && f32::from(g.text.size.width) - hier_w() - num_w() - 16.0 >= 40.0 {
                 g.hier = hier_w();
@@ -8054,14 +8048,16 @@ impl Render for ReaderView {
                                 bars_paint.paint_heading(window, cx, (px0, top, pw, tabs_h), palette.sidebar_bg);
                                 let (ink, small, k) = (palette.ink(palette.sidebar_bg), ui_scale(12.0), ui_scale(1.0));
                                 let end = results_buttons.first().map_or(px0 + pw, |(b, _, _)| x0 + f32::from(b.left())) - 10.0 * k;
-                                let from = px0 + 12.0 * k;
+                                // The program's state as a dot before its words: paused, running or ended.
+                                if let Some(color) = debug_state { lenz_gpui::ui::round(window, px0 + 12.0 * k, top + (tabs_h - 8.0 * k) / 2.0, 8.0 * k, 8.0 * k, 4.0, color); }
+                                let from = px0 + if debug_state.is_some() { 28.0 } else { 12.0 } * k;
                                 let title = ui.fit(&status.title, ui_size(), true, end - from);
                                 ui.text(window, cx, from, top, tabs_h, &title, ui_size(), true, if status.error { palette.readable_on(palette.error, palette.sidebar_bg) } else { ink.strong });
                                 let at = from + ui.width(&title, ui_size(), true) + 12.0 * k;
                                 let detail = ui.fit(&status.detail, small, false, end - at);
                                 ui.text(window, cx, at, top, tabs_h, &detail, small, false, ink.secondary);
                                 let hint_w = ui.width(&status.hint, small, false);
-                                if at + ui.width(&detail, small, false) + 24.0 * k + hint_w < end { ui.text(window, cx, end - hint_w, top, tabs_h, &status.hint, small, false, ink.secondary); }
+                                if debug_list_rows.is_none() && at + ui.width(&detail, small, false) + 24.0 * k + hint_w < end { ui.text(window, cx, end - hint_w, top, tabs_h, &status.hint, small, false, ink.secondary); }
                                 for (b, id, label) in &results_buttons {
                                     match debug_tools.iter().find(|(i, ..)| i == id) {
                                         // The debugger's: an icon (its name and key in its tooltip), dimmed when it cannot run now.
@@ -8073,7 +8069,15 @@ impl Render for ReaderView {
                                 let list_area = Bounds { origin: gpui::point(px(px0), px(top)), size: gpui::size(px(list_pw), panel.size.height) };
                                 // Below the heading, and below the Debug window's tabs.
                                 let list_top = top + (list_y - panel_top);
-                                window.with_content_mask(Some(gpui::ContentMask { bounds: list_area }), |window| for (i, row) in list.iter().enumerate() {
+                                if let Some(rows) = &debug_list_rows {
+                                    window.with_content_mask(Some(gpui::ContentMask { bounds: list_area }), |window| for (i, (row, selected)) in rows.iter().enumerate() {
+                                        let at = (px0, list_top + i as f32 * debug_panel::pane_row_h(), list_pw, debug_panel::pane_row_h());
+                                        debug_panel::paint_list_row(window, cx, ui, m, char_w, &palette, at, row, selected.then_some(results_focus), i == 0);
+                                        // The open list of threads ends where the frames start.
+                                        let threads_end = i > 0 && matches!(rows[i - 1].0, code_core::session::DebugListRow::Thread { .. }) && !matches!(row, code_core::session::DebugListRow::Thread { .. });
+                                        if threads_end { lenz_gpui::fill(window, px0 + 8.0 * k, at.1, list_pw - 16.0 * k, 1.0, palette.border); }
+                                    });
+                                } else { window.with_content_mask(Some(gpui::ContentMask { bounds: list_area }), |window| for (i, row) in list.iter().enumerate() {
                                     let y = list_top + i as f32 * line_h();
                                     if row.selected {
                                         lenz_gpui::fill(window, px0, y, list_pw, line_h(), if results_focus { palette.selected_bg } else { palette.fold_bg });
@@ -8091,9 +8095,9 @@ impl Render for ReaderView {
                                     }
                                     let row_fg: &[_] = if row.stale { &[] } else { &row.fg };
                                     lenz_gpui::colored_text(window, cx, m, fg, x, y, &row.label, row_fg, &bg);
-                                });
+                                }); }
                                 // Beside the list in a wide window, else below it: a line, then the preview.
-                                let list_top = top + (list_y - panel_top);
+                                let list_top = list_top - if debug_list_rows.is_some() { debug_panel::list_head() } else { 0.0 };
                                 let (prev_x, prev_w, preview_top) = if list_w < pw {
                                     if list_w > 0.0 { lenz_gpui::fill(window, px0 + list_w, list_top, 1.0, f32::from(panel.size.height), palette.border); }
                                     (px0 + list_w + 1.0, pw - list_w - 1.0, list_top)
@@ -8116,7 +8120,7 @@ impl Render for ReaderView {
                         }
                         for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos, &bars_paint); }
                         // The tool window stripe at the window's left edge.
-                        if let Some(s) = &stripe { s.paint(window, cx, &palette, x0, y0, h); }
+                        if let Some(s) = &stripe { s.paint(window, cx, x0, y0); }
                         if let Some((tx, ty, tw, label)) = &run_tip {
                             lenz_gpui::popup::surface(window, x0 + tx, y0 + ty, *tw, tree_h() + 4.0, &palette);
                             ui.text(window, cx, x0 + tx + 8.0, y0 + ty, tree_h() + 4.0, label, ui_size(), false, palette.fg);
@@ -8129,7 +8133,7 @@ impl Render for ReaderView {
                             dialog.paint(window, cx, ui, &palette, x0, y0);
                         }
                         // A dialog that must be answered shades the window behind it.
-                        if form.is_some() || run_dialog.is_some() || evaluate.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, full); }
+                        if form.is_some() || run_dialog.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, full); }
                         if let Some(e) = &evaluate { e.paint(window, cx, ui, m, &palette, x0, y0); }
                         if let Some(form) = &form { form.paint(window, cx, ui, &palette, x0, y0); }
                         if let Some(d) = &run_dialog { d.paint(window, cx, ui, m, &palette, x0, y0); }
@@ -8590,21 +8594,6 @@ fn paint_pane(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metr
             }
         });
     }
-    if g.dbg > 0.0 {
-        // The breakpoints' column, leftmost.
-        let dx = tx - g.ann - g.run - g.hier - g.dbg;
-        let column = Bounds { origin: gpui::point(px(dx), px(ty)), size: gpui::size(px(g.dbg), text.size.height) };
-        window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
-            for &(row, mark, color) in &f.debug {
-                paint_debug_mark(window, dx + g.dbg / 2.0, ty + (row + 0.5) * m.line_h, m.line_h, mark, color, palette.error);
-            }
-            // Where a click would add one: a faint breakpoint.
-            if let Some(row) = f.debug_ghost {
-                let ghost = code_core::chrome::mix(palette.bg, palette.error, 0.45);
-                paint_debug_mark(window, dx + g.dbg / 2.0, ty + (row + 0.5) * m.line_h, m.line_h, code_core::session::DebugMark::Breakpoint { verified: None, enabled: true, conditional: false, muted: false }, ghost, palette.error);
-            }
-        });
-    }
     if g.hier > 0.0 {
         // The hierarchy markers' column, left of the run controls': ↑ in its left half, ↓ in its right.
         let hx = tx - g.ann - g.run - g.hier;
@@ -8635,19 +8624,22 @@ fn paint_pane(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metr
         }
         paint_start(window, cx, popup_metrics(&f.ui), &f.ui, palette, tx, ty, &f.start);
         for y in &f.lit { lenz_gpui::fill(window, tx, ty + y * m.line_h, tw, m.line_h, f.agent.ground); }
-        // The line the program is stopped on, the full width in blue as RubyMine has it; a breakpoint's in red.
+        // The line the program is stopped on, the full width on the accent's tint; a breakpoint's faintly in red.
+        use code_core::session::debug_text;
         for &(row, mark, _) in &f.debug {
             let tint = match mark {
-                code_core::session::DebugMark::Execution { .. } => Some(code_core::chrome::mix(palette.bg, code_core::chrome::EXECUTION_LINE, 0.30)),
-                code_core::session::DebugMark::Breakpoint { enabled: true, muted: false, .. } => Some(code_core::chrome::mix(palette.bg, palette.error, 0.14)),
+                code_core::session::DebugMark::Execution { .. } => Some(debug_text::execution_ground(palette)),
+                code_core::session::DebugMark::Breakpoint { enabled: true, muted: false, .. } => Some(debug_text::breakpoint_ground(palette)),
                 _ => None,
             };
             if let Some(tint) = tint { lenz_gpui::fill(window, tx, ty + row * m.line_h, tw, m.line_h, tint); }
         }
         // The line a canvas or the Walkthrough is at has its number in the text's colour.
         let bright = lenz_content::theme::Palette { num_fg: palette.fg, ..*palette };
+        // A breakpoint, the stop, or where a click would add a breakpoint stands in its line number's place.
+        let marked = |y: f32| f.debug_ghost == Some(y) || f.debug.iter().any(|(row, ..)| *row == y);
         for (i, row) in f.rows.iter().enumerate() {
-            paint_source_row(window, cx, m, if f.lit.contains(&row.y) { &bright } else { palette }, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
+            paint_source_row(window, cx, m, if f.lit.contains(&row.y) { &bright } else { palette }, text, tx, tw, f.hscroll, row, !marked(row.y), f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
         }
         for &(row, collapsed, bright) in &f.marks {
             let color = if bright { palette.fg } else { palette.num_fg };
@@ -8697,7 +8689,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metr
         if let Some(n) = f.sticky.iter().map(|(r, _)| r.y + 1.0).reduce(f32::max) {
             lenz_gpui::fill(window, tx, ty, tw, n * m.line_h, palette.header_bg);
             for (i, (row, _)) in f.sticky.iter().enumerate() {
-                paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.sticky_parts.get(i).map_or(&[], Vec::as_slice));
+                paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, !marked(row.y), f.relative_caret, f.sticky_parts.get(i).map_or(&[], Vec::as_slice));
             }
             window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
                 paint_decor(window, m, lenz_gpui::text_x(m, tx, f.hscroll), ty, |y| f.sticky.iter().enumerate().find(|(_, (r, _))| r.y == y).map(|(i, (row, _))| (row, f.sticky_parts.get(i).map_or(&[][..], Vec::as_slice))), &f.sticky_decor, &mut record_problem);
@@ -8712,6 +8704,13 @@ fn paint_pane(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metr
             lenz_gpui::fill(window, tx, ty + n * m.line_h - 1.0, tw, 1.0, palette.border);
             paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.sticky_bookmarks, palette.accent);
             paint_change_marks(window, m, tx, ty, &f.sticky_change);
+        }
+        // Over the middle of a three-digit number's place, on every line the same.
+        let mark_x = tx + 6.0 + 4.5 * char_w;
+        for &(row, mark, color) in &f.debug { paint_debug_mark(window, mark_x, ty + (row + 0.5) * m.line_h, m.line_h, mark, color, palette.error); }
+        if let Some(row) = f.debug_ghost {
+            let mark = code_core::session::DebugMark::Breakpoint { verified: None, enabled: true, conditional: false, muted: false };
+            paint_debug_mark(window, mark_x, ty + (row + 0.5) * m.line_h, m.line_h, mark, code_core::chrome::mix(palette.bg, palette.error, 0.45), palette.error);
         }
     });
     #[cfg(feature = "ai")]
@@ -8827,14 +8826,14 @@ fn display_number(number: u32, relative_caret: Option<usize>) -> u32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_source_row(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, palette: &lenz_content::theme::Palette, bounds: Bounds<Pixels>, x: f32, width: f32, scroll: f32, row: &TextRow, relative_caret: Option<usize>, parts: &[(std::ops::Range<usize>, f32)]) {
+fn paint_source_row(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, palette: &lenz_content::theme::Palette, bounds: Bounds<Pixels>, x: f32, width: f32, scroll: f32, row: &TextRow, numbered: bool, relative_caret: Option<usize>, parts: &[(std::ops::Range<usize>, f32)]) {
     for (i, (part, origin)) in parts.iter().enumerate() {
         let cut = |range: &std::ops::Range<usize>| {
             let (start, end) = (range.start.max(part.start), range.end.min(part.end));
             (start < end).then(|| start - part.start..end - part.start)
         };
         let fragment = TextRow {
-            y: row.y, number: if i == 0 { display_number(row.number, relative_caret) } else { 0 },
+            y: row.y, number: if i == 0 && numbered { display_number(row.number, relative_caret) } else { 0 },
             text: row.text.get(part.clone()).unwrap_or_default().to_owned(),
             fg: row.fg.iter().filter_map(|(r, c)| Some((cut(r)?, *c))).collect(),
             bg: row.bg.iter().filter_map(|(r, c)| Some((cut(r)?, *c))).collect(),

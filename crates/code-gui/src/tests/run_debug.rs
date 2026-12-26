@@ -25,8 +25,9 @@ fn painted(v: &mut VisualTestContext, f: &Fixture) -> Vec<(u8, usize, char)> {
     f.view.read_with(v, |r, _| r.debug_marks_painted().iter().map(|&(pane, line, glyph, _)| (pane, line, glyph)).collect())
 }
 
+/// A click on a line's number, where its breakpoint is.
 fn click_column(v: &mut VisualTestContext, f: &Fixture, row: usize) {
-    let (x, y) = f.view.read_with(v, |r, _| r.debug_column_point(0, row)).expect("a breakpoints column");
+    let (x, y) = f.view.read_with(v, |r, _| r.line_number_point(0, row)).expect("a line number");
     v.simulate_click(point(px(x), px(y)), Modifiers::default());
 }
 
@@ -37,7 +38,7 @@ fn gui_a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint(cx: &mut T
     v.simulate_resize(size(px(900.0), px(500.0)));
     draw(&mut v);
     let g = f.view.read_with(&v, |r, _| r.panes[0]);
-    assert_eq!((g.dbg, g.run), (run_w(), 0.0), "a Ruby file has the column; no tests, no run column");
+    assert_eq!((g.dbg, g.run), (true, 0.0), "a Ruby file's line numbers take breakpoints; no tests, no run column");
     assert!(painted(&mut v, &f).is_empty());
     click_column(&mut v, &f, 2);
     draw(&mut v);
@@ -64,23 +65,24 @@ fn gui_a_click_in_the_breakpoint_column_adds_and_removes_a_breakpoint(cx: &mut T
     let (x, y) = f.view.read_with(&v, |r, _| r.source_point(0, 1, 2)).unwrap();
     v.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.breakpoint_hovered()), None);
-    // A text file has no column, so its text keeps its place.
+    // A text file's line numbers take none.
     f.view.update(&mut v, |r, cx| r.open(root.join("notes.txt"), cx));
     settle(cx, &f, active_is("notes.txt"));
     let mut v = visual(cx, &f);
     draw(&mut v);
-    assert_eq!(f.view.read_with(&v, |r, _| r.panes[0].dbg), 0.0);
+    assert!(!f.view.read_with(&v, |r, _| r.panes[0].dbg));
 }
 
 #[gpui::test]
-fn gui_the_column_gives_way_in_a_narrow_window(cx: &mut TestAppContext) {
-    let (f, _) = ruby_project(cx);
+fn gui_the_marks_paint_at_any_window_size(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
     let mut v = visual(cx, &f);
-    for (w, h) in [(900.0, 500.0), (120.0, 200.0), (60.0, 80.0), (1.0, 1.0)] {
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::ToggleBreakpoint { line: Some(1) }, cx));
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&root.join("app/x.rb"), 2); cx.notify(); });
+    for (w, h) in [(900.0, 700.0), (120.0, 200.0), (60.0, 80.0), (1.0, 1.0)] {
         v.simulate_resize(size(px(w), px(h)));
         draw(&mut v);
-        let g = f.view.read_with(&v, |r, _| r.panes.first().copied());
-        if let Some(g) = g { assert!(g.dbg == 0.0 || f32::from(g.text.size.width) >= 40.0, "{w}x{h}: {g:?}"); }
+        if w == 900.0 { assert_eq!(painted(&mut v, &f).len(), 1, "the execution point on its breakpoint is one mark"); }
     }
 }
 
@@ -187,6 +189,8 @@ fn gui_run_and_debug_choose_from_their_own_lists(cx: &mut TestAppContext) {
     assert!(rows.iter().any(|(l, _)| l == "Seed — rake db:seed"), "{rows:?}");
     assert!(rows.iter().any(|(l, _)| l == "Ruby: app/x.rb — ruby app/x.rb"), "{rows:?}");
     assert!(rows[2].0.contains("Enter debugs"), "{rows:?}");
+    let kinds = f.view.read_with(&v, |r, _| r.session().state().navigation().unwrap().rows.iter().map(|row| row.run).collect::<Vec<_>>());
+    assert_eq!(kinds, [Some(code_core::run_config::Kind::Rake), Some(code_core::run_config::Kind::Ruby)], "each row knows its kind, for its icon");
     // Tab stays in the chooser; Escape closes it.
     v.simulate_keystrokes("tab");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().navigation().map(|n| n.scope)), Some(code_core::navigation::Scope::Debug));
