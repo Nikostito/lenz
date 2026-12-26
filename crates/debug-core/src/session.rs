@@ -248,6 +248,7 @@ struct Breakpoints {
 
 /// One debug session's state.
 pub struct Debugger {
+    adapter: &'static Adapter,
     seq: i64,
     outbox: Vec<Value>,
     pending: HashMap<i64, Pending>,
@@ -282,7 +283,7 @@ pub struct Debugger {
     capabilities: Capabilities,
     /// The thread chosen at this stop, when not the one that stopped.
     thread: Option<i64>,
-    /// The chosen thread's stack could not be read (it waits outside Ruby code).
+    /// The chosen thread's stack could not be read (see [`Adapter::threads`]).
     unreadable: Option<i64>,
     /// The program was already running: `attach` to it (it pauses on connecting, then goes on) instead of `launch`.
     attached: bool,
@@ -299,12 +300,6 @@ pub struct Debugger {
     indexed: HashMap<i64, i64>,
 }
 
-impl Default for Debugger {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// `text` cut to [`TEXT_LIMIT`] bytes on a character boundary, with `…` when cut.
 fn bounded(text: &str) -> String {
     if text.len() <= TEXT_LIMIT { return text.to_owned() }
@@ -317,10 +312,27 @@ fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// What a session is told of its debug adapter, and what its messages call it.
+pub struct Adapter {
+    /// `initialize`'s `adapterID`.
+    pub id: &'static str,
+    /// The arguments of `launch`, for a program Lenz started.
+    pub launch: fn() -> Value,
+    /// The arguments of `attach`, for one that runs already.
+    pub attach: fn() -> Value,
+    /// As in "This debug gem has no hit counts".
+    pub name: &'static str,
+    /// What to do about it: "update it (gem \"debug\")".
+    pub update: &'static str,
+    /// Why a thread's stack may be unreadable.
+    pub threads: &'static str,
+}
+
 impl Debugger {
     /// A session about to start: its first request (`initialize`) is already in the outbox.
-    pub fn new() -> Self {
+    pub fn new(adapter: &'static Adapter) -> Self {
         let mut d = Self {
+            adapter,
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
@@ -329,16 +341,16 @@ impl Debugger {
             quiet: HashMap::new(), quiet_epoch: 0, inspected: HashMap::new(), inspect_seq: 0, inspect_latest: HashMap::new(), indexed: HashMap::new(),
         };
         d.request("initialize", json!({
-            "clientID": "lenz", "clientName": "Lenz", "adapterID": "rdbg", "pathFormat": "path",
+            "clientID": "lenz", "clientName": "Lenz", "adapterID": adapter.id, "pathFormat": "path",
             "linesStartAt1": true, "columnsStartAt1": true, "supportsVariableType": true,
         }), Pending::Initialize);
         d
     }
 
-    /// A session for a program already running under the debug gem (`rdbg --open`, `RUBY_DEBUG_OPEN`): it attaches,
-    /// and the program goes on as soon as the configuration is done.
-    pub fn attach() -> Self {
-        Self { attached: true, ..Self::new() }
+    /// A session for a program already running under its debugger (Ruby's `rdbg --open`): it attaches, and the program
+    /// goes on as soon as the configuration is done.
+    pub fn attach(adapter: &'static Adapter) -> Self {
+        Self { attached: true, ..Self::new(adapter) }
     }
 
     /// What the adapter can do with breakpoints, once it answered `initialize`.
@@ -453,18 +465,21 @@ impl Debugger {
     }
 
     /// Why the adapter cannot do what `spec` asks (an older debug gem has no hit counts), if it cannot.
-    fn unsupported(&self, spec: &Spec) -> Option<&'static str> {
+    fn unsupported(&self, spec: &Spec) -> Option<String> {
         let c = &self.capabilities;
-        if spec.hit_condition.is_some() && !c.hits { return Some("This debug gem has no hit counts: update it (gem \"debug\") or remove the hit count") }
-        if spec.condition.is_some() && !c.conditions { return Some("This debug gem has no breakpoint conditions: update it or remove the condition") }
-        if spec.log_message.is_some() && !c.logs { return Some("This debug gem has no logpoints: update it or remove the message") }
-        None
+        let (what, remove) = match () {
+            _ if spec.hit_condition.is_some() && !c.hits => ("hit counts", "hit count"),
+            _ if spec.condition.is_some() && !c.conditions => ("breakpoint conditions", "condition"),
+            _ if spec.log_message.is_some() && !c.logs => ("logpoints", "message"),
+            _ => return None,
+        };
+        Some(format!("This {} has no {what}: {} or remove the {remove}", self.adapter.name, self.adapter.update))
     }
 
     fn send_breakpoints(&mut self, path: PathBuf) {
         let Some(b) = self.breakpoints.get(&path) else { return };
         // A breakpoint the adapter cannot honour is not sent: it would stop where it should not.
-        let refused: Vec<(usize, &'static str)> = b.list.iter().enumerate().filter_map(|(i, b)| Some((i, self.unsupported(&b.spec)?))).collect();
+        let refused: Vec<(usize, String)> = b.list.iter().enumerate().filter_map(|(i, b)| Some((i, self.unsupported(&b.spec)?))).collect();
         // Muted, only Run to Cursor's line is sent.
         let passes = |i: usize| !self.muted || self.pass.as_ref().is_some_and(|(p, l)| *p == path && b.list[i].spec.line == *l);
         let sent: Vec<usize> = (0..b.list.len()).filter(|i| !refused.iter().any(|(r, _)| r == i) && passes(*i)).collect();
@@ -516,7 +531,7 @@ impl Debugger {
         if self.muted && self.initialized && self.status != Status::Ended { for p in paths { self.send_breakpoints(p) } }
     }
 
-    /// Stop on exceptions of these filter ids (the debug gem: `any`, `RuntimeError`).
+    /// Stop on exceptions of these filter ids (Ruby's: `any`, `RuntimeError`).
     pub fn set_exception_filters(&mut self, filters: Vec<String>) {
         if self.exception_filters == filters { return }
         self.exception_filters = filters;
@@ -539,7 +554,7 @@ impl Debugger {
         self.stop.as_ref().and(self.thread())
     }
 
-    /// Whether the chosen thread's stack could not be read: it waits outside Ruby code.
+    /// Whether the chosen thread's stack could not be read (see [`Adapter::threads`]).
     pub fn thread_unreadable(&self) -> bool {
         self.unreadable.is_some() && self.unreadable == self.thread()
     }
@@ -937,8 +952,8 @@ impl Debugger {
                     Some((string(f, "filter")?, string(f, "label").unwrap_or_default()))
                 }).collect()).unwrap_or_default();
                 // Lenz starts the program itself: `launch` runs it without stopping at its first line.
-                if self.attached { self.request("attach", json!({"nonstop": true}), Pending::Launch) }
-                else { self.request("launch", json!({}), Pending::Launch) }
+                if self.attached { self.request("attach", (self.adapter.attach)(), Pending::Launch) }
+                else { self.request("launch", (self.adapter.launch)(), Pending::Launch) }
             }
             Pending::Launch => if !ok { self.refused("launch", &message) },
             Pending::Breakpoints { path, version, sent } => {
@@ -972,11 +987,9 @@ impl Debugger {
                 // Another stop, another thread chosen since, or a page already here.
                 if generation != self.generation || self.frames.len() != start || self.thread() != Some(thread) { return }
                 if !ok && self.stop.as_ref().is_some_and(|s| s.thread != thread) {
-                    // The debug gem reads a thread's stack only while it is paused in Ruby code, not while it waits in
-                    // a blocking call (a queue, IO, sleep).
                     self.unreadable = Some(thread);
                     let name = self.threads.iter().find(|t| t.id == thread).map_or_else(|| thread.to_string(), |t| t.name.clone());
-                    self.say(ConsoleKind::Info, &format!("The debugger cannot read thread {name}'s stack now: the debug gem reads a thread's stack only while it is paused in Ruby code, not while it waits in a blocking call (a queue, IO, sleep); debug 1.9 and older read only the thread that stopped"));
+                    self.say(ConsoleKind::Info, &format!("The debugger cannot read thread {name}'s stack now: {}", self.adapter.threads));
                     return;
                 }
                 if !ok { return self.refused("stackTrace", &message) }

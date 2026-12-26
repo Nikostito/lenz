@@ -1,7 +1,7 @@
 //! Run Configurations and the debugger in the session.
 //!
-//! Run starts a configuration ([`crate::run_config`]) in the Run terminal tab. Debug starts it under Ruby's debug gem
-//! listening on a private socket, and connects to that socket off the UI thread; from then on every message the
+//! Run starts a configuration ([`crate::run_config`]) in the Run terminal tab. Debug starts it under its
+//! language's debugger ([`run_config::Debugger`]) listening on a private socket, and connects to that socket off the UI thread; from then on every message the
 //! adapter sends re-enters as [`Completion::Debug`] and feeds the session's [`Debugger`], whose requests go back
 //! out at once. Debug Test at Caret runs the test runner's own command the same way, so its results still arrive.
 //!
@@ -12,7 +12,7 @@
 //! ([`State::debug_marks`]). A stop opens its frame's file at its line.
 
 use super::*;
-use crate::run_config::{self, Configuration};
+use crate::run_config::{self, Configuration, Contents};
 use debug_core::{Connection, Debugger, Incoming, Step};
 use std::sync::atomic::AtomicBool;
 
@@ -164,6 +164,8 @@ pub struct DebugSession {
     pub label: String,
     id: u64,
     pub debugger: Debugger,
+    /// Which debugger it is.
+    pub(crate) with: &'static run_config::Debugger,
     /// The second column's tab.
     pub tab: DebugTab,
     /// The evaluate line's text, as typed.
@@ -295,7 +297,7 @@ pub enum DebugMark {
         /// It has a condition or is a logpoint.
         conditional: bool,
         enabled: bool,
-        /// Mute Breakpoints is on: the debugger skips it.
+        /// The debugger skips it: Mute Breakpoints is on, or no debugger reads its file.
         muted: bool,
     },
     /// Where the program stopped (the selected frame's line), on a breakpoint or not.
@@ -394,20 +396,21 @@ pub enum PaneRow {
     Variable { depth: u16, name: String, value: String, kind: Option<String>, fold: debug_core::Fold, key: Vec<String>, source: VarSource },
     Console { kind: debug_core::ConsoleKind, text: String },
     /// A breakpoint: where, its line's code, and what it does besides stopping (its condition, log, hit count).
-    Breakpoint { index: usize, place: String, code: String, text: String, enabled: bool },
+    /// Not `used` where no debugger reads its file.
+    Breakpoint { index: usize, place: String, code: String, text: String, enabled: bool, used: bool },
     /// Why the tab is empty.
     Note(String),
 }
 
 /// The program Run or Debug started.
-struct Active {
+pub(super) struct Active {
     id: u64,
     /// The program's terminal tab; none for a program Lenz attached to.
     terminal: Option<crate::terminal::Id>,
     generation: u64,
     label: String,
     /// A test run's: its own wake handling reports the end.
-    tests: bool,
+    pub(super) tests: bool,
 }
 
 /// The connection of the current debug session.
@@ -421,10 +424,12 @@ struct Link {
 pub(super) struct Launches {
     next: u64,
     /// What Rerun starts again: the configuration and whether it was debugged.
-    last: Option<(Configuration, bool)>,
+    pub(super) last: Option<(Configuration, bool)>,
     active: Option<Active>,
     link: Option<Link>,
     dir: Option<test_runs::PrivateDir>,
+    /// The latest search for what the project offers to run; older ones' answers are dropped.
+    pub(super) asked: u64,
     /// The stop the editor last went to, so later messages of the same stop do not move it again.
     shown_stop: Option<(PathBuf, u32, u64)>,
     stops: u64,
@@ -529,14 +534,13 @@ impl State {
     /// What the top bar's run widget shows: the chosen configuration's name (none in a project without any).
     pub fn run_selected(&self) -> Option<&str> { self.run_selected.as_deref() }
 
-    /// Whether `tab` takes breakpoints in its gutter: Ruby files, and any file with a breakpoint or the execution
-    /// point. Lenz SQL's host takes none.
+    /// Whether `tab` takes breakpoints in its gutter: files of a language with a debugger, and any file with a
+    /// breakpoint or the execution point. Lenz SQL's host takes none.
     pub fn has_debug_column(&self, tab: TabId) -> bool {
         if self.host.is_some() { return false }
         let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return false };
         if t.untitled() { return false }
-        let ruby = t.source.extension().is_some_and(|e| e == "rb" || e == "rake" || e == "ru") || t.source.file_name().is_some_and(|n| n == "Rakefile" || n == "Gemfile");
-        ruby || self.breakpoints.has(&t.source) || self.execution_point().is_some_and(|(p, _)| p == t.source)
+        run_config::debugged(Self::tab_language(t)) || self.breakpoints.has(&t.source) || self.execution_point().is_some_and(|(p, _)| p == t.source)
     }
 
     /// The marks on lines `rows` of `tab`, by line: its breakpoints, and the execution point over the breakpoint
@@ -544,9 +548,10 @@ impl State {
     pub fn debug_marks(&self, tab: TabId, rows: std::ops::Range<usize>) -> Vec<(usize, DebugMark)> {
         let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return Vec::new() };
         let reported = self.debug.as_ref().map(|d| d.debugger.breakpoints(&t.source));
+        let muted = self.breakpoints_muted || self.breakpoints.has(&t.source) && run_config::unused(&t.source).is_some();
         let mut marks: Vec<(usize, DebugMark)> = self.breakpoints.in_rows(&t.source, rows.clone()).map(|b| {
             let verified = reported.and_then(|r| r.iter().find(|r| r.spec.line == b.line() as u32 + 1)).and_then(|r| r.verified);
-            (b.line(), DebugMark::Breakpoint { verified: if b.enabled { verified } else { None }, conditional: b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some(), enabled: b.enabled, muted: self.breakpoints_muted })
+            (b.line(), DebugMark::Breakpoint { verified: if b.enabled { verified } else { None }, conditional: b.condition.is_some() || b.log_message.is_some() || b.hit_condition.is_some(), enabled: b.enabled, muted })
         }).collect();
         if let Some((path, line)) = self.execution_point().filter(|(p, l)| *p == t.source && rows.contains(l)) {
             let _ = path;
@@ -575,7 +580,7 @@ impl State {
                         (None, None) => String::new(),
                     };
                     if let Some(h) = &b.hit_condition { text = format!("{text} hits {h}").trim_start().to_owned() }
-                    PaneRow::Breakpoint { index, place: format!("{}:{}", shown(&b.mark.source), b.line() + 1), code: b.mark.anchor.trim().to_owned(), text, enabled: b.enabled }
+                    PaneRow::Breakpoint { index, place: format!("{}:{}", shown(&b.mark.source), b.line() + 1), code: b.mark.anchor.trim().to_owned(), text, enabled: b.enabled, used: run_config::unused(&b.mark.source).is_none() }
                 }).collect();
                 if rows.is_empty() { vec![PaneRow::Note("No breakpoints: Ctrl+F8 or a click in the gutter adds one".into())] } else { rows }
             }
@@ -755,6 +760,7 @@ impl State {
                 format!("Stopped here ({stop}); F9 or Debug › Resume continues")
             }
             DebugMark::Breakpoint { enabled: false, .. } => "Breakpoint (disabled)".into(),
+            DebugMark::Breakpoint { .. } if let Some(why) = run_config::unused(&t.source) => format!("Breakpoint (not used: {why}); click to remove"),
             DebugMark::Breakpoint { muted: true, .. } => "Breakpoint (muted: Debug › Mute Breakpoints turns them back on)".into(),
             DebugMark::Breakpoint { verified, .. } => {
                 let b = self.breakpoints.at(&t.source, line)?;
@@ -767,8 +773,10 @@ impl State {
                     what = format!("{what} ({})", h.to_lowercase());
                 }
                 // The debugger's own reason when it gave one (an older gem without hit counts), else the usual one.
-                let reason = self.debug.as_ref().and_then(|d| d.debugger.breakpoints(&t.source).iter().find(|r| r.spec.line as usize == line + 1)?.message.clone())
-                    .filter(|m| m.starts_with("This debug gem"));
+                let reason = self.debug.as_ref().and_then(|d| {
+                    let m = d.debugger.breakpoints(&t.source).iter().find(|r| r.spec.line as usize == line + 1)?.message.clone()?;
+                    m.starts_with(&format!("This {}", d.with.adapter.name)).then_some(m)
+                });
                 let state = match (verified, reason) {
                     (Some(false), Some(why)) => format!(" (not set: {why})"),
                     (Some(false), None) => " (not set yet: its file is not loaded, or the line has no code)".to_owned(),
@@ -786,17 +794,17 @@ impl Session {
         let debug = self.state.debug.as_ref().map(|d| d.debugger.status());
         let connected = self.launches.link.as_ref().is_some_and(|l| l.connection.is_some());
         let stopped = connected && debug == Some(&debug_core::Status::Stopped);
-        let ruby_file = self.state.active().filter(|t| !t.untitled()).is_some_and(|t| t.source.extension().is_some_and(|e| e == "rb"));
         if !cfg!(any(target_os = "linux", target_os = "macos")) && !matches!(id, CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations) {
             return Some("Run and Debug are currently supported on Linux and macOS");
         }
         match id {
             CommandId::RunConfiguration | CommandId::DebugConfiguration => project.is_none().then_some("Open a project folder first"),
             CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations => project.is_none().then_some("Open a project folder first"),
-            CommandId::RunCurrentFile | CommandId::DebugCurrentFile => match () {
+            CommandId::RunCurrentFile | CommandId::DebugCurrentFile => match self.state.active() {
                 _ if project.is_none() => Some("Open a project folder first"),
-                _ if !ruby_file => Some("The active file is not a saved Ruby file"),
-                _ => None,
+                None => Some("No file is open"),
+                Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
+                Some(t) => (!run_config::opens(&t.source)).then_some("Lenz cannot run this kind of file yet"),
             },
             CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret),
             CommandId::Relaunch => self.launches.last.is_none().then_some("Nothing was run yet"),
@@ -804,14 +812,13 @@ impl Session {
             CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration => match () {
                 _ if project.is_none() => Some("Open a project folder first"),
                 _ if self.state.run_selected.is_none() => Some("No run configuration: Run › Edit Run Configurations adds one"),
+                // An entry Lenz cannot use says its own reason when it is run.
+                _ if id == CommandId::DebugSelectedConfiguration => self.state.runs.configurations.iter().find(|c| Some(&c.name) == self.state.run_selected.as_ref())
+                    .and_then(|c| run_config::for_kind(c.kind, &self.state.found).err()),
                 _ => None,
             },
-            CommandId::StopLaunch => self.launches.active.is_none().then_some("Nothing is running"),
-            CommandId::ToggleBreakpoint => match self.state.active() {
-                None => Some("No file is open"),
-                Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
-                Some(_) => None,
-            },
+            CommandId::StopLaunch => (self.launches.active.is_none() && !self.stop_is_for_tests(None)).then_some("Nothing is running"),
+            CommandId::ToggleBreakpoint => self.breakpoint_disabled(None),
             CommandId::ClearBreakpoints => self.state.breakpoints.is_empty().then_some("There are no breakpoints"),
             CommandId::Resume | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::RunToCursor => (!stopped).then_some("The program is not stopped in the debugger"),
             CommandId::Pause => (!(connected && debug == Some(&debug_core::Status::Running))).then_some("Nothing is running in the debugger"),
@@ -836,6 +843,18 @@ impl Session {
             },
             _ => None,
         }
+    }
+
+    /// Why `line` of the active file (the caret's when `None`) takes no breakpoint. One that has one can always lose it.
+    fn breakpoint_disabled(&self, line: Option<usize>) -> Option<&'static str> {
+        let t = match self.state.active() {
+            None => return Some("No file is open"),
+            Some(t) if t.untitled() => return Some(UNTITLED_NO_FILE),
+            Some(t) => t,
+        };
+        let there = self.state.breakpoints.has(&t.source) && line.or_else(|| self.caret_line(t)).is_some_and(|l| self.state.breakpoints.at(&t.source, l).is_some());
+        if there { return None }
+        run_config::for_file(&t.source, State::tab_language(t)).err()
     }
 
     /// What the breakpoint or execution point on the caret's line is (the terminal's status line says it there).
@@ -930,12 +949,12 @@ impl Session {
         self.state.debug_mark_tooltip(tab.id, self.caret_line(tab)?)
     }
 
-    /// The configurations Run… and Debug… list: the project's, then the active Ruby file as a script.
-    pub(crate) fn run_configurations(&self) -> Vec<Configuration> {
-        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Vec::new() };
-        let (mut list, _) = run_config::all(&root);
-        if let Some(t) = self.state.active().filter(|t| !t.untitled() && t.source.extension().is_some_and(|e| e == "rb") && t.source.starts_with(&root)) {
-            list.push(run_config::current_file(&root, &t.source));
+    /// The configurations Run… and Debug… list: the project's, then the active file when it can run by itself.
+    pub(crate) fn run_configurations(&self) -> Contents {
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Contents::default() };
+        let (mut list, _) = run_config::all(&root, &self.state.found);
+        if let Some(t) = self.state.active().filter(|t| !t.untitled() && t.source.starts_with(&root)) {
+            list.configurations.extend(run_config::open_file(&root, &t.source));
         }
         list
     }
@@ -947,12 +966,13 @@ impl Session {
 
     /// Start the configuration named `name` (see [`Self::run_configurations`]), under the debugger when `debug`.
     pub(super) fn launch_named(&mut self, name: &str, debug: bool) -> Effect {
-        let found = self.run_configurations().into_iter().find(|c| c.name == name);
-        match found {
+        let list = self.run_configurations();
+        if let Some(b) = list.broken.iter().find(|b| b.name == name) { return self.launch_refused(&format!("“{name}” cannot run: {}", b.why)) }
+        match list.configurations.into_iter().find(|c| c.name == name) {
             Some(c) => self.launch(c, debug),
             None => {
                 let root = self.state.project.as_ref().map(|p| p.root().to_path_buf());
-                let error = root.and_then(|r| run_config::all(&r).1);
+                let error = root.and_then(|r| run_config::all(&r, &self.state.found).1);
                 self.launch_refused(&error.unwrap_or_else(|| format!("There is no configuration named “{name}”")))
             }
         }
@@ -961,31 +981,55 @@ impl Session {
     pub(super) fn launch_file(&mut self, debug: bool) -> Effect {
         if let Some(why) = self.launch_disabled(if debug { CommandId::DebugCurrentFile } else { CommandId::RunCurrentFile }) { return self.launch_refused(why) }
         let (Some(root), Some(t)) = (self.state.project.as_ref().map(|p| p.root().to_path_buf()), self.state.active()) else { return Effect::default() };
-        let c = run_config::current_file(&root, &t.source);
-        self.launch(c, debug)
+        match run_config::open_file(&root, &t.source) {
+            Some(c) => self.launch(c, debug),
+            None => Effect::default(),
+        }
     }
 
-    /// The project's own configurations (its file's, then those found in a Rails app), without the current file's.
-    pub(crate) fn saved_run_configurations(&self) -> Vec<Configuration> {
-        self.state.project.as_ref().map_or_else(Vec::new, |p| run_config::all(p.root()).0)
+    /// The project's own configurations (its file's, then those found in it), without the current file's.
+    pub(crate) fn saved_run_configurations(&self) -> Contents {
+        self.state.project.as_ref().map_or_else(Contents::default, |p| run_config::all(p.root(), &self.state.found).0)
     }
 
-    /// The configurations' names were read: the chosen one stays while it is still there, else the first is chosen.
-    pub(super) fn run_names_read(&mut self, names: Vec<String>) -> Effect {
-        if !self.state.run_selected.as_ref().is_some_and(|s| names.contains(s)) { self.state.run_selected = names.first().cloned() }
-        self.state.run_names = names;
+    /// Look for what the project offers, off this thread: in `files` once they are listed, before that at its root alone.
+    pub(super) fn find_run_configurations(&mut self) {
+        let Some(p) = &self.state.project else { return };
+        self.launches.asked += 1;
+        let (root, files, asked) = (p.root().to_path_buf(), p.entries(), self.launches.asked);
+        let (tx, generation) = (self.tx.clone(), self.project_generation.load(Ordering::Relaxed));
+        self.jobs.submit(Priority::Background, move || {
+            let found = run_config::find(&root, files.iter().flat_map(|batch| batch.iter()).map(|e| &*e.path));
+            let runs = run_config::all(&root, &found).0;
+            let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, asked, found, runs });
+        });
+    }
+
+    /// What the project offers was found, and its list read with it (search `asked`; an older one's answer is dropped).
+    pub(super) fn run_configurations_read(&mut self, asked: u64, found: run_config::Found, runs: Contents) -> Effect {
+        if asked < self.launches.asked { return Effect::default() }
+        self.state.found = Arc::new(found);
+        self.set_runs(runs);
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// Read the names again, after the dialog or an import wrote the file.
-    pub(super) fn reread_run_names(&mut self) {
-        let names = self.saved_run_configurations().into_iter().map(|c| c.name).collect();
-        let _ = self.run_names_read(names);
+    /// The list was read: the chosen one stays while it is still there, else the first is chosen.
+    fn set_runs(&mut self, runs: Contents) {
+        if !self.state.run_selected.as_ref().is_some_and(|s| runs.has(s)) { self.state.run_selected = runs.names().next().map(str::to_owned) }
+        self.state.runs = runs;
+    }
+
+    /// Read the list again, after the dialog or an import wrote the file.
+    pub(super) fn reread_runs(&mut self) {
+        let runs = self.saved_run_configurations();
+        self.set_runs(runs);
+        // An answer on its way has the file as it was before.
+        self.find_run_configurations();
     }
 
     pub(super) fn select_run_configuration(&mut self, name: String) -> Effect {
-        if !self.state.run_names.contains(&name) { self.reread_run_names() }
-        if !self.state.run_names.contains(&name) { return self.launch_refused(&format!("There is no configuration named “{name}”")) }
+        if !self.state.runs.has(&name) { self.reread_runs() }
+        if !self.state.runs.has(&name) { return self.launch_refused(&format!("There is no configuration named “{name}”")) }
         self.state.run_selected = Some(name);
         Effect { repaint: true, ..Effect::default() }
     }
@@ -1014,25 +1058,37 @@ impl Session {
         Ok(path)
     }
 
+    /// Why no other program starts while Run's or Debug's runs.
+    pub(super) fn program_running(&self) -> Option<String> {
+        self.launches.active.as_ref().map(|a| format!("{} is still running; stop it first", a.label))
+    }
+
     pub(super) fn launch(&mut self, c: Configuration, debug: bool) -> Effect {
         // What was started becomes the top bar's choice, as RubyMine's run widget follows the last run.
-        if self.state.run_names.contains(&c.name) { self.state.run_selected = Some(c.name.clone()); }
+        if self.state.runs.has(&c.name) { self.state.run_selected = Some(c.name.clone()); }
         if let Some(why) = self.launch_disabled(if debug { CommandId::DebugConfiguration } else { CommandId::RunConfiguration }) { return self.launch_refused(why) }
-        if let Some(a) = &self.launches.active {
-            return self.launch_refused(&format!("{} is still running; stop it first", a.label));
+        // Tests report their results, and run beside a program, as those run from the editor.
+        if c.kind.tests.is_some() {
+            self.launches.last = Some((c.clone(), debug));
+            return self.run_test_configuration(c, debug);
         }
+        if let Some(why) = self.program_running() { return self.launch_refused(&why) }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.launch_refused("Open a project folder first") };
-        let ruby = semantics::provider::ruby_provider_env(self.state.semantics.settings());
-        let mut plan = match run_config::plan(&c, &root, &ruby) {
+        let with = match run_config::for_kind(c.kind, &self.state.found) {
+            Err(why) if debug => return self.launch_refused(why),
+            with => with.ok().filter(|_| debug),
+        };
+        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings());
+        let mut plan = match run_config::plan(&c, &root, &env) {
             Ok(p) => p,
             Err(why) => return self.launch_refused(&why),
         };
         self.launches.next += 1;
         let id = self.launches.next;
-        let socket = if debug {
+        let debugger = if let Some(with) = with {
             let socket = match self.socket_path(id) { Ok(s) => s, Err(why) => return self.launch_refused(&why) };
-            plan = match run_config::debug(plan, &root, &socket) { Ok(p) => p, Err(why) => return self.launch_refused(&why) };
-            Some(socket)
+            plan = match (with.start)(plan, &root, &socket) { Ok(p) => p, Err(why) => return self.launch_refused(&why) };
+            Some((with, socket))
         } else { None };
         let label = plan.label.clone();
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd, label: label.clone() };
@@ -1051,26 +1107,24 @@ impl Session {
             None => format!("{verb} {}", c.name),
         });
         self.launches.last = Some((c, debug));
-        if let Some(socket) = socket { self.start_debugger(id, label, socket) }
+        if let Some((with, socket)) = debugger { self.start_debugger(with, id, label, socket) }
         effect.repaint = true;
         effect
     }
 
     /// Start a debug session for the program just started with `socket`: the debugger state, its breakpoints, the
     /// debug view, and the connection off the UI thread.
-    fn start_debugger(&mut self, id: u64, label: String, socket: PathBuf) {
-        self.start_debugger_with(Debugger::new(), id, label, socket)
+    fn start_debugger(&mut self, with: &'static run_config::Debugger, id: u64, label: String, socket: PathBuf) {
+        self.start_debugger_with(with, Debugger::new(&with.adapter), id, label, socket)
     }
 
-    fn start_debugger_with(&mut self, mut debugger: Debugger, id: u64, label: String, socket: PathBuf) {
-        for source in self.state.breakpoints.sources() {
-            debugger.set_breakpoints(&source, self.state.breakpoints.specs(&source));
-        }
-        if self.state.settings.debug_exceptions { debugger.set_exception_filters(vec!["any".into()]) }
+    fn start_debugger_with(&mut self, with: &'static run_config::Debugger, mut debugger: Debugger, id: u64, label: String, socket: PathBuf) {
+        debugger.set_exception_filters(self.exception_filters(with));
         debugger.set_muted(self.state.breakpoints_muted);
         debugger.note(&format!("Waiting for the debugger of {label}…"));
         let program = self.launches.active.as_ref().filter(|a| a.id == id).and_then(|a| Some((a.terminal?, a.generation)));
-        self.state.debug = Some(Box::new(DebugSession { label, id, debugger, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program }));
+        self.state.debug = Some(Box::new(DebugSession { label, id, debugger, with, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program }));
+        self.send_breakpoints(&self.state.breakpoints.sources());
         self.launches.shown_stop = None;
         let cancel = Arc::new(AtomicBool::new(false));
         self.launches.link = Some(Link { id, connection: None, cancel: cancel.clone() });
@@ -1086,50 +1140,60 @@ impl Session {
         self.show_debug_view();
     }
 
+    /// The exceptions `with` stops on now.
+    fn exception_filters(&self, with: &run_config::Debugger) -> Vec<String> {
+        if self.state.settings.debug_exceptions { with.exceptions.iter().map(|&e| e.to_owned()).collect() } else { Vec::new() }
+    }
+
+    /// Give the debugger the breakpoints of `sources`, of those it reads.
+    fn send_breakpoints(&mut self, sources: &[PathBuf]) {
+        let Some(d) = self.state.debug.as_mut() else { return };
+        for s in sources.iter().filter(|s| d.with.takes(s)) { d.debugger.set_breakpoints(s, self.state.breakpoints.specs(s)) }
+    }
+
     /// Attach to Debugger: a debug session for the program serving the debug gem on `socket`, which keeps running.
     pub(super) fn attach_debugger(&mut self, socket: PathBuf) -> Effect {
         if let Some(why) = self.launch_disabled(CommandId::AttachToDebugger) { return self.launch_refused(why) }
-        if let Some(a) = &self.launches.active {
-            return self.launch_refused(&format!("{} is still running; stop it first", a.label));
-        }
+        if let Some(why) = self.program_running() { return self.launch_refused(&why) }
         let pid = socket.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("rdbg-")).unwrap_or("?").to_owned();
         let label = format!("Ruby {pid}");
         self.launches.next += 1;
         let id = self.launches.next;
         self.launches.active = Some(Active { id, terminal: None, generation: 0, label: label.clone(), tests: false });
         self.state.messages.push(format!("Attaching to {label}"));
-        self.start_debugger_with(Debugger::attach(), id, label, socket);
+        let with = &run_config::ruby::RDBG;
+        self.start_debugger_with(with, Debugger::attach(&with.adapter), id, label, socket);
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// Debug Test at Caret: the test runner's own command under the debug gem.
+    /// Debug Test at Caret: the test runner's own command under the debugger.
     pub(super) fn debug_tests(&mut self, scope: RunScope) -> Effect {
-        if let Some(a) = &self.launches.active {
-            return self.launch_refused(&format!("{} is still running; stop it first", a.label));
-        }
+        if let Some(why) = self.program_running() { return self.launch_refused(&why) }
         self.test_runs.debug_next = true;
         let effect = self.run_tests(scope);
         self.test_runs.debug_next = false;
         effect
     }
 
-    /// For the test runner: put `plan` under the debug gem and start its debug session once the run started.
-    pub(super) fn debug_test_plan(&mut self, plan: crate::test_run::Plan, root: &Path) -> Result<(crate::test_run::Plan, u64, PathBuf), String> {
+    /// For the test runner: put `plan`, `kind`'s, under its debugger; its debug session starts once the run started.
+    pub(super) fn debug_test_plan(&mut self, kind: run_config::Kind, plan: crate::test_run::Plan, root: &Path) -> Result<(crate::test_run::Plan, &'static run_config::Debugger, u64, PathBuf), String> {
+        let with = run_config::for_kind(kind, &self.state.found)?;
         self.launches.next += 1;
         let id = self.launches.next;
         let socket = self.socket_path(id)?;
-        let plan = run_config::debug(plan, root, &socket)?;
-        Ok((plan, id, socket))
+        let plan = (with.start)(plan, root, &socket)?;
+        Ok((plan, with, id, socket))
     }
 
-    pub(super) fn debug_test_started(&mut self, id: u64, terminal: crate::terminal::Id, generation: u64, label: String, socket: PathBuf) {
+    pub(super) fn debug_test_started(&mut self, with: &'static run_config::Debugger, id: u64, terminal: crate::terminal::Id, generation: u64, label: String, socket: PathBuf) {
         self.launches.active = Some(Active { id, terminal: Some(terminal), generation, label: label.clone(), tests: true });
-        self.start_debugger(id, label, socket);
+        self.start_debugger(with, id, label, socket);
     }
 
     /// Stop what Run or Debug started: a debugged program is told to end through the debugger (no question
     /// asked); anything else is stopped as its terminal tab's Stop does (which asks).
     pub(super) fn stop_launch(&mut self) -> Effect {
+        if self.stop_is_for_tests(self.launches.active.as_ref()) { return self.stop_tests() }
         let Some(a) = &self.launches.active else { return self.launch_refused("Nothing is running") };
         let terminal = a.terminal;
         let connected = self.launches.link.as_ref().and_then(|l| l.connection.clone());
@@ -1205,9 +1269,10 @@ impl Session {
         // Run to Cursor's breakpoint lasts until the program stops again (there or elsewhere) or ends.
         if matches!(d.debugger.status(), debug_core::Status::Stopped | debug_core::Status::Ended) && let Some((source, _)) = self.launches.run_to.take()
             && *d.debugger.status() == debug_core::Status::Stopped {
-            d.debugger.set_breakpoints(&source, self.state.breakpoints.specs(&source));
             d.debugger.set_pass(None);
+            self.send_breakpoints(&[source]);
         }
+        let Some(d) = self.state.debug.as_mut() else { return Effect::default() };
         // An evaluation's answer is said in the status bar too: the console may be out of view.
         let new = (d.debugger.console_count() - said).min(d.debugger.console().len() as u64) as usize;
         let answers: Vec<debug_core::ConsoleLine> = d.debugger.console().rev().take(new).rev()
@@ -1574,9 +1639,7 @@ impl Session {
         }
         let sources: Vec<PathBuf> = self.state.breakpoints.sources().into_iter().chain(loaded.sources()).collect();
         self.state.breakpoints = loaded;
-        if let Some(d) = self.state.debug.as_mut().filter(|d| *d.debugger.status() != debug_core::Status::Ended) {
-            for s in &sources { d.debugger.set_breakpoints(s, self.state.breakpoints.specs(s)) }
-        }
+        if self.state.debug.as_ref().is_some_and(|d| *d.debugger.status() != debug_core::Status::Ended) { self.send_breakpoints(&sources) }
         self.flush_debugger();
         self.refresh_debug_view();
         Effect { repaint: true, ..Effect::default() }
@@ -1599,7 +1662,7 @@ impl Session {
     }
 
     pub(super) fn toggle_breakpoint(&mut self, line: Option<usize>) -> Effect {
-        if let Some(why) = self.launch_disabled(CommandId::ToggleBreakpoint) { return self.launch_refused(why) }
+        if let Some(why) = self.breakpoint_disabled(line) { return self.launch_refused(why) }
         let Some(tab) = self.state.active() else { return Effect::default() };
         let (source, id) = (tab.source.clone(), tab.id);
         let Some(doc) = self.state.source(id).cloned() else { return Effect::default() };
@@ -1618,9 +1681,8 @@ impl Session {
 
     /// `sources`' breakpoints changed (toggled, or moved by an edit): a running debugger gets them at once.
     pub(super) fn breakpoints_changed(&mut self, sources: &[PathBuf]) {
-        let Some(d) = self.state.debug.as_mut() else { return };
-        if *d.debugger.status() == debug_core::Status::Ended { return }
-        for s in sources { d.debugger.set_breakpoints(s, self.state.breakpoints.specs(s)) }
+        if self.state.debug.as_ref().is_none_or(|d| *d.debugger.status() == debug_core::Status::Ended) { return }
+        self.send_breakpoints(sources);
         self.flush_debugger();
         self.refresh_debug_view();
     }
@@ -1628,7 +1690,10 @@ impl Session {
     pub(super) fn set_stop_on_exceptions(&mut self, on: bool) -> Effect {
         self.state.settings.debug_exceptions = on;
         self.save_settings();
-        if let Some(d) = self.state.debug.as_mut() { d.debugger.set_exception_filters(if on { vec!["any".into()] } else { Vec::new() }) }
+        if let Some(with) = self.state.debug.as_ref().map(|d| d.with) {
+            let filters = self.exception_filters(with);
+            if let Some(d) = self.state.debug.as_mut() { d.debugger.set_exception_filters(filters) }
+        }
         self.flush_debugger();
         Effect { repaint: true, ..Effect::default() }
     }
@@ -1638,7 +1703,7 @@ impl Session {
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.launch_refused("Open a project folder first") };
         let path = root.join(run_config::FILE);
         if !path.exists() {
-            let text = run_config::template(&run_config::detect(&root));
+            let text = run_config::template(&self.state.found);
             let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
                 std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
             });
@@ -1802,10 +1867,10 @@ impl Session {
         let mut skipped = found.skipped;
         let mut added = Vec::new();
         for c in found.configurations {
-            if existing.iter().any(|e| e.name == c.name) { skipped.push((c.name, format!("already in {}", run_config::FILE))) } else { added.push(c) }
+            if existing.has(&c.name) { skipped.push((c.name, format!("already in {}", run_config::FILE))) } else { added.push(c) }
         }
         if !added.is_empty() && let Err(e) = run_config::add(&root, &added) { return self.launch_refused(&e) }
-        self.reread_run_names();
+        self.reread_runs();
         let mut said = match added.len() {
             0 => "Imported no RubyMine run configurations".to_owned(),
             1 => format!("Imported “{}” from RubyMine into {}", added[0].name, run_config::FILE),
@@ -1897,7 +1962,8 @@ impl Session {
     /// and the debug view shows, as after a real stop.
     pub fn debug_stop_for_tests(&mut self, path: &Path, line: u32) -> Effect {
         use serde_json::{Value, json};
-        let mut d = Debugger::new();
+        let with = &run_config::ruby::RDBG;
+        let mut d = Debugger::new(&with.adapter);
         for source in self.state.breakpoints.sources() { d.set_breakpoints(&source, self.state.breakpoints.specs(&source)) }
         d.set_muted(self.state.breakpoints_muted);
         let mut seq = 1000;
@@ -1926,7 +1992,7 @@ impl Session {
         d.handle(&json!({"seq": 2, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true}}));
         drain(&mut d);
         self.launches.next += 1;
-        self.state.debug = Some(Box::new(DebugSession { label: "Debug Test".into(), id: self.launches.next, debugger: d, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program: None }));
+        self.state.debug = Some(Box::new(DebugSession { label: "Debug Test".into(), id: self.launches.next, debugger: d, with, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program: None }));
         self.launches.shown_stop = None;
         self.follow_stop();
         self.show_debug_view();

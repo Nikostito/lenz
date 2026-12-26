@@ -1,98 +1,36 @@
 //! Run Configurations: what Run and Debug start, read from the project, and the command each becomes.
 //!
-//! A Rails app (an executable `bin/rails`) offers **Rails server** and **Rails console** without any setup. More are
-//! written by hand in the project's `.lenz/run.toml` (**Edit Run Configurations** creates it with the detected ones
-//! as an example); a configuration there with a detected one's name replaces it. Run starts the command in a
-//! terminal tab. Debug starts it under Ruby's `debug` gem (`rdbg --open`), which Lenz connects to as a Debug Adapter
-//! Protocol client: the program runs until a breakpoint, then waits.
+//! What a configuration runs with comes from one table of frameworks, by language ([`frameworks`]). Lenz finds the
+//! projects in the opened folder ([`find`]) and offers what each can run (a Rails app's server and console) without any
+//! setup. More are written in the project's `.lenz/run.toml`; one there with a found one's name replaces it. Run starts
+//! the command in a terminal tab. Debug starts it under its language's debugger, which Lenz connects to as a Debug
+//! Adapter Protocol client: the program runs until a breakpoint, then waits.
 //!
-//! The run's Ruby is the one the project's Ruby LSP selects, as for test runs ([`crate::test_run`]).
+//! A program runs in the environment its language server's settings give, as test runs do ([`crate::test_run`]).
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::test_run::Plan;
 
+mod debuggers;
+mod find;
+mod frameworks;
+pub mod ruby;
 pub mod rubymine;
+
+pub use debuggers::{Debugger, debugged, for_file, for_kind, unused};
+pub use find::{Found, SUBPROJECTS, find};
+pub use frameworks::{COMMAND, CWD, ENV, Field, Framework, GROUPS, Group, Icon, Input, Kind, NAME, Part, Place, Tests, framework, frameworks, runs_tests, test_framework};
+pub use ruby::{Debuggable, debuggable};
 
 /// The project file of hand-written configurations.
 pub const FILE: &str = ".lenz/run.toml";
 /// The largest configuration file read.
 const MAX_FILE: u64 = 256 << 10;
-
-/// What a configuration starts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Kind {
-    /// `bin/rails server`.
-    #[default]
-    RailsServer,
-    /// `bin/rails console`.
-    RailsConsole,
-    /// A Rake task (`task`).
-    Rake,
-    /// A Ruby script (`script`, relative to the project).
-    Ruby,
-    /// Any program (`program`); Debug needs it to run Ruby.
-    Command,
-    /// RSpec: a spec file or folder (`path`; all specs without), one example by name (`example`).
-    Rspec,
-    /// Minitest (Test::Unit): a test file or folder (`path`), one test by name (`example`).
-    Minitest,
-}
-
-impl Kind {
-    pub const ALL: [Self; 7] = [Self::RailsServer, Self::RailsConsole, Self::Rake, Self::Ruby, Self::Rspec, Self::Minitest, Self::Command];
-
-    /// Its name in [`FILE`] (`kind = "rails-server"`).
-    pub fn slug(self) -> &'static str {
-        match self {
-            Self::RailsServer => "rails-server",
-            Self::RailsConsole => "rails-console",
-            Self::Rake => "rake",
-            Self::Ruby => "ruby",
-            Self::Command => "command",
-            Self::Rspec => "rspec",
-            Self::Minitest => "minitest",
-        }
-    }
-
-    pub fn from_slug(slug: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.slug() == slug)
-    }
-
-    /// The field naming what it runs (`task`, `script`, `program`, `path`), for the kinds that take one, with its
-    /// label.
-    pub fn target_field(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Self::Rake => Some(("task", "Task")),
-            Self::Ruby => Some(("script", "Script")),
-            Self::Command => Some(("program", "Program")),
-            Self::Rspec => Some(("path", "Spec file or folder")),
-            Self::Minitest => Some(("path", "Test file or folder")),
-            Self::RailsServer | Self::RailsConsole => None,
-        }
-    }
-
-    /// Whether it cannot run without its target (a spec or test run without one runs them all).
-    pub fn target_required(self) -> bool {
-        matches!(self, Self::Rake | Self::Ruby | Self::Command)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::RailsServer => "Rails server",
-            Self::RailsConsole => "Rails console",
-            Self::Rake => "Rake task",
-            Self::Ruby => "Ruby script",
-            Self::Command => "Command",
-            Self::Rspec => "RSpec",
-            Self::Minitest => "Minitest",
-        }
-    }
-}
 
 /// Where a configuration came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,112 +44,131 @@ pub enum Origin {
     CurrentFile,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The value of a field of a configuration's framework.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    Number(u16),
+    List(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Configuration {
     pub name: String,
     pub kind: Kind,
-    /// The task, script or program, for the kinds that take one.
-    pub target: Option<String>,
+    /// Its framework's own fields, by key (`task`, `port`); an empty one is absent.
+    pub values: BTreeMap<&'static str, Value>,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     /// The folder it runs in, relative to the project (the project itself when absent).
     pub cwd: Option<String>,
-    /// Rails server: the address it listens on (`-b`) and its port (`-p`).
-    pub host: Option<String>,
-    pub port: Option<u16>,
-    /// The Rails environment (`-e` for the server and console, `RAILS_ENV` for the rest).
-    pub environment: Option<String>,
-    /// Options for Ruby itself, through `RUBYOPT` (`-W0`, `-rprofile`).
-    pub ruby_args: Vec<String>,
-    /// RSpec: one example by name (`-e`); Minitest: one test by name (`-n`).
-    pub example: Option<String>,
     pub origin: Origin,
 }
 
 impl Configuration {
+    pub fn new(name: impl Into<String>, kind: Kind) -> Self {
+        Self { name: name.into(), kind, values: BTreeMap::new(), args: Vec::new(), env: Vec::new(), cwd: None, origin: Origin::File }
+    }
+
+    pub fn with(mut self, key: &'static str, value: Value) -> Self {
+        self.values.insert(key, value);
+        self
+    }
+
+    pub fn text(&self, key: &str) -> Option<&str> {
+        match self.values.get(key) { Some(Value::Text(t)) => Some(t), _ => None }
+    }
+
+    pub fn number(&self, key: &str) -> Option<u16> {
+        match self.values.get(key) { Some(Value::Number(n)) => Some(*n), _ => None }
+    }
+
+    pub fn list(&self, key: &str) -> &[String] {
+        match self.values.get(key) { Some(Value::List(l)) => l, _ => &[] }
+    }
+
     /// What a menu row says beside its name: the command it starts.
     pub fn detail(&self) -> String {
-        let target = self.target.as_deref().map(|t| format!(" {t}")).unwrap_or_default();
         let args = self.args.iter().map(|a| format!(" {}", quote_arg(a))).collect::<String>();
-        let what = match self.kind {
-            Kind::RailsServer => "bin/rails server".to_owned(),
-            Kind::RailsConsole => "bin/rails console".to_owned(),
-            Kind::Rake => format!("rake{target}"),
-            Kind::Ruby => format!("ruby{target}"),
-            Kind::Command => target.trim_start().to_owned(),
-            Kind::Rspec => format!("rspec{target}"),
-            Kind::Minitest => format!("rails test{target}"),
-        };
-        let mut flags = String::new();
-        if let Some(h) = &self.host { flags.push_str(&format!(" -b {h}")) }
-        if let Some(p) = self.port { flags.push_str(&format!(" -p {p}")) }
-        if let (Some(e), Kind::RailsServer | Kind::RailsConsole) = (&self.environment, self.kind) { flags.push_str(&format!(" -e {e}")) }
-        if let Some(x) = &self.example { flags.push_str(&format!(" {} {}", if self.kind == Kind::Rspec { "-e" } else { "-n" }, quote_arg(x))) }
-        format!("{what}{flags}{args}")
+        format!("{}{args}", (self.kind.line)(self))
     }
 }
 
-/// A project's configurations: those in [`FILE`] first, then the detected ones it does not replace. `Err` holds why
-/// the file could not be read, beside the detected ones.
-pub fn all(root: &Path) -> (Vec<Configuration>, Option<String>) {
+/// An entry of [`FILE`] this Lenz cannot use, kept as written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Broken {
+    pub name: String,
+    pub why: String,
+    /// What it holds: an edit that would change it is refused.
+    table: toml::Table,
+}
+
+/// What a project's [`FILE`] holds, or its whole list of configurations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Contents {
+    pub configurations: Vec<Configuration>,
+    pub broken: Vec<Broken>,
+}
+
+impl Contents {
+    /// The names taken: those that can run first.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.configurations.iter().map(|c| c.name.as_str()).chain(self.broken.iter().map(|b| b.name.as_str()))
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.names().any(|n| n == name)
+    }
+}
+
+/// A project's configurations: those in [`FILE`] first, then the `found` ones whose names it does not have. The second
+/// is why the file could not be read, beside the found ones.
+pub fn all(root: &Path, found: &Found) -> (Contents, Option<String>) {
     let (mut list, error) = match read(root) {
         Ok(list) => (list, None),
-        Err(e) => (Vec::new(), Some(e)),
+        Err(e) => (Contents::default(), Some(e)),
     };
-    for d in detect(root) {
-        if !list.iter().any(|c| c.name == d.name) { list.push(d) }
+    for c in &found.configurations {
+        if !list.has(&c.name) { list.configurations.push(c.clone()) }
     }
     (list, error)
 }
 
-/// What the project offers without a file: a Rails app's server and console.
-pub fn detect(root: &Path) -> Vec<Configuration> {
-    if !crate::preferences::runnable(&root.join("bin/rails")) { return Vec::new() }
-    let c = |name: &str, kind| Configuration { name: name.into(), kind, origin: Origin::Detected, ..Configuration::default() };
-    vec![c("Rails server", Kind::RailsServer), c("Rails console", Kind::RailsConsole)]
+/// Whether a language of the table runs `file` (Run Current File), by its name.
+pub(crate) fn opens(file: &Path) -> bool {
+    file.to_str().is_some_and(|f| GROUPS.iter().any(|g| (g.open_file)(f).is_some()))
 }
 
-/// The Ruby script `file` as a configuration (Run or Debug Current File).
-pub fn current_file(root: &Path, file: &Path) -> Configuration {
-    let rel = file.strip_prefix(root).unwrap_or(file).to_string_lossy().into_owned();
-    Configuration { name: format!("Ruby: {rel}"), kind: Kind::Ruby, target: Some(rel), origin: Origin::CurrentFile, ..Configuration::default() }
+/// The configuration that runs `file` (Run or Debug Current File), from the folder of its own project.
+pub fn open_file(root: &Path, file: &Path) -> Option<Configuration> {
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    GROUPS.iter().find_map(|g| {
+        let home = file.parent().and_then(|d| nearest(d, root, |d| g.manifests.iter().any(|m| d.join(m).is_file()))).unwrap_or_else(|| root.to_path_buf());
+        let c = (g.open_file)(&text(file.strip_prefix(&home).unwrap_or(file)))?;
+        let cwd = home.strip_prefix(root).ok().map(text).filter(|d| !d.is_empty());
+        Some(Configuration { name: format!("{}: {}", g.name, text(file.strip_prefix(root).unwrap_or(file))), cwd, origin: Origin::CurrentFile, ..c })
+    })
+}
+
+/// The environment `kind` runs in: its language's. What belongs to no language takes that of the first one the project has.
+pub(crate) fn env(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings) -> Vec<(String, String)> {
+    let own = frameworks::group_of(kind).filter(|g| !g.manifests.is_empty());
+    own.or_else(|| GROUPS.iter().copied().find(|g| found.has(g))).map(|g| (g.env)(settings)).unwrap_or_default()
 }
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileFormat {
     #[serde(default)]
-    configuration: Vec<Entry>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    name: String,
-    kind: Kind,
-    task: Option<String>,
-    script: Option<String>,
-    program: Option<String>,
-    path: Option<String>,
-    #[serde(default)]
-    args: Vec<String>,
-    #[serde(default)]
-    env: std::collections::BTreeMap<String, String>,
-    cwd: Option<String>,
-    host: Option<String>,
-    port: Option<u16>,
-    environment: Option<String>,
-    #[serde(default)]
-    ruby_args: Vec<String>,
-    example: Option<String>,
+    configuration: Vec<toml::Table>,
 }
 
 /// The configurations in `root`'s [`FILE`]; none without one.
-pub fn read(root: &Path) -> Result<Vec<Configuration>, String> {
+pub fn read(root: &Path) -> Result<Contents, String> {
     let path = root.join(FILE);
     let meta = match std::fs::metadata(&path) {
         Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Contents::default()),
         Err(e) => return Err(format!("{FILE}: {e}")),
     };
     if meta.len() > MAX_FILE { return Err(format!("{FILE} is larger than {} KiB", MAX_FILE >> 10)) }
@@ -219,67 +176,97 @@ pub fn read(root: &Path) -> Result<Vec<Configuration>, String> {
     parse(&text)
 }
 
-/// Parse the text of a [`FILE`].
-pub fn parse(text: &str) -> Result<Vec<Configuration>, String> {
+/// Parse the text of a [`FILE`]. An entry Lenz cannot use is kept aside with its reason; text that is not TOML, or an
+/// entry without a name of its own, makes the whole file unreadable (entries are edited by name).
+pub fn parse(text: &str) -> Result<Contents, String> {
     let file: FileFormat = toml::from_str(text).map_err(|e| format!("{FILE}: {}", e.message()))?;
-    let mut list: Vec<Configuration> = Vec::new();
-    for e in file.configuration {
-        let name = e.name.trim().to_owned();
+    let mut contents = Contents::default();
+    for table in file.configuration {
+        let name = table_name(&table);
         if name.is_empty() { return Err(format!("{FILE}: a configuration has no name")) }
-        if list.iter().any(|c| c.name == name) { return Err(format!("{FILE}: two configurations are named “{name}”")) }
-        let value = match e.kind {
-            Kind::Rake => e.task,
-            Kind::Ruby => e.script,
-            Kind::Command => e.program,
-            Kind::Rspec | Kind::Minitest => e.path,
-            Kind::RailsServer | Kind::RailsConsole => None,
-        };
-        let target = value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-        if let Some((field, _)) = e.kind.target_field() && target.is_none() && e.kind.target_required() {
-            return Err(format!("{FILE}: “{name}” ({}) needs `{field}`", e.kind.label()));
-        }
-        let text = |v: Option<String>| v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-        let c = Configuration {
-            name, kind: e.kind, target, args: e.args, env: e.env.into_iter().collect(), cwd: e.cwd, host: text(e.host), port: e.port,
-            environment: text(e.environment), ruby_args: e.ruby_args, example: text(e.example), origin: Origin::File,
-        };
-        match c.check() {
-            Ok(()) => list.push(c),
-            Err(why) => return Err(format!("{FILE}: “{}”: {why}", c.name)),
+        if contents.has(&name) { return Err(format!("{FILE}: two configurations are named “{name}”")) }
+        match Configuration::of(&name, &table) {
+            Ok(c) => contents.configurations.push(c),
+            Err(why) => contents.broken.push(Broken { name, why, table }),
         }
     }
-    Ok(list)
+    Ok(contents)
+}
+
+fn table_name(table: &toml::Table) -> String {
+    table.get("name").and_then(toml::Value::as_str).unwrap_or_default().trim().to_owned()
+}
+
+/// `value`'s texts, when it is a list of them.
+fn texts(value: &toml::Value) -> Option<Vec<String>> {
+    value.as_array()?.iter().map(|v| v.as_str().map(str::to_owned)).collect()
 }
 
 impl Configuration {
+    /// The configuration one of [`FILE`]'s tables holds, or what is wrong with it.
+    fn of(name: &str, table: &toml::Table) -> Result<Self, String> {
+        let kind = match table.get("kind") {
+            Some(toml::Value::String(id)) => framework(id).ok_or_else(|| format!("Lenz does not know the kind “{id}”"))?,
+            _ => return Err("It has no kind".into()),
+        };
+        let mut c = Self::new(name, kind);
+        for (key, value) in table {
+            if key == "name" || key == "kind" { continue }
+            let Some(field) = kind.fields.iter().find(|f| f.key == key) else { return Err(format!("“{key}” is not a field of {}", kind.label)) };
+            let text = || value.as_str().map(|t| t.trim().to_owned()).ok_or_else(|| format!("“{key}” must be text"));
+            let list = || texts(value).ok_or_else(|| format!("“{key}” must be a list of texts"));
+            match (field.key, field.input) {
+                ("args", _) => c.args = list()?,
+                ("env", _) => {
+                    let pairs = value.as_table().and_then(|t| t.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect());
+                    c.env = pairs.ok_or("“env” must be a table of texts")?;
+                }
+                ("cwd", _) => c.cwd = Some(text()?).filter(|t| !t.is_empty()),
+                (own, Input::Port) => {
+                    let port = value.as_integer().and_then(|n| u16::try_from(n).ok()).ok_or_else(|| format!("“{key}” must be a number up to 65535"))?;
+                    c.values.insert(own, Value::Number(port));
+                }
+                (own, Input::Args) => { let l = list()?; if !l.is_empty() { c.values.insert(own, Value::List(l)); } }
+                (own, _) => { let t = text()?; if !t.is_empty() { c.values.insert(own, Value::Text(t)); } }
+            }
+        }
+        c.check()?;
+        Ok(c)
+    }
+
     /// Why it cannot be written to [`FILE`] as it is, if it cannot (its name's uniqueness is the file's to check).
     pub fn check(&self) -> Result<(), &'static str> {
-        if self.name.trim().is_empty() { return Err("It needs a name") }
-        if self.kind.target_required() && self.target.as_deref().is_none_or(|t| t.trim().is_empty()) {
-            return Err(match self.kind { Kind::Rake => "A Rake task needs its task", Kind::Ruby => "A Ruby script needs its script", _ => "A command needs its program" });
+        for f in self.kind.fields {
+            let empty = if f.key == NAME.key { self.name.trim().is_empty() } else { !self.values.contains_key(f.key) };
+            if let Some(why) = f.missing.filter(|_| empty) { return Err(why) }
         }
         if let Some(cwd) = &self.cwd && (Path::new(cwd).is_absolute() || Path::new(cwd).components().any(|c| matches!(c, std::path::Component::ParentDir))) {
             return Err("The working folder must stay inside the project");
+        }
+        for f in self.kind.fields {
+            if let Some(why) = self.text(f.key).and_then(|t| f.path_error(self.cwd.as_deref(), t)) { return Err(why) }
         }
         if self.env.iter().any(|(k, _)| !env_name(k)) { return Err("A variable's name is letters, digits and _") }
         Ok(())
     }
 
-    /// Its `[[configuration]]` table in [`FILE`].
+    /// Its `[[configuration]]` table in [`FILE`], its fields in its form's order.
     pub fn entry(&self) -> String {
-        let mut out = format!("[[configuration]]\nname = {}\nkind = \"{}\"\n", toml_string(&self.name), self.kind.slug());
-        if let (Some((field, _)), Some(t)) = (self.kind.target_field(), &self.target) { out.push_str(&format!("{field} = {}\n", toml_string(t))) }
-        if !self.args.is_empty() { out.push_str(&format!("args = [{}]\n", self.args.iter().map(|a| toml_string(a)).collect::<Vec<_>>().join(", "))) }
-        if !self.env.is_empty() {
-            let pairs: Vec<String> = self.env.iter().map(|(k, v)| format!("{} = {}", if env_name(k) { k.clone() } else { toml_string(k) }, toml_string(v))).collect();
-            out.push_str(&format!("env = {{ {} }}\n", pairs.join(", ")));
+        let list = |l: &[String]| format!("[{}]", l.iter().map(|a| toml_string(a)).collect::<Vec<_>>().join(", "));
+        let mut out = format!("[[configuration]]\nname = {}\nkind = \"{}\"\n", toml_string(&self.name), self.kind.id);
+        for f in self.kind.fields {
+            let value = match f.key {
+                "name" => None,
+                "args" => (!self.args.is_empty()).then(|| list(&self.args)),
+                "env" => (!self.env.is_empty()).then(|| {
+                    let pairs: Vec<String> = self.env.iter().map(|(k, v)| format!("{} = {}", if env_name(k) { k.clone() } else { toml_string(k) }, toml_string(v))).collect();
+                    format!("{{ {} }}", pairs.join(", "))
+                }),
+                "cwd" => self.cwd.as_deref().map(toml_string),
+                key => self.values.get(key).map(|v| match v { Value::Text(t) => toml_string(t), Value::Number(n) => n.to_string(), Value::List(l) => list(l) }),
+            };
+            if let Some(v) = value { out.push_str(&format!("{} = {v}\n", f.key)) }
         }
-        if let Some(h) = &self.host { out.push_str(&format!("host = {}\n", toml_string(h))) }
-        if let Some(p) = self.port { out.push_str(&format!("port = {p}\n")) }
-        if let Some(e) = &self.environment { out.push_str(&format!("environment = {}\n", toml_string(e))) }
-        if let Some(x) = &self.example { out.push_str(&format!("example = {}\n", toml_string(x))) }
-        if !self.ruby_args.is_empty() { out.push_str(&format!("ruby_args = [{}]\n", self.ruby_args.iter().map(|a| toml_string(a)).collect::<Vec<_>>().join(", "))) }
-        if let Some(cwd) = &self.cwd { out.push_str(&format!("cwd = {}\n", toml_string(cwd))) }
         out
     }
 }
@@ -365,19 +352,19 @@ pub fn save(root: &Path, replacing: Option<&str>, c: Option<&Configuration>) -> 
     let path = root.join(FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => template(&[]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => GENERAL.to_owned(),
         Err(e) => return Err(format!("{FILE}: {e}")),
     };
     let before = parse(&text)?;
     let new = edited(&text, replacing, c)?;
     let after = parse(&new).map_err(|e| format!("Lenz could not edit {FILE} safely ({e}); edit it by hand"))?;
-    let mut expected: Vec<Configuration> = before.into_iter().filter(|b| Some(b.name.as_str()) != replacing).collect();
-    if let Some(c) = c {
-        let at = after.iter().position(|a| a.name == c.name).unwrap_or(expected.len()).min(expected.len());
-        expected.insert(at, Configuration { origin: Origin::File, ..c.clone() });
-    }
+    let mut expected = before;
+    expected.configurations.retain(|b| Some(b.name.as_str()) != replacing);
+    expected.broken.retain(|b| Some(b.name.as_str()) != replacing);
+    if let Some(c) = c { expected.configurations.push(Configuration { origin: Origin::File, ..c.clone() }) }
+    // A replaced one keeps its place in the file; the rest do too.
     let same = |a: &[Configuration], b: &[Configuration]| a.len() == b.len() && a.iter().all(|x| b.contains(x));
-    if !same(&after, &expected) { return Err(format!("Lenz could not edit {FILE} safely; edit it by hand")) }
+    if !same(&after.configurations, &expected.configurations) || after.broken != expected.broken { return Err(format!("Lenz could not edit {FILE} safely; edit it by hand")) }
     write_file(&path, new.as_bytes()).map_err(|e| format!("{FILE}: {e}"))
 }
 
@@ -386,14 +373,14 @@ pub fn add(root: &Path, list: &[Configuration]) -> Result<(), String> {
     let path = root.join(FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => template(&[]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => GENERAL.to_owned(),
         Err(e) => return Err(format!("{FILE}: {e}")),
     };
     let mut expected = parse(&text)?;
     let mut new = text;
     for c in list {
         new = edited(&new, None, Some(c))?;
-        expected.push(Configuration { origin: Origin::File, ..c.clone() });
+        expected.configurations.push(Configuration { origin: Origin::File, ..c.clone() });
     }
     let after = parse(&new).map_err(|e| format!("Lenz could not edit {FILE} safely ({e}); edit it by hand"))?;
     if after != expected { return Err(format!("Lenz could not edit {FILE} safely; edit it by hand")) }
@@ -402,18 +389,20 @@ pub fn add(root: &Path, list: &[Configuration]) -> Result<(), String> {
 
 /// `text` with the `[[configuration]]` table named `replacing` replaced by `c`'s (or removed), or `c`'s appended.
 fn edited(text: &str, replacing: Option<&str>, c: Option<&Configuration>) -> Result<String, String> {
-    // Tables start at lines opening with `[`; a configuration's ends where the next table starts.
+    // Tables start at lines opening with `[`; a configuration's ends where the next table starts that is not its own
+    // (`[configuration.env]`).
+    let own = |line: &str| line.trim_start_matches(['[', ' ', '\t']).strip_prefix("configuration").is_some_and(|rest| rest.trim_start().starts_with('.'));
     let mut starts: Vec<usize> = Vec::new();
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        if line.trim_start().starts_with('[') { starts.push(at) }
+        if line.trim_start().starts_with('[') && !own(line) { starts.push(at) }
         at += line.len();
     }
     let ends: Vec<usize> = starts.iter().skip(1).copied().chain([text.len()]).collect();
     let found = replacing.and_then(|name| starts.iter().zip(&ends).find(|&(&s, &e)| {
         let part = text.get(s..e).unwrap_or_default();
         part.trim_start().starts_with("[[configuration]]") && toml::from_str::<FileFormat>(part).ok()
-            .is_some_and(|f| f.configuration.first().is_some_and(|x| x.name.trim() == name))
+            .is_some_and(|f| f.configuration.first().is_some_and(|x| table_name(x) == name))
     }).map(|(&s, &e)| (s, e)));
     let entry = c.map(Configuration::entry).unwrap_or_default();
     Ok(match found {
@@ -457,185 +446,88 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     renamed
 }
 
-/// A new [`FILE`]'s text: how to write one, with `detected` as working examples.
-pub fn template(detected: &[Configuration]) -> String {
-    let mut out = String::from(
-        "# Lenz Run Configurations: Run → Run… and Debug… list these, then the ones Lenz finds itself.\n\
-         # kind: rails-server, rails-console, rake (task = \"db:seed\"), ruby (script = \"bin/x.rb\"),\n\
-         #       rspec and minitest (path = \"spec/models\", example = \"is valid\"), command (program = \"bin/dev\").\n\
-         # Optional: args = [...], env = { KEY = \"value\" }, cwd = \"sub/folder\", environment = \"development\",\n\
-         #           ruby_args = [\"-W0\"]; a Rails server also host = \"127.0.0.1\", port = 3000.\n\
-         # Debug runs the command under Ruby's debug gem (`rdbg`), which the bundle must include.\n",
-    );
-    for c in detected {
-        let kind = c.kind.slug();
-        out.push_str(&format!("\n[[configuration]]\nname = \"{}\"\nkind = \"{kind}\"\n", c.name.replace('"', "\\\"")));
-        if c.kind == Kind::RailsServer { out.push_str("# args = [\"-p\", \"3000\"]\n# env = { RAILS_ENV = \"development\" }\n") }
-    }
-    if detected.is_empty() {
-        out.push_str("\n# [[configuration]]\n# name = \"Seed the database\"\n# kind = \"rake\"\n# task = \"db:seed\"\n");
-    }
+/// How to write a [`FILE`], whatever the project's languages: a new one starts with it.
+const GENERAL: &str = "# Lenz Run Configurations: Run → Run… and Debug… list these, then the ones Lenz finds itself.\n\
+    # Each [[configuration]] has a name and a kind; optional for every kind: args = [...], env = { KEY = \"value\" }\n\
+    # and cwd = \"sub/folder\", which its other paths are read from.\n";
+
+/// A new [`FILE`]'s text: how to write one in this project, with what was `found` as working examples.
+pub fn template(found: &Found) -> String {
+    let mut out = String::from(GENERAL);
+    let kinds = GROUPS.iter().filter(|g| g.manifests.is_empty() || found.has(g)).flat_map(|g| g.frameworks).map(|k| {
+        let own: Vec<&str> = k.fields.iter().map(|f| f.key).filter(|key| ![NAME.key, "args", ENV.key, CWD.key].contains(key)).collect();
+        format!("{} ({})", k.id, own.join(", "))
+    });
+    for (i, kind) in kinds.enumerate() { out.push_str(&format!("# {} {kind}\n", if i == 0 { "kind:" } else { "     " })) }
+    for c in &found.configurations { out.push_str(&format!("\n{}", c.entry())) }
+    if found.configurations.is_empty() { out.push_str("\n# [[configuration]]\n# name = \"Dev server\"\n# kind = \"command\"\n# program = \"bin/dev\"\n") }
     out
 }
 
-fn bundled(root: &Path) -> bool {
-    crate::semantics::provider::gemfile_in(root).is_some()
-}
-
-/// The command `c` runs in `root`, in the Ruby environment `ruby` (laid under the configuration's own variables).
-pub fn plan(c: &Configuration, root: &Path, ruby: &[(String, String)]) -> Result<Plan, String> {
-    let cwd = match &c.cwd { Some(rel) => root.join(rel), None => root.to_path_buf() };
+/// The command `c` runs in the opened folder `root`, in the environment `env` its language's provider settings give
+/// (laid under the configuration's own variables).
+pub fn plan(c: &Configuration, root: &Path, env: &[(String, String)]) -> Result<Plan, String> {
+    let cwd = c.cwd.as_ref().map_or_else(|| root.to_path_buf(), |rel| normal(&root.join(rel)));
     if !cwd.is_dir() { return Err(format!("“{}”: its folder {} does not exist", c.name, cwd.display())) }
-    let target = c.target.as_deref().unwrap_or_default();
-    let rails = root.join("bin/rails");
-    let has_rails = crate::preferences::runnable(&rails);
-    let mut args: Vec<OsString> = Vec::new();
-    let mut env: Vec<(OsString, OsString)> = ruby.iter().map(|(k, v)| (k.into(), v.into())).collect();
-    let program: OsString = match c.kind {
-        Kind::RailsServer | Kind::RailsConsole => {
-            if !has_rails { return Err(format!("“{}” needs an executable bin/rails in {}", c.name, root.display())) }
-            args.push(if c.kind == Kind::RailsServer { "server" } else { "console" }.into());
-            // A field the arguments set themselves (`-b 'ssl://…'`) is not passed a second time.
-            let given = |short: &str, long: &str| c.args.iter().any(|a| a == short || a == long || a.starts_with(&format!("{long}=")) || a.len() > 2 && a.starts_with(short) && !a.starts_with("--"));
-            if let Some(h) = c.host.as_ref().filter(|_| !given("-b", "--binding")) { args.extend(["-b".into(), h.into()]) }
-            if let Some(p) = c.port.filter(|_| !given("-p", "--port")) { args.extend(["-p".into(), p.to_string().into()]) }
-            if let Some(e) = c.environment.as_ref().filter(|_| !given("-e", "--environment")) { args.extend(["-e".into(), e.into()]) }
-            // Spring's preloaded server would not run under this process's environment (or debugger).
-            env.push(("DISABLE_SPRING".into(), "1".into()));
-            rails.into()
-        }
-        Kind::Rake => {
-            args.push(target.into());
-            if crate::preferences::runnable(&root.join("bin/rake")) { root.join("bin/rake").into() }
-            else if bundled(root) { args.insert(0, "rake".into()); args.insert(0, "exec".into()); "bundle".into() }
-            else { "rake".into() }
-        }
-        Kind::Ruby => {
-            if !root.join(target).is_file() { return Err(format!("“{}”: {target} does not exist", c.name)) }
-            args.push(root.join(target).into());
-            if bundled(root) { args.insert(0, "ruby".into()); args.insert(0, "exec".into()); "bundle".into() } else { "ruby".into() }
-        }
-        Kind::Command => {
-            // A path (`bin/dev`) is the project's; a bare name is looked up on the run's PATH.
-            if target.contains('/') { root.join(target).into() } else { target.into() }
-        }
-        Kind::Rspec => {
-            if !target.is_empty() { args.push(target.into()) }
-            if let Some(x) = &c.example { args.extend(["-e".into(), x.into()]) }
-            if crate::preferences::runnable(&root.join("bin/rspec")) { root.join("bin/rspec").into() }
-            else if bundled(root) { args.splice(0..0, ["exec".into(), "rspec".into()]); "bundle".into() }
-            else { "rspec".into() }
-        }
-        Kind::Minitest => {
-            if has_rails {
-                // `bin/rails test` takes files, folders and `-n`; without a path it runs them all.
-                args.push("test".into());
-                if !target.is_empty() { args.push(target.into()) }
-                if let Some(x) = &c.example { args.extend(["-n".into(), x.into()]) }
-                rails.into()
-            } else {
-                if target.is_empty() || !root.join(target).is_file() { return Err(format!("“{}”: outside a Rails app, a Minitest configuration runs one test file", c.name)) }
-                args.extend(["-Itest".into(), target.into()]);
-                if let Some(x) = &c.example { args.extend(["-n".into(), x.into()]) }
-                if bundled(root) { args.splice(0..0, ["exec".into(), "ruby".into()]); "bundle".into() } else { "ruby".into() }
-            }
-        }
-    };
-    // Rake, specs and tests take the environment from RAILS_ENV; the server and console from `-e`.
-    if let (Some(e), Kind::Rake | Kind::Rspec | Kind::Minitest | Kind::Ruby | Kind::Command) = (&c.environment, c.kind) {
-        env.push(("RAILS_ENV".into(), e.into()));
-    }
-    if !c.ruby_args.is_empty() {
-        let mut opt: OsString = ruby.iter().rev().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| OsString::from(format!("{v} "))).unwrap_or_default();
-        opt.push(c.ruby_args.join(" "));
-        env.push(("RUBYOPT".into(), opt));
-    }
-    args.extend(c.args.iter().map(OsString::from));
-    env.extend(c.env.iter().map(|(k, v)| (k.into(), v.into())));
-    let ruby = env.iter().rev().find(|(k, _)| k == "PATH").and_then(|(_, path)| std::env::split_paths(path).map(|d| d.join("ruby")).find(|r| r.is_file()));
-    Ok(Plan { cwd, program, args, env, label: c.name.clone(), ruby })
+    let mut plan = (c.kind.plan)(c, &Place { root: root.to_path_buf(), cwd, env: env.to_vec() })?;
+    plan.args.extend(c.args.iter().map(OsString::from));
+    plan.env.extend(c.env.iter().map(|(k, v)| (k.into(), v.into())));
+    // The provider's Ruby, unless the configuration's own `PATH` finds the programs.
+    plan.ruby = crate::semantics::provider::path_in(env).filter(|_| !c.env.iter().any(|(k, _)| k == "PATH"))
+        .and_then(|path| crate::semantics::provider::find_executable(Path::new("ruby"), Some(path)));
+    Ok(plan)
 }
 
-/// A Ruby program serving the debug gem on a socket (started with `rdbg --open` or `RUBY_DEBUG_OPEN=true`), for
-/// Attach to Debugger.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Debuggable {
-    pub socket: PathBuf,
-    pub pid: u32,
-    /// Its command line where the system says it (Linux), else its process id.
-    pub what: String,
-}
-
-/// The folders the debug gem puts its sockets in, the first that exists being the gem's own choice:
-/// `RUBY_DEBUG_SOCK_DIR`, `XDG_RUNTIME_DIR`, `<tmp>/rdbg-<uid>`, `~/.rdbg-sock`.
-fn socket_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = ["RUBY_DEBUG_SOCK_DIR", "XDG_RUNTIME_DIR"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    dirs.push(std::env::temp_dir().join(format!("rdbg-{}", rustix::process::getuid().as_raw())));
-    if let Some(home) = std::env::var_os("HOME") { dirs.push(PathBuf::from(home).join(".rdbg-sock")) }
-    dirs
-}
-
-/// The programs waiting for (or serving) a debugger on this machine, newest first.
-pub fn debuggable() -> Vec<Debuggable> {
-    debuggable_in(&socket_dirs())
-}
-
-pub(crate) fn debuggable_in(dirs: &[PathBuf]) -> Vec<Debuggable> {
-    let mut found: Vec<Debuggable> = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else { continue };
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Some(pid) = name.strip_prefix("rdbg-").and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::FileTypeExt;
-                if !e.file_type().is_ok_and(|t| t.is_socket()) { continue }
-            }
-            let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-            // A socket left by a program that ended.
-            if cfg!(target_os = "linux") && !proc_dir.exists() { continue }
-            let what = std::fs::read(proc_dir.join("cmdline")).ok()
-                .map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().chars().take(120).collect::<String>())
-                .filter(|w| !w.is_empty()).unwrap_or_else(|| format!("process {pid}"));
-            let socket = e.path();
-            if !found.iter().any(|f| f.socket == socket) { found.push(Debuggable { socket, pid, what }) }
+/// Whether `path`, read from `cwd`, stays inside the opened folder (by its text; nothing is resolved on disk).
+pub(crate) fn inside(cwd: Option<&str>, path: &str) -> bool {
+    let mut depth = 0usize;
+    for part in Path::new(cwd.unwrap_or_default()).join(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::Normal(_) => depth += 1,
+            Component::ParentDir => match depth.checked_sub(1) { Some(above) => depth = above, None => return false },
+            Component::RootDir | Component::Prefix(_) => return false,
         }
     }
-    found.sort_by_key(|d| std::cmp::Reverse(d.pid));
-    found
+    true
 }
 
-/// Whether the project's bundle can be debugged: its lockfile lists the `debug` gem. `Ok` without a bundle (the
-/// `rdbg` on PATH is used).
-pub fn debug_gem(root: &Path) -> Result<(), String> {
-    let Some(gemfile) = crate::semantics::provider::gemfile_in(root) else { return Ok(()) };
-    let lock = PathBuf::from(format!("{}.lock", gemfile.display()));
-    let text = std::fs::read_to_string(&lock).map_err(|_| format!("Debugging needs the bundle installed: run `bundle install` in {}", root.display()))?;
-    let listed = text.lines().any(|l| {
-        let t = l.trim_start();
-        l.starts_with("    debug (") || (l.starts_with("  debug") && (t == "debug" || t.starts_with("debug ") || t.starts_with("debug!")))
-    });
-    if listed { Ok(()) } else {
-        Err("Debugging needs Ruby's debug gem in the bundle: add `gem \"debug\"` to the Gemfile's development group, then run `bundle install`".into())
+/// `path` (relative to the opened folder) as read from `cwd`: `../shared/x.rb`.
+pub(crate) fn from_cwd(cwd: Option<&str>, path: &str) -> String {
+    let mut from = Path::new(cwd.unwrap_or_default()).components().filter(|c| *c != Component::CurDir).peekable();
+    let mut to = Path::new(path).components().filter(|c| *c != Component::CurDir).peekable();
+    while from.peek().is_some() && from.peek() == to.peek() { from.next(); to.next(); }
+    from.map(|_| "..".to_owned()).chain(to.map(|c| c.as_os_str().to_string_lossy().into_owned())).collect::<Vec<_>>().join("/")
+}
+
+/// `path` without its `.` and `..`, by its text.
+pub(crate) fn normal(path: &Path) -> PathBuf {
+    path.components().fold(PathBuf::new(), |mut out, c| {
+        match c { Component::ParentDir => { out.pop(); } Component::CurDir => {} c => out.push(c) }
+        out
+    })
+}
+
+/// The nearest folder from `cwd` up to `root` for which `has` is true.
+fn nearest(cwd: &Path, root: &Path, has: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    cwd.ancestors().take_while(|d| d.starts_with(root)).find(|d| has(d)).map(Path::to_path_buf)
+}
+
+impl Place {
+    /// The nearest folder from `cwd` up to `root` for which `has` is true.
+    pub fn nearest(&self, has: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+        nearest(&self.cwd, &self.root, has)
     }
-}
 
-/// `plan` under the debug gem, listening on `socket`: the program waits for Lenz to connect, then runs until a
-/// breakpoint. In a bundle `rdbg` is the bundle's (`bundle exec rdbg`), else the one on the run's PATH.
-pub fn debug(plan: Plan, root: &Path, socket: &Path) -> Result<Plan, String> {
-    debug_gem(root)?;
-    let mut args: Vec<OsString> = Vec::new();
-    let program: OsString = if bundled(root) { args.extend(["exec".into(), "rdbg".into()]); "bundle".into() } else { "rdbg".into() };
-    let mut sock = OsString::from("--sock-path=");
-    sock.push(socket);
-    args.extend(["--open".into(), sock, "-c".into(), "--".into(), plan.program]);
-    args.extend(plan.args);
-    let mut env = plan.env;
-    // The program's own output stays in the terminal tab; the debugger's goes over the socket without colours.
-    env.push(("RUBY_DEBUG_NO_COLOR".into(), "1".into()));
-    Ok(Plan { program, args, env, label: format!("Debug {}", plan.label), ..plan })
+    /// The file `path` of a field names.
+    fn file(&self, path: &str) -> PathBuf {
+        normal(&self.cwd.join(path))
+    }
+
+    /// `program` with `args`, started here for `c`.
+    fn starts(&self, c: &Configuration, program: OsString, args: Vec<OsString>) -> Plan {
+        Plan { cwd: self.cwd.clone(), program, args, env: self.env.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), ruby: None }
+    }
 }
 
 #[cfg(test)]
@@ -656,16 +548,36 @@ mod tests {
         dir
     }
 
+    fn text(s: &str) -> Value {
+        Value::Text(s.into())
+    }
+
     fn strings(v: &[OsString]) -> Vec<String> {
         v.iter().map(|a| a.to_string_lossy().into_owned()).collect()
     }
 
     #[test]
+    fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "command"]);
+        for kind in frameworks() {
+            for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
+            let mut c = Configuration::new(format!("All of {}", kind.id), kind);
+            c.args = vec!["a b".into()];
+            c.env = vec![("K".into(), "v \"q\"".into())];
+            c.cwd = Some("sub".into());
+            for f in kind.fields.iter().filter(|f| !["name", "args", "env", "cwd"].contains(&f.key)) {
+                c = c.with(f.key, match f.input { Input::Port => Value::Number(4000), Input::Args => Value::List(vec!["-W0".into()]), _ => Value::Text("x y".into()) });
+            }
+            assert_eq!(parse(&c.entry()).unwrap().configurations, [c.clone()], "{}", kind.id);
+        }
+    }
+
+    #[test]
     fn a_rails_app_offers_its_server_and_console() {
         let app = rails_app();
-        let names: Vec<String> = all(app.path()).0.into_iter().map(|c| c.name).collect();
+        let names: Vec<String> = all(app.path(), &find(app.path(), [])).0.configurations.into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Rails server", "Rails console"]);
-        assert!(detect(tempfile::tempdir().unwrap().path()).is_empty());
+        assert!(find(tempfile::tempdir().unwrap().path(), []).configurations.is_empty());
     }
 
     #[test]
@@ -674,7 +586,7 @@ mod tests {
         std::fs::create_dir_all(app.path().join(".lenz")).unwrap();
         std::fs::write(app.path().join(FILE), "[[configuration]]\nname = \"Rails server\"\nkind = \"rails-server\"\nargs = [\"-p\", \"4000\"]\n\n\
             [[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\nenv = { VERBOSE = \"1\" }\n").unwrap();
-        let (list, error) = all(app.path());
+        let (Contents { configurations: list, .. }, error) = all(app.path(), &find(app.path(), []));
         assert_eq!(error, None);
         let shown: Vec<(&str, Origin)> = list.iter().map(|c| (c.name.as_str(), c.origin)).collect();
         assert_eq!(shown, [("Rails server", Origin::File), ("Seed", Origin::File), ("Rails console", Origin::Detected)]);
@@ -687,16 +599,47 @@ mod tests {
         let app = rails_app();
         std::fs::create_dir_all(app.path().join(".lenz")).unwrap();
         for (text, says) in [
-            ("[[configuration]]\nname = \"x\"\nkind = \"rake\"\n", "needs `task`"),
-            ("[[configuration]]\nname = \"x\"\nkind = \"jump\"\n", "jump"),
-            ("[[configuration]]\nname = \"x\"\nkind = \"rails-server\"\ncolour = 1\n", "colour"),
-            ("[[configuration]]\nname = \"a\"\nkind = \"rails-server\"\n[[configuration]]\nname = \"a\"\nkind = \"rails-console\"\n", "two configurations"),
-            ("[[configuration]]\nname = \"x\"\nkind = \"command\"\nprogram = \"y\"\ncwd = \"../out\"\n", "inside the project"),
+            ("[[configuration]]\nname = ", ".lenz/run.toml: "),
+            ("[[configuration]]\nkind = \"rake\"\n", "a configuration has no name"),
+            ("[[settings]]\nname = \"x\"\n", "settings"),
+            ("[[configuration]]\nname = \"a\"\nkind = \"rails-server\"\n[[configuration]]\nname = \"a\"\nkind = \"go\"\n", "two configurations are named “a”"),
         ] {
             std::fs::write(app.path().join(FILE), text).unwrap();
-            let (list, error) = all(app.path());
+            let (list, error) = all(app.path(), &find(app.path(), []));
             assert!(error.as_deref().is_some_and(|e| e.contains(says)), "{text}: {error:?}");
-            assert_eq!(list.len(), 2);
+            assert_eq!((list.configurations.len(), list.broken.len()), (2, 0));
+        }
+    }
+
+    #[test]
+    fn an_entry_this_lenz_cannot_use_is_listed_with_its_reason_and_kept_as_written() {
+        let text = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"  # theirs\n\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n[[configuration]]\nname = \"Typo\"\nkind = \"rake\"\ntaks = \"x\"\n";
+        let c = parse(text).unwrap();
+        assert_eq!(c.configurations.iter().map(|c| &*c.name).collect::<Vec<_>>(), ["Seed"]);
+        assert_eq!(c.broken.iter().map(|b| (&*b.name, &*b.why)).collect::<Vec<_>>(), [("API", "Lenz does not know the kind “go”"), ("Typo", "“taks” is not a field of Rake task")]);
+        let seed = Configuration::new("Seed", &ruby::RAKE).with("task", Value::Text("db:reset".into()));
+        assert_eq!(edited(text, Some("Seed"), Some(&seed)).unwrap(), text.replace("db:seed", "db:reset"), "the others stay byte for byte");
+        // Written through `save` and `add`, removed by its name, and its name is taken.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+        std::fs::write(d.path().join(FILE), text).unwrap();
+        save(d.path(), Some("Seed"), Some(&seed)).unwrap();
+        add(d.path(), &[Configuration::new("Console", &ruby::RAILS_CONSOLE)]).unwrap();
+        save(d.path(), Some("Typo"), None).unwrap();
+        let after = read(d.path()).unwrap();
+        assert_eq!((after.names().collect::<Vec<_>>(), &after.broken[..]), (vec!["Seed", "Console", "API"], &c.broken[..1]));
+        assert!(save(d.path(), Some("Seed"), Some(&Configuration { name: "API".into(), ..seed })).unwrap_err().contains("two configurations are named “API”"));
+        for (entry, why) in [
+            ("kind = \"rake\"\n", "A Rake task needs its task"),
+            ("task = \"x\"\n", "It has no kind"),
+            ("kind = \"rails-server\"\nport = 70000\n", "“port” must be a number up to 65535"),
+            ("kind = \"ruby\"\nscript = 1\n", "“script” must be text"),
+            ("kind = \"rake\"\ntask = \"x\"\nargs = \"y\"\n", "“args” must be a list of texts"),
+            ("kind = \"rake\"\ntask = \"x\"\nenv = { A = 1 }\n", "“env” must be a table of texts"),
+            ("kind = \"command\"\nprogram = \"y\"\ncwd = \"../out\"\n", "The working folder must stay inside the project"),
+        ] {
+            let broken = parse(&format!("[[configuration]]\nname = \"x\"\n{entry}")).unwrap().broken;
+            assert_eq!(broken.iter().map(|b| (&*b.name, &*b.why)).collect::<Vec<_>>(), [("x", why)]);
         }
     }
 
@@ -705,23 +648,23 @@ mod tests {
         let app = rails_app();
         let root = app.path();
         let ruby = [("PATH".to_owned(), "/rubies/3.3/bin".to_owned())];
-        let server = plan(&detect(root)[0], root, &ruby).unwrap();
+        let server = plan(&find(root, []).configurations[0], root, &ruby).unwrap();
         assert_eq!((PathBuf::from(&server.program), strings(&server.args)), (root.join("bin/rails"), vec!["server".to_owned()]));
         assert!(server.env.contains(&("DISABLE_SPRING".into(), "1".into())));
         assert_eq!(server.env[0], ("PATH".into(), "/rubies/3.3/bin".into()));
-        let rake = Configuration { name: "Seed".into(), kind: Kind::Rake, target: Some("db:seed".into()), args: vec!["X=1".into()], env: vec![("A".into(), "b".into())], cwd: None, origin: Origin::File, ..Configuration::default() };
+        let rake = Configuration { args: vec!["X=1".into()], env: vec![("A".into(), "b".into())], ..Configuration::new("Seed", &ruby::RAKE).with("task", text("db:seed")) };
         let p = plan(&rake, root, &[]).unwrap();
         assert_eq!((p.program.to_string_lossy().into_owned(), strings(&p.args)), ("bundle".into(), vec!["exec".into(), "rake".into(), "db:seed".into(), "X=1".into()]));
         assert_eq!(p.env.last().unwrap(), &("A".into(), "b".into()));
         std::fs::write(root.join("script.rb"), "puts 1\n").unwrap();
-        let script = plan(&current_file(root, &root.join("script.rb")), root, &[]).unwrap();
+        let script = plan(&open_file(root, &root.join("script.rb")).unwrap(), root, &[]).unwrap();
         assert_eq!(strings(&script.args), ["exec", "ruby", &root.join("script.rb").to_string_lossy()]);
-        assert!(plan(&current_file(root, &root.join("gone.rb")), root, &[]).unwrap_err().contains("does not exist"));
-        let mut elsewhere = detect(root)[0].clone();
+        assert!(plan(&open_file(root, &root.join("gone.rb")).unwrap(), root, &[]).unwrap_err().contains("does not exist"));
+        let mut elsewhere = find(root, []).configurations[0].clone();
         elsewhere.cwd = Some("missing".into());
         assert!(plan(&elsewhere, root, &[]).is_err());
         let not_rails = tempfile::tempdir().unwrap();
-        assert!(plan(&detect(root)[1], not_rails.path(), &[]).unwrap_err().contains("bin/rails"));
+        assert!(plan(&find(root, []).configurations[1], not_rails.path(), &[]).unwrap_err().contains("bin/rails"));
     }
 
     #[test]
@@ -729,7 +672,7 @@ mod tests {
         let app = rails_app();
         let root = app.path();
         let ruby = [("RUBYOPT".to_owned(), "-W0".to_owned())];
-        let server = Configuration { name: "Web".into(), host: Some("127.0.0.1".into()), port: Some(3443), environment: Some("staging".into()), args: vec!["--pid".into(), "x.pid".into()], ruby_args: vec!["-rprofile".into()], ..Configuration::default() };
+        let server = Configuration { args: vec!["--pid".into(), "x.pid".into()], ..Configuration::new("Web", &ruby::RAILS_SERVER).with("host", text("127.0.0.1")).with("port", Value::Number(3443)).with("environment", text("staging")).with("ruby_args", Value::List(vec!["-rprofile".into()])) };
         let p = plan(&server, root, &ruby).unwrap();
         assert_eq!(strings(&p.args), ["server", "-b", "127.0.0.1", "-p", "3443", "-e", "staging", "--pid", "x.pid"]);
         assert_eq!(p.env.iter().rev().find(|(k, _)| k == "RUBYOPT").unwrap().1, "-W0 -rprofile");
@@ -738,37 +681,118 @@ mod tests {
         let ssl = Configuration { args: vec!["-b".into(), "ssl://app.dev:3443?key=k".into(), "--port=4000".into()], ..server.clone() };
         let p = plan(&ssl, root, &[]).unwrap();
         assert_eq!(strings(&p.args), ["server", "-e", "staging", "-b", "ssl://app.dev:3443?key=k", "--port=4000"]);
-        let specs = Configuration { name: "Specs".into(), kind: Kind::Rspec, target: Some("spec/models".into()), example: Some("is valid".into()), environment: Some("test".into()), ..Configuration::default() };
+        let specs = Configuration::new("Specs", &ruby::RSPEC).with("path", text("spec/models")).with("test", text("is valid")).with("environment", text("test"));
         let p = plan(&specs, root, &[]).unwrap();
         assert_eq!((p.program.to_string_lossy().into_owned(), strings(&p.args)), ("bundle".into(), vec!["exec".into(), "rspec".into(), "spec/models".into(), "-e".into(), "is valid".into()]));
         assert!(p.env.contains(&("RAILS_ENV".into(), "test".into())));
-        let all = Configuration { name: "All".into(), kind: Kind::Minitest, ..Configuration::default() };
+        assert!(p.env.contains(&("DISABLE_SPRING".into(), "1".into())), "Spring's server would run them without the reporter or debugger");
+        let all = Configuration::new("All", &ruby::MINITEST);
         assert!(all.check().is_ok(), "a test run without a path runs them all");
-        let p = plan(&Configuration { target: Some("test/models/user_test.rb".into()), example: Some("test_valid".into()), ..all }, root, &[]).unwrap();
+        let p = plan(&all.with("path", text("test/models/user_test.rb")).with("test", text("test_valid")), root, &[]).unwrap();
         assert_eq!((PathBuf::from(&p.program), strings(&p.args)), (root.join("bin/rails"), vec!["test".into(), "test/models/user_test.rb".into(), "-n".into(), "test_valid".into()]));
-        let written = Configuration { name: "Web".into(), origin: Origin::File, ..server };
-        assert_eq!(parse(&written.entry()).unwrap(), [written]);
+        assert!(p.env.contains(&("DISABLE_SPRING".into(), "1".into())));
+        assert_eq!(parse(&server.entry()).unwrap().configurations, [server]);
+    }
+
+    /// `path` under `root` with its folders, executable when `run`.
+    fn put(root: &Path, path: &str, run: bool) {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), "").unwrap();
+        #[cfg(unix)]
+        if run {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_configurations_paths_and_tools_are_read_from_its_own_folder() {
+        let d = tempfile::tempdir().unwrap();
+        for (path, run) in [("backend/Gemfile", false), ("backend/bin/rails", true), ("backend/script/x.rb", false), ("backend/bin/work", false), ("backend/engines/pay/spec/a_spec.rb", false), ("backend/config/environments/staging.rb", false), ("shared/y.rb", false)] { put(d.path(), path, run) }
+        let run = |c: &Configuration| plan(c, d.path(), &[]).unwrap();
+        let at = |c: Configuration, cwd: &str| Configuration { cwd: Some(cwd.into()), ..c };
+        let server = at(Configuration::new("S", &ruby::RAILS_SERVER), "backend");
+        assert_eq!(run(&server).program, d.path().join("backend/bin/rails"));
+        assert_eq!(run(&at(server.clone(), "backend/engines/pay")).program, d.path().join("backend/bin/rails"), "the nearest above");
+        assert_eq!(plan(&at(server, "shared"), d.path(), &[]).unwrap_err(), "“S” needs an executable bin/rails in shared or above it");
+        let script = at(Configuration::new("X", &ruby::RUBY).with("script", text("script/x.rb")), "backend");
+        assert_eq!(strings(&run(&script).args), ["exec", "ruby", &d.path().join("backend/script/x.rb").to_string_lossy()]);
+        assert_eq!(strings(&run(&script.clone().with("script", text("../shared/y.rb"))).args), ["exec", "ruby", &d.path().join("shared/y.rb").to_string_lossy()], "as the file is named elsewhere, for breakpoints");
+        let spec = at(Configuration::new("P", &ruby::RSPEC).with("path", text("spec")).with("test", text("is valid")), "backend/engines/pay");
+        assert_eq!((run(&spec).program, strings(&run(&spec).args)), ("bundle".into(), vec!["exec".into(), "rspec".into(), "spec".into(), "-e".into(), "is valid".into()]), "the bundle above it");
+        // A folder with a bundle of its own does not take the binstub of the one above.
+        put(d.path(), "backend/bin/rspec", true);
+        assert_eq!(run(&spec).program, d.path().join("backend/bin/rspec"));
+        put(d.path(), "backend/engines/pay/Gemfile", false);
+        assert_eq!(run(&spec).program, "bundle");
+        let command = |program: &str| run(&at(Configuration::new("C", &COMMAND).with("program", text(program)), "backend")).program;
+        assert_eq!((command("bin/work"), command("work"), command("/opt/work")), (d.path().join("backend/bin/work").into(), "work".into(), "/opt/work".into()));
+    }
+
+    #[test]
+    fn a_path_stays_inside_the_opened_folder() {
+        assert!(inside(Some("backend"), "../shared/y.rb") && inside(None, "a/../b.rb"));
+        assert!(!inside(Some("backend"), "../../y.rb") && !inside(None, "../y.rb") && !inside(None, "/etc/x.rb"));
+        assert_eq!((from_cwd(Some("backend/app"), "shared/y.rb"), from_cwd(Some("backend"), "backend/x.rb"), from_cwd(None, "x.rb")),
+            ("../../shared/y.rb".into(), "x.rb".into(), "x.rb".into()));
+        let refused = Err("The path must stay inside the project");
+        assert_eq!(Configuration::new("X", &ruby::RUBY).with("script", text("../x.rb")).check(), refused);
+        assert_eq!(Configuration::new("C", &COMMAND).with("program", text("../bin/x")).check(), refused);
+        for program in ["/opt/x", "x", "bin/x"] { assert_eq!(Configuration::new("C", &COMMAND).with("program", text(program)).check(), Ok(()), "{program}") }
+        assert!(parse("[[configuration]]\nname = \"x\"\nkind = \"rspec\"\nexample = \"y\"\n").unwrap().broken[0].why.contains("“example” is not a field of RSpec"));
+    }
+
+    #[test]
+    fn removing_a_configuration_takes_its_sub_tables_and_never_gives_them_to_an_entry_lenz_cannot_use() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let go = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"\n\n";
+        let seed = "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n";
+        std::fs::write(&file, format!("{go}{seed}[configuration.env]\nRAILS_ENV = \"production\"\n")).unwrap();
+        save(d.path(), Some("Seed"), None).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), go);
+        // A header written in a way Lenz does not look for: refused, not given to the entry above.
+        let odd = format!("{go}{seed}[\"configuration\".env]\nRAILS_ENV = \"production\"\n");
+        std::fs::write(&file, &odd).unwrap();
+        assert!(save(d.path(), Some("Seed"), None).is_err_and(|e| e.contains("edit it by hand")));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), odd);
+    }
+
+    #[test]
+    fn a_plans_ruby_is_the_providers_not_one_on_the_configurations_own_path() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "bin/ruby", true);
+        let path = d.path().join("bin").to_string_lossy().into_owned();
+        let command = Configuration::new("C", &COMMAND).with("program", text("true"));
+        assert_eq!(plan(&command, d.path(), &[("PATH".into(), path.clone())]).unwrap().ruby, Some(d.path().join("bin/ruby")));
+        let own = Configuration { env: vec![("PATH".into(), path)], ..command };
+        assert_eq!(plan(&own, d.path(), &[]).unwrap().ruby, None);
     }
 
     #[test]
     fn debug_wraps_the_command_in_the_bundles_rdbg_and_needs_the_gem() {
         let app = rails_app();
         let root = app.path();
-        let server = plan(&detect(root)[0], root, &[]).unwrap();
-        let d = debug(server, root, Path::new("/run/lenz/dap.sock")).unwrap();
+        let server = plan(&find(root, []).configurations[0], root, &[]).unwrap();
+        let d = (ruby::RDBG.start)(server, root, Path::new("/run/lenz/dap.sock")).unwrap();
         assert_eq!(d.program, OsString::from("bundle"));
         assert_eq!(strings(&d.args), ["exec", "rdbg", "--open", "--sock-path=/run/lenz/dap.sock", "-c", "--", &root.join("bin/rails").to_string_lossy(), "server"]);
         assert_eq!(d.label, "Debug Rails server");
         assert_eq!(d.cwd, root);
         std::fs::write(root.join("Gemfile.lock"), "GEM\n  specs:\n    rails (8.1.0)\n\nDEPENDENCIES\n  rails\n").unwrap();
-        assert!(debug_gem(root).unwrap_err().contains("gem \"debug\""));
+        assert!(ruby::debug_gem(root, root).unwrap_err().contains("gem \"debug\""));
         std::fs::remove_file(root.join("Gemfile.lock")).unwrap();
-        assert!(debug_gem(root).unwrap_err().contains("bundle install"));
+        assert!(ruby::debug_gem(root, root).unwrap_err().contains("bundle install"));
         // Outside a bundle, the rdbg on PATH.
         let plain = tempfile::tempdir().unwrap();
         std::fs::write(plain.path().join("a.rb"), "").unwrap();
-        let p = plan(&current_file(plain.path(), &plain.path().join("a.rb")), plain.path(), &[]).unwrap();
-        assert_eq!(debug(p, plain.path(), Path::new("/s")).unwrap().program, OsString::from("rdbg"));
+        let p = plan(&open_file(plain.path(), &plain.path().join("a.rb")).unwrap(), plain.path(), &[]).unwrap();
+        put(plain.path(), "bin/rdbg", true);
+        let found = Plan { env: vec![("PATH".into(), plain.path().join("bin").into())], ..p.clone() };
+        assert_eq!((ruby::RDBG.start)(found, plain.path(), Path::new("/s")).unwrap().program, OsString::from("rdbg"));
+        let missing = Plan { env: vec![("PATH".into(), plain.path().join("none").into())], ..p };
+        assert_eq!((ruby::RDBG.start)(missing, plain.path(), Path::new("/s")).unwrap_err(), "Debugging needs Ruby's debug gem: run `gem install debug`");
     }
 
     #[cfg(target_os = "linux")]
@@ -780,7 +804,7 @@ mod tests {
         let _ended = std::os::unix::net::UnixListener::bind(dir.path().join("rdbg-999999999")).unwrap();
         std::fs::write(dir.path().join(format!("rdbg-{me}x")), "").unwrap();
         std::fs::write(dir.path().join("other"), "").unwrap();
-        let found = debuggable_in(&[dir.path().to_path_buf(), dir.path().join("missing")]);
+        let found = ruby::debuggable_in(&[dir.path().to_path_buf(), dir.path().join("missing")]);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].pid, found[0].socket.file_name().unwrap().to_str()), (me, Some(format!("rdbg-{me}-web").as_str())));
         assert!(!found[0].what.is_empty() && !found[0].what.contains('\0'));
@@ -808,7 +832,7 @@ mod tests {
         std::fs::create_dir_all(root.join(".lenz")).unwrap();
         let text = "# my notes\n\n[[configuration]]\nname = \"Seed\" # inline\nkind = \"rake\"\ntask = \"db:seed\"\n\n# about the server\n[[configuration]]\nname = \"Web\"\nkind = \"rails-server\"\nargs = [\"-p\", \"3001\"]\n";
         std::fs::write(root.join(FILE), text).unwrap();
-        let mut web = read(root).unwrap().remove(1);
+        let mut web = read(root).unwrap().configurations.remove(1);
         web.name = "Web \"main\"".into();
         web.args = vec!["-p".into(), "4000".into()];
         web.env = vec![("RAILS_ENV".into(), "development".into())];
@@ -816,32 +840,32 @@ mod tests {
         save(root, Some("Web"), Some(&web)).unwrap();
         let after = std::fs::read_to_string(root.join(FILE)).unwrap();
         assert!(after.starts_with("# my notes\n\n[[configuration]]\nname = \"Seed\" # inline\nkind = \"rake\"\ntask = \"db:seed\"\n\n# about the server\n"), "{after}");
-        assert_eq!(read(root).unwrap()[1], web);
+        assert_eq!(read(root).unwrap().configurations[1], web);
         // Seed changed: its trailing comment stays for Web.
-        let mut seed = read(root).unwrap().remove(0);
-        seed.target = Some("db:reset".into());
+        let mut seed = read(root).unwrap().configurations.remove(0);
+        seed = seed.with("task", Value::Text("db:reset".into()));
         save(root, Some("Seed"), Some(&seed)).unwrap();
         let after = std::fs::read_to_string(root.join(FILE)).unwrap();
         assert!(after.contains("task = \"db:reset\"\n\n# about the server\n[[configuration]]\nname = \"Web \\\"main\\\"\""), "{after}");
         // A detected one saved is added; deleting removes only that table.
-        let console = Configuration { name: "Rails console".into(), kind: Kind::RailsConsole, target: None, args: vec![], env: vec![], cwd: None, origin: Origin::Detected, ..Configuration::default() };
+        let console = Configuration { origin: Origin::Detected, ..Configuration::new("Rails console", &ruby::RAILS_CONSOLE) };
         save(root, Some("Rails console"), Some(&console)).unwrap();
-        assert_eq!(read(root).unwrap().len(), 3);
+        assert_eq!(read(root).unwrap().configurations.len(), 3);
         save(root, Some("Seed"), None).unwrap();
-        let names: Vec<String> = read(root).unwrap().into_iter().map(|c| c.name).collect();
+        let names: Vec<String> = read(root).unwrap().configurations.into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Web \"main\"", "Rails console"]);
         assert!(std::fs::read_to_string(root.join(FILE)).unwrap().starts_with("# my notes\n\n# about the server\n"));
         // A name another one has is refused, and so is an incomplete one; the file stays.
         let before = std::fs::read_to_string(root.join(FILE)).unwrap();
         let dup = Configuration { name: "Rails console".into(), ..console.clone() };
         assert!(save(root, Some("Web \"main\""), Some(&dup)).unwrap_err().contains("two configurations are named"));
-        assert_eq!(Configuration { kind: Kind::Rake, ..console.clone() }.check(), Err("A Rake task needs its task"));
+        assert_eq!(Configuration::new("Rails console", &ruby::RAKE).check(), Err("A Rake task needs its task"));
         assert_eq!(Configuration { cwd: Some("../x".into()), ..console.clone() }.check(), Err("The working folder must stay inside the project"));
         assert_eq!(std::fs::read_to_string(root.join(FILE)).unwrap(), before);
         // Adding to a project without the file creates it, with its instructions.
         let fresh = tempfile::tempdir().unwrap();
-        add(fresh.path(), &[console.clone(), Configuration { name: "Seed".into(), kind: Kind::Rake, target: Some("db:seed".into()), ..console }]).unwrap();
-        assert_eq!(read(fresh.path()).unwrap().len(), 2);
+        add(fresh.path(), &[console, Configuration::new("Seed", &ruby::RAKE).with("task", Value::Text("db:seed".into()))]).unwrap();
+        assert_eq!(read(fresh.path()).unwrap().configurations.len(), 2);
         assert!(std::fs::read_to_string(fresh.path().join(FILE)).unwrap().starts_with("# Lenz Run Configurations"));
     }
 
@@ -884,6 +908,10 @@ mod tests {
     <RUBY_RUN_CONFIG NAME="WORK DIR" VALUE="$MODULE_DIR$/lib" />
     <RUBY_RUN_CONFIG NAME="SCRIPT_PATH" VALUE="$MODULE_DIR$/bin/R3EXS" />
     <RUBY_RUN_CONFIG NAME="SCRIPT_ARGS" VALUE="-v decrypt &quot;./Game One.rgss3a&quot;" />
+  </configuration>
+  <configuration default="false" name="backend" type="RubyRunConfigurationType" factoryName="Ruby">
+    <RUBY_RUN_CONFIG NAME="WORK DIR" VALUE="$PROJECT_DIR$/lib" />
+    <RUBY_RUN_CONFIG NAME="SCRIPT_PATH" VALUE="$PROJECT_DIR$/lib/script/x.rb" />
   </configuration>
   <configuration default="false" name="publish" type="ShConfigurationType">
     <option name="SCRIPT_TEXT" value="./bin/publish --dry" />
@@ -935,23 +963,25 @@ mod tests {
         let c = |name: &str| found.configurations.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("{name}: {found:?}")).clone();
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let web = c("Rails Server (Development)");
-        assert_eq!((web.kind, web.args.clone(), web.env.clone(), web.cwd.clone()), (Kind::RailsServer, s(&["--pid", "tmp/pids/website.pid"]), vec![("REDIS_URL".into(), "redis://localhost:6379".into())], None));
-        assert_eq!((web.host.as_deref(), web.port, web.environment.as_deref()), (Some("0.0.0.0"), Some(3000), Some("development")));
+        assert_eq!((web.kind, web.args.clone(), web.env.clone(), web.cwd.clone()), (&ruby::RAILS_SERVER, s(&["--pid", "tmp/pids/website.pid"]), vec![("REDIS_URL".into(), "redis://localhost:6379".into())], None));
+        assert_eq!((web.text("host"), web.number("port"), web.text("environment")), (Some("0.0.0.0"), Some(3000), Some("development")));
         assert_eq!(web.detail(), "bin/rails server -b 0.0.0.0 -p 3000 -e development --pid tmp/pids/website.pid");
         let migrate = c("migrate");
-        assert_eq!((migrate.kind, migrate.target.as_deref(), migrate.args.clone(), migrate.env.clone()), (Kind::Rake, Some("db:migrate"), s(&["--trace"]), vec![]));
-        assert_eq!(migrate.ruby_args, s(&["-W0"]));
+        assert_eq!((migrate.kind, migrate.text("task"), migrate.args.clone(), migrate.env.clone()), (&ruby::RAKE, Some("db:migrate"), s(&["--trace"]), vec![]));
+        assert_eq!(migrate.list("ruby_args"), s(&["-W0"]));
         let console = c("Rails Console");
-        assert_eq!((console.kind, console.args.clone()), (Kind::RailsConsole, s(&["--sandbox"])));
+        assert_eq!((console.kind, console.args.clone()), (&ruby::RAILS_CONSOLE, s(&["--sandbox"])));
         let decrypt = c("decrypt");
-        assert_eq!((decrypt.kind, decrypt.target.as_deref(), decrypt.args.clone(), decrypt.cwd.as_deref()), (Kind::Ruby, Some("bin/R3EXS"), s(&["-v", "decrypt", "./Game One.rgss3a"]), Some("lib")));
+        assert_eq!((decrypt.kind, decrypt.text("script"), decrypt.args.clone(), decrypt.cwd.as_deref()), (&ruby::RUBY, Some("../bin/R3EXS"), s(&["-v", "decrypt", "./Game One.rgss3a"]), Some("lib")));
+        let backend = c("backend");
+        assert_eq!((backend.cwd.as_deref(), backend.text("script")), (Some("lib"), Some("script/x.rb")), "its path is read from its folder");
         let publish = c("publish");
-        assert_eq!((publish.kind, publish.target.as_deref(), publish.args.clone()), (Kind::Command, Some("/bin/zsh"), s(&["-c", "./bin/publish --dry"])));
+        assert_eq!((publish.kind, publish.text("program"), publish.args.clone()), (&COMMAND, Some("/bin/zsh"), s(&["-c", "./bin/publish --dry"])));
         let specs = c("all specs");
-        assert_eq!((specs.kind, specs.target.as_deref(), specs.args.clone(), specs.env.clone()), (Kind::Rspec, Some("spec"), s(&["--fail-fast"]), vec![("RACK_ENV".into(), "test".into())]));
+        assert_eq!((specs.kind, specs.text("path"), specs.args.clone(), specs.env.clone()), (&ruby::RSPEC, Some("spec"), s(&["--fail-fast"]), vec![("RACK_ENV".into(), "test".into())]));
         let tests = c("tests");
-        assert_eq!((tests.kind, tests.target.as_deref(), tests.example.as_deref(), tests.ruby_args.clone()), (Kind::Minitest, Some("test/models/user_test.rb"), Some("test_valid"), vec![]));
-        assert_eq!(found.configurations.len(), 7, "{:?}", found.configurations);
+        assert_eq!((tests.kind, tests.text("path"), tests.text("test"), tests.list("ruby_args")), (&ruby::MINITEST, Some("test/models/user_test.rb"), Some("test_valid"), &[][..]));
+        assert_eq!(found.configurations.len(), 8, "{:?}", found.configurations);
         assert_eq!(found.temporary, 1);
         let why = |name: &str| found.skipped.iter().find(|(n, _)| n == name).map(|(_, w)| w.clone()).unwrap_or_else(|| panic!("{name}: {:?}", found.skipped));
         assert!(why("remote").contains("Attach to Debugger"));
@@ -965,16 +995,20 @@ mod tests {
         for config in &found.configurations {
             assert!(config.check().is_ok(), "{config:?}");
             let text = config.entry();
-            assert_eq!(parse(&text).unwrap()[0], *config, "{text}");
+            assert_eq!(parse(&text).unwrap().configurations[0], *config, "{text}");
         }
     }
 
     #[test]
-    fn the_template_parses_and_lists_the_detected_configurations() {
+    fn the_template_parses_says_what_the_project_can_use_and_lists_what_was_found() {
         let app = rails_app();
-        let text = template(&detect(app.path()));
-        let parsed = parse(&text).unwrap();
-        assert_eq!(parsed.iter().map(|c| c.kind).collect::<Vec<_>>(), [Kind::RailsServer, Kind::RailsConsole]);
-        assert!(parse(&template(&[])).unwrap().is_empty());
+        put(app.path(), "backend/bin/rails", true);
+        let text = template(&find(app.path(), ["backend/bin/rails"]));
+        let parsed = parse(&text).unwrap().configurations;
+        assert_eq!(parsed.iter().map(|c| (c.kind, c.cwd.as_deref())).collect::<Vec<_>>(), [(&ruby::RAILS_SERVER, None), (&ruby::RAILS_CONSOLE, None), (&ruby::RAILS_SERVER, Some("backend")), (&ruby::RAILS_CONSOLE, Some("backend"))]);
+        assert!(text.contains("rake (task, environment, ruby_args)") && text.contains("command (program)"), "{text}");
+        let plain = template(&Found::default());
+        assert!(parse(&plain).unwrap().configurations.is_empty() && plain.contains("command (program)"), "{plain}");
+        for word in ["Ruby", "ruby", "Rails", "rails", "rake", "gem", "rdbg"] { assert!(!plain.contains(word), "{word}: {plain}") }
     }
 }

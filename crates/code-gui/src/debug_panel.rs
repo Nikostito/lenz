@@ -192,12 +192,12 @@ pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
             let at = tx + icon + 6.0 * k;
             lenz_gpui::text(window, cx, code, at, text_y, &fit(text, x + w - at), text_color);
         }
-        PaneRow::Breakpoint { place, code: line, text, enabled, .. } => {
+        PaneRow::Breakpoint { place, code: line, text, enabled, used, .. } => {
             // The gutter's own mark, then where, its code, and what it does besides stopping.
-            let mark = code_core::session::DebugMark::Breakpoint { verified: None, conditional: !text.is_empty(), enabled: *enabled, muted: false };
+            let mark = code_core::session::DebugMark::Breakpoint { verified: None, conditional: !text.is_empty(), enabled: *enabled, muted: !used };
             paint_debug_mark(window, x + 6.0 * k + icon / 2.0, y + h / 2.0, code.line_h, mark, mark.color(p), p.error);
             let mut tx = x + 6.0 * k + icon + 8.0 * k;
-            for (part, color) in [(place.as_str(), if *enabled { ink.strong } else { ink.secondary }), (line.as_str(), ink.secondary), (text.as_str(), ink.normal)] {
+            for (part, color) in [(place.as_str(), if *enabled && *used { ink.strong } else { ink.secondary }), (line.as_str(), ink.secondary), (text.as_str(), ink.normal)] {
                 if part.is_empty() || tx >= x + w { continue }
                 let shown = fit(part, x + w - tx);
                 lenz_gpui::text(window, cx, code, tx, text_y, &shown, color);

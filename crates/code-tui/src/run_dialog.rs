@@ -4,8 +4,8 @@
 //! Ctrl+N) adds, Delete removes, Ctrl+D copies, Enter is OK and Esc Cancel; Alt+R runs, Alt+D debugs, Alt+A applies,
 //! Alt+I imports from RubyMine and Alt+O opens the file.
 use crate::app::{App, Modal, Prompt};
-use code_core::run_config::Kind;
-use code_core::session::{Command, DialogButton, DialogCommand, FieldId, FieldInput};
+use code_core::run_config::NAME;
+use code_core::session::{Choice, Command, DialogButton, DialogCommand, FieldId, FieldInput};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lenz_content::field_edit::{Command as FieldCommand, Cursor};
 use ratatui::layout::Rect;
@@ -24,7 +24,9 @@ pub(crate) struct RunGeometry {
     pub fields: Vec<(Rect, FieldId, Option<Rect>)>,
     pub buttons: Vec<(Rect, DialogButton)>,
     pub tools: Vec<(Rect, Tool)>,
-    pub kinds: Vec<(Rect, Kind)>,
+    /// The menu of +: its box, and its choices in view with their indices.
+    pub menu: Rect,
+    pub kinds: Vec<(Rect, usize, Choice)>,
     /// A field's open list: its box and its rows (row, index among those shown).
     pub picker: Option<Rect>,
     pub picker_rows: Vec<(Rect, usize)>,
@@ -46,7 +48,7 @@ impl App {
         let open = self.session.state().run_dialog().is_some();
         let shown = matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { .. }));
         if open && !shown && self.modal.is_none() {
-            let focus = if self.session.state().run_dialog().is_some_and(|d| d.selected().is_some()) { RunFocus::Field(FieldId::Name) } else { RunFocus::Tree };
+            let focus = if self.session.state().run_dialog().is_some_and(|d| d.kind().is_some()) { RunFocus::Field(NAME.key) } else { RunFocus::Tree };
             self.opening_run_dialog = true;
             self.prompt(Prompt::RunDialog { focus, adding: None });
             self.opening_run_dialog = false;
@@ -71,6 +73,17 @@ impl App {
 
     fn dialog_command(&mut self, command: DialogCommand) {
         self.dispatch(Command::RunDialog(command));
+    }
+
+    /// The rows of the menu of +.
+    fn run_choices(&self) -> Vec<Choice> {
+        self.session.state().run_dialog().map(|d| d.choices()).unwrap_or_default()
+    }
+
+    /// Add a configuration of the menu's `choice`, its name ready to type.
+    fn run_add(&mut self, choice: Choice) {
+        self.dialog_command(DialogCommand::Add { kind: choice.kind, folder: choice.folder });
+        self.run_focus(RunFocus::Field(NAME.key));
     }
 
     fn run_order(&self) -> Vec<RunFocus> {
@@ -108,8 +121,8 @@ impl App {
         if let Some(at) = adding {
             match key.code {
                 KeyCode::Up => set_adding(self, Some(at.saturating_sub(1))),
-                KeyCode::Down => set_adding(self, Some((at + 1).min(Kind::ALL.len() - 1))),
-                KeyCode::Enter => { set_adding(self, None); self.dialog_command(DialogCommand::Add(Kind::ALL[at])); self.run_focus(RunFocus::Field(FieldId::Name)); }
+                KeyCode::Down => set_adding(self, Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
+                KeyCode::Enter => { set_adding(self, None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice) } }
                 KeyCode::Esc => set_adding(self, None),
                 _ => {}
             }
@@ -141,7 +154,7 @@ impl App {
             }
             KeyCode::Insert => { set_adding(self, Some(0)); return true }
             KeyCode::Char('n') if ctrl => { set_adding(self, Some(0)); return true }
-            KeyCode::Char('d') if ctrl => { self.dialog_command(DialogCommand::Copy); self.run_focus(RunFocus::Field(FieldId::Name)); return true }
+            KeyCode::Char('d') if ctrl => { self.dialog_command(DialogCommand::Copy); self.run_focus(RunFocus::Field(NAME.key)); return true }
             KeyCode::Char(c) if alt => {
                 match c.to_ascii_lowercase() {
                     'r' => self.dialog_command(DialogCommand::Press(DialogButton::Run)),
@@ -205,9 +218,11 @@ impl App {
         let g = &self.layout.run_dialog;
         let adding = matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { adding: Some(_), .. }));
         if adding {
-            let kind = g.kinds.iter().find(|(r, _)| r.contains(at)).map(|(_, k)| *k);
+            let hit = g.kinds.iter().find(|(r, ..)| r.contains(at)).map(|(.., choice)| choice.clone());
+            // A heading does nothing; outside, the menu closes.
+            if hit.is_none() && g.menu.contains(at) { return true }
             if let Some(Modal { kind: Prompt::RunDialog { adding, .. }, .. }) = self.modal.as_mut() { *adding = None }
-            if let Some(kind) = kind { self.dialog_command(DialogCommand::Add(kind)); self.run_focus(RunFocus::Field(FieldId::Name)); }
+            if let Some(choice) = hit { self.run_add(choice) }
             return true;
         }
         if self.session.state().run_dialog().is_some_and(|d| d.picker.is_some()) {
@@ -221,7 +236,7 @@ impl App {
             match *t {
                 Tool::Add => if let Some(Modal { kind: Prompt::RunDialog { adding, .. }, .. }) = self.modal.as_mut() { *adding = Some(0) },
                 Tool::Remove => self.dialog_command(DialogCommand::Remove),
-                Tool::Copy => { self.dialog_command(DialogCommand::Copy); self.run_focus(RunFocus::Field(FieldId::Name)) }
+                Tool::Copy => { self.dialog_command(DialogCommand::Copy); self.run_focus(RunFocus::Field(NAME.key)) }
                 Tool::Import => self.dialog_command(DialogCommand::ImportRubyMine),
                 Tool::File => self.dialog_command(DialogCommand::OpenFile),
             }

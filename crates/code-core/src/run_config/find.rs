@@ -1,0 +1,110 @@
+//! Finds the projects in an opened folder: the root, and the subfolders holding a manifest a language's frameworks run
+//! from, with what each offers. It reads the project's file list and looks for the programs on disk; nothing is run.
+
+use std::{collections::BTreeSet, path::Path};
+
+use super::{Configuration, GROUPS, Group};
+
+/// The most subprojects of one language that are offered, nearest the root first.
+pub const SUBPROJECTS: usize = 20;
+
+/// What a project offers without a file of its own.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    pub configurations: Vec<Configuration>,
+    /// The languages it has, by their groups' names.
+    groups: Vec<&'static str>,
+}
+
+impl Found {
+    /// Whether the project has `group`'s language.
+    pub fn has(&self, group: &Group) -> bool {
+        self.groups.contains(&group.name)
+    }
+}
+
+/// What the opened folder `root` holds, `files` being its file list (relative to it). The root itself is looked at on
+/// disk, so it can be asked about before its files are listed.
+pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found {
+    let mut seen: Vec<_> = GROUPS.iter()
+        .map(|&g| (g, g.manifests.iter().any(|m| root.join(m).is_file()), BTreeSet::new())).collect();
+    for file in files {
+        for (group, has, folders) in &mut seen {
+            let holding = group.manifests.iter().find_map(|m| file.strip_suffix(m)?.strip_suffix('/'));
+            if let Some(dir) = holding { folders.insert((dir.matches('/').count(), dir)); }
+            *has |= holding.is_some() || (group.file)(file);
+        }
+    }
+    let mut found = Found::default();
+    for (group, has, folders) in seen {
+        if has { found.groups.push(group.name) }
+        found.configurations.extend((group.offers)(root));
+        for (_, dir) in folders.into_iter().take(SUBPROJECTS) {
+            found.configurations.extend((group.offers)(&root.join(dir)).into_iter().map(|c| Configuration { name: format!("{dir}: {}", c.name), cwd: Some(dir.to_owned()), ..c }));
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{open_file, ruby};
+
+    fn app(root: &Path, dir: &str, executable: bool) {
+        std::fs::create_dir_all(root.join(dir).join("bin")).unwrap();
+        std::fs::write(root.join(dir).join("Gemfile"), "").unwrap();
+        let rails = root.join(dir).join("bin/rails");
+        std::fs::write(&rails, "").unwrap();
+        #[cfg(unix)]
+        if executable {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&rails, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    #[test]
+    fn each_subproject_offers_its_own_configurations_nearest_first() {
+        let d = tempfile::tempdir().unwrap();
+        app(d.path(), "backend", true);
+        app(d.path(), "apps/admin", true);
+        app(d.path(), "api", false);
+        let files = ["apps/admin/Gemfile", "apps/admin/bin/rails", "backend/Gemfile", "backend/bin/rails", "api/bin/rails", "web/package.json"];
+        let found = find(d.path(), files);
+        assert_eq!(found.configurations.iter().map(|c| (&*c.name, c.cwd.as_deref())).collect::<Vec<_>>(), [
+            ("backend: Rails server", Some("backend")), ("backend: Rails console", Some("backend")),
+            ("apps/admin: Rails server", Some("apps/admin")), ("apps/admin: Rails console", Some("apps/admin"))]);
+        assert!(found.has(&ruby::GROUP));
+        assert!(!find(d.path(), ["main.go", "go.mod"]).has(&ruby::GROUP));
+        assert!(find(d.path(), ["main.go", "lib/a.rb"]).has(&ruby::GROUP), "one Ruby file is enough");
+        // The root is looked at on disk, before any file list.
+        app(d.path(), "", true);
+        let root = find(d.path(), []);
+        assert_eq!(root.configurations.iter().map(|c| (&*c.name, c.cwd.as_deref())).collect::<Vec<_>>(), [("Rails server", None), ("Rails console", None)]);
+        assert!(root.has(&ruby::GROUP));
+    }
+
+    #[test]
+    fn a_folder_of_many_projects_offers_the_nearest_twenty() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs: Vec<String> = (0..30).map(|i| if i % 2 == 0 { format!("p{i:02}") } else { format!("deep/p{i:02}") }).collect();
+        for dir in &dirs { app(d.path(), dir, true) }
+        let files: Vec<String> = dirs.iter().flat_map(|dir| [format!("{dir}/Gemfile"), format!("{dir}/bin/rails")]).collect();
+        let found = find(d.path(), files.iter().map(String::as_str));
+        let shown: Vec<&str> = found.configurations.iter().step_by(2).filter_map(|c| c.cwd.as_deref()).collect();
+        assert_eq!(shown.len(), SUBPROJECTS);
+        assert!(shown.iter().take(15).all(|dir| !dir.contains('/')) && shown.iter().skip(15).all(|dir| dir.starts_with("deep/")), "{shown:?}");
+    }
+
+    #[test]
+    fn the_open_file_runs_from_its_own_subproject() {
+        let d = tempfile::tempdir().unwrap();
+        app(d.path(), "backend", true);
+        std::fs::create_dir_all(d.path().join("backend/lib")).unwrap();
+        let c = open_file(d.path(), &d.path().join("backend/lib/a.rb")).unwrap();
+        assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: backend/lib/a.rb", Some("backend"), Some("lib/a.rb")));
+        let c = open_file(d.path(), &d.path().join("tools/b.rb")).unwrap();
+        assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: tools/b.rb", None, Some("tools/b.rb")));
+        assert_eq!(open_file(d.path(), &d.path().join("main.go")), None);
+    }
+}

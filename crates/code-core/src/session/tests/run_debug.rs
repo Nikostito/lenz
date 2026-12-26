@@ -66,13 +66,14 @@ fn breakpoints_toggle_in_the_gutter_follow_edits_and_explain_themselves() {
     s.dispatch(Command::ToggleBreakpoint { line: Some(5) });
     assert_eq!(marks(&s), [(3, '●')]);
 
-    // A text file has no column until it has a breakpoint.
+    // A text file takes none, and says so.
     open_file(&mut s, &d.path().join("notes.txt"));
     let notes = s.state().active().unwrap().id();
     assert!(!s.state().has_debug_column(notes));
-    assert_eq!(s.disabled(CommandId::RunCurrentFile), Some("The active file is not a saved Ruby file"));
+    assert_eq!(s.disabled(CommandId::RunCurrentFile), Some("Lenz cannot run this kind of file yet"));
     s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
-    assert!(s.state().has_debug_column(notes));
+    assert!(!s.state().has_debug_column(notes));
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Lenz has no debugger for this kind of file"));
     s.dispatch(Command::ClearBreakpoints);
     assert!(s.state().breakpoints().is_empty());
 }
@@ -640,7 +641,7 @@ fn tree(s: &Session) -> Vec<(u16, String)> {
     dialog(s).tree().into_iter().map(|r| (r.depth, r.label)).collect()
 }
 
-fn field(s: &Session, id: crate::session::FieldId) -> crate::session::FieldView {
+fn field(s: &Session, id: &'static str) -> crate::session::FieldView {
     dialog(s).fields().into_iter().find(|f| f.id == id).unwrap_or_else(|| panic!("no {id:?} field"))
 }
 
@@ -651,8 +652,8 @@ fn select(s: &mut Session, name: &str) {
 
 #[test]
 fn the_run_configurations_dialog_edits_adds_copies_and_removes_them_and_applies_once() {
-    use crate::run_config::Kind;
-    use crate::session::{DialogButton, FieldId, FieldInput};
+    use crate::run_config::ruby;
+    use crate::session::{DialogButton, FieldInput};
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join(crate::run_config::FILE);
     std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
@@ -665,30 +666,30 @@ fn the_run_configurations_dialog_edits_adds_copies_and_removes_them_and_applies_
     select(&mut s, "Web");
     let labels: Vec<&str> = dialog(&s).fields().iter().map(|f| f.label).collect::<Vec<_>>().into_iter().collect();
     assert_eq!(labels, ["Name", "IP address", "Port", "Server arguments", "Environment", "Environment variables", "Ruby arguments", "Working directory"]);
-    assert_eq!(field(&s, FieldId::Port).value, "3001");
-    assert!(matches!(field(&s, FieldId::Environment).input, FieldInput::Choice(_)));
+    assert_eq!(field(&s, "port").value, "3001");
+    assert!(matches!(field(&s, "environment").input, FieldInput::Choice(_)));
     assert_eq!(dialog(&s).disabled(DialogButton::Apply).as_deref(), Some("Nothing changed"));
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Host, "127.0.0.1".into())));
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Port, "99999".into())));
-    assert_eq!(field(&s, FieldId::Port).error, Some("A port is a number up to 65535"));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("host", "127.0.0.1".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("port", "99999".into())));
+    assert_eq!(field(&s, "port").error, Some("A port is a number up to 65535"));
     assert!(dialog(&s).disabled(DialogButton::Ok).unwrap().contains("A port is a number"));
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Port, "3443".into())));
-    s.dispatch(Command::RunDialog(DialogCommand::Cycle(FieldId::Environment, true)));
-    assert_eq!(field(&s, FieldId::Environment).value, "development");
-    s.dispatch(Command::RunDialog(DialogCommand::Cycle(FieldId::Environment, false)));
-    assert_eq!(field(&s, FieldId::Environment).value, "production");
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Args, "--pid 'tmp/my pid'".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("port", "3443".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::Cycle("environment", true)));
+    assert_eq!(field(&s, "environment").value, "development");
+    s.dispatch(Command::RunDialog(DialogCommand::Cycle("environment", false)));
+    assert_eq!(field(&s, "environment").value, "production");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("args", "--pid 'tmp/my pid'".into())));
     assert_eq!(dialog(&s).command_line().as_deref(), Some("bin/rails server -b 127.0.0.1 -p 3443 -e production --pid 'tmp/my pid'"));
     assert!(dialog(&s).tree().iter().any(|r| r.label == "Web" && r.changed));
     // Add, copy, remove: nothing written until Apply.
-    s.dispatch(Command::RunDialog(DialogCommand::Add(Kind::Rspec)));
-    assert_eq!(field(&s, FieldId::Name).value, "Unnamed");
-    assert_eq!(field(&s, FieldId::Target).label, "Spec file or folder");
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Name, "Models".into())));
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Target, "spec/models".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::Add { kind: &ruby::RSPEC, folder: None }));
+    assert_eq!(field(&s, "name").value, "Unnamed");
+    assert_eq!(field(&s, "path").label, "Spec file or folder");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "Models".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("path", "spec/models".into())));
     s.dispatch(Command::RunDialog(DialogCommand::Copy));
-    assert_eq!(field(&s, FieldId::Name).value, "Models (copy)");
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Name, "Models".into())));
+    assert_eq!(field(&s, "name").value, "Models (copy)");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "Models".into())));
     assert_eq!(dialog(&s).disabled(DialogButton::Apply).as_deref(), Some("Two configurations are named “Models”"));
     s.dispatch(Command::RunDialog(DialogCommand::Remove));
     select(&mut s, "Seed");
@@ -697,21 +698,21 @@ fn the_run_configurations_dialog_edits_adds_copies_and_removes_them_and_applies_
     s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Apply)));
     assert_eq!(dialog(&s).error, None);
     assert!(s.state().run_dialog().is_some(), "Apply keeps it open");
-    let list = crate::run_config::read(d.path()).unwrap();
+    let list = crate::run_config::read(d.path()).unwrap().configurations;
     assert_eq!(list.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Web", "Models"]);
-    assert_eq!((list[0].host.as_deref(), list[0].port, list[0].environment.as_deref()), (Some("127.0.0.1"), Some(3443), Some("production")));
-    assert_eq!((list[1].kind, list[1].target.as_deref()), (Kind::Rspec, Some("spec/models")));
+    assert_eq!((list[0].text("host"), list[0].number("port"), list[0].text("environment")), (Some("127.0.0.1"), Some(3443), Some("production")));
+    assert_eq!((list[1].kind, list[1].text("path")), (&ruby::RSPEC, Some("spec/models")));
     assert!(std::fs::read_to_string(&file).unwrap().starts_with("# our runs\n"));
     assert_eq!(dialog(&s).disabled(DialogButton::Apply).as_deref(), Some("Nothing changed"));
     // A rename replaces its own table; Cancel drops what is not applied; OK closes.
     select(&mut s, "Web");
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Name, "Web on 3443".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "Web on 3443".into())));
     s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Ok)));
     assert!(s.state().run_dialog().is_none());
-    assert_eq!(crate::run_config::read(d.path()).unwrap().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Web on 3443", "Models"]);
+    assert_eq!(crate::run_config::read(d.path()).unwrap().configurations.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Web on 3443", "Models"]);
     s.dispatch(Command::RunDialog(DialogCommand::Open(Some("Models".into()))));
-    assert_eq!(field(&s, FieldId::Name).value, "Models");
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Name, "Gone".into())));
+    assert_eq!(field(&s, "name").value, "Models");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "Gone".into())));
     s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Cancel)));
     assert!(s.state().run_dialog().is_none());
     assert!(!std::fs::read_to_string(&file).unwrap().contains("Gone"));
@@ -722,11 +723,306 @@ fn the_run_configurations_dialog_edits_adds_copies_and_removes_them_and_applies_
     s.dispatch(Command::InsertText { text: "# mine\n".into(), kind: crate::text::EditKind::Paste });
     let before = std::fs::read_to_string(&file).unwrap();
     s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
-    s.dispatch(Command::RunDialog(DialogCommand::Add(Kind::Rake)));
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Target, "db:reset".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::Add { kind: &ruby::RAKE, folder: None }));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("task", "db:reset".into())));
     s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Ok)));
     assert!(dialog(&s).error.as_deref().is_some_and(|e| e.contains("unsaved changes")), "{:?}", dialog(&s).error);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+/// Two entries this Lenz cannot use, around one it can.
+const PARTLY_BROKEN: &str = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"  # theirs\n\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n[[configuration]]\nname = \"Typo\"\nkind = \"rake\"\ntaks = \"x\"\n";
+
+#[test]
+fn a_configuration_lenz_cannot_use_says_why_where_it_is_listed_run_and_chosen() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join(crate::run_config::FILE);
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    std::fs::write(&file, PARTLY_BROKEN).unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    wait(&mut s, "the names", |s| s.state().run_selected().is_some());
+    assert_eq!(s.state().run_selected(), Some("Seed"), "one that can run is chosen first");
+    s.dispatch(Command::SearchEverywhere { scope: crate::navigation::Scope::Run, query: String::new() });
+    settle(&mut s, |s| s.state().navigation().is_some_and(|n| !n.pending));
+    let rows: Vec<_> = s.state().navigation().unwrap().rows.iter().map(|r| (r.label.clone(), r.detail.clone(), r.disabled)).collect();
+    let fix = Some("Fix it in .lenz/run.toml first");
+    assert_eq!(rows, [("Seed".into(), "rake db:seed".into(), None), ("Ruby: app/x.rb".into(), "ruby app/x.rb".into(), None), ("API".into(), "Lenz does not know the kind “go”".into(), fix), ("Typo".into(), "“taks” is not a field of Rake task".into(), fix)]);
+    s.dispatch(Command::Launch { name: "API".into(), debug: false });
+    assert_eq!(s.state().messages.iter().last().unwrap(), "“API” cannot run: Lenz does not know the kind “go”");
+    // The chosen one becomes unreadable (a newer Lenz wrote it): Run says why.
+    std::fs::write(&file, PARTLY_BROKEN.replace("kind = \"rake\"\ntask", "kind = \"node\"\ntask")).unwrap();
+    s.dispatch(Command::LaunchSelected { debug: false });
+    assert_eq!(s.state().messages.iter().last().unwrap(), "“Seed” cannot run: Lenz does not know the kind “node”");
+}
+
+#[test]
+fn the_dialog_lists_a_configuration_lenz_cannot_use_and_can_only_remove_it() {
+    use crate::session::DialogButton;
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join(crate::run_config::FILE);
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    std::fs::write(&file, PARTLY_BROKEN).unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+    assert_eq!(tree(&s), [(0, "Rake".into()), (1, "Seed".into()), (0, "Not understood".into()), (1, "API".into()), (1, "Typo".into())]);
+    assert!(dialog(&s).tree().iter().skip(2).all(|r| r.broken && r.kind.is_none()));
+    select(&mut s, "API");
+    let why = "Lenz does not know the kind “go”";
+    assert_eq!((dialog(&s).fields().len(), dialog(&s).broken(), dialog(&s).kind()), (0, Some(why), None));
+    for b in [DialogButton::Run, DialogButton::Debug] { assert_eq!(dialog(&s).disabled(b).as_deref(), Some(why)) }
+    assert_eq!(dialog(&s).disabled(DialogButton::Ok), None, "the others can still be written");
+    s.dispatch(Command::RunDialog(DialogCommand::Copy));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "Mine".into())));
+    assert!(!dialog(&s).changed());
+    assert_eq!(tree(&s).len(), 5);
+    // Its name is taken; other changes apply beside it.
+    select(&mut s, "Seed");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "API".into())));
+    assert_eq!(dialog(&s).disabled(DialogButton::Apply).as_deref(), Some("Two configurations are named “API”"));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("name", "Seed".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("task", "db:reset".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Apply)));
+    assert_eq!(dialog(&s).error, None);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), PARTLY_BROKEN.replace("db:seed", "db:reset"));
+    select(&mut s, "API");
+    s.dispatch(Command::RunDialog(DialogCommand::Remove));
+    s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Apply)));
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("API") && after.contains("taks = \"x\""), "{after}");
+}
+
+/// An executable `bin/rails` in `dir` of `root`, with a Gemfile.
+#[cfg(unix)]
+fn rails_in(root: &Path, dir: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(root.join(dir).join("bin")).unwrap();
+    std::fs::write(root.join(dir).join("Gemfile"), "gem \"rails\"\n").unwrap();
+    std::fs::write(root.join(dir).join("bin/rails"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(root.join(dir).join("bin/rails"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn choices(s: &mut Session, scope: crate::navigation::Scope) -> Vec<crate::navigation::Row> {
+    s.dispatch(Command::SearchEverywhere { scope, query: String::new() });
+    settle(s, |s| s.state().navigation().is_some_and(|n| !n.pending));
+    s.state().navigation().unwrap().rows.clone()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_subprojects_configurations_are_found_kept_when_changed_and_go_with_its_folder() {
+    use crate::session::DialogButton;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    rails_in(&root, "backend");
+    let mut s = project_with(&root, &[("web/a.rb", SCRIPT)], "web/a.rb");
+    wait(&mut s, "the subproject", |s| s.state().run_selected().is_some());
+    assert_eq!(s.state().run_selected(), Some("backend: Rails server"));
+    let names = |s: &mut Session| choices(s, crate::navigation::Scope::Configurations).into_iter().map(|r| r.label).filter(|l| !l.starts_with("Edit")).collect::<Vec<_>>();
+    assert_eq!(names(&mut s), ["backend: Rails server", "backend: Rails console"]);
+    // Changing the found one writes it with its folder; the list holds it once.
+    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+    select(&mut s, "backend: Rails server");
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("port", "4000".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Ok)));
+    let file = root.join(crate::run_config::FILE);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("cwd = \"backend\""));
+    assert_eq!(names(&mut s), ["backend: Rails server", "backend: Rails console"]);
+    std::fs::write(&file, "[[configuration]]\nname = \"Mine\"\nkind = \"command\"\nprogram = \"true\"\n").unwrap();
+    // The folder goes while a dialog is open: what it offered goes, the choice moves, the dialog keeps its edits.
+    s.dispatch(Command::SelectRunConfiguration("backend: Rails console".into()));
+    s.dispatch(Command::RunDialog(DialogCommand::Open(Some("backend: Rails server".into()))));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("port", "5000".into())));
+    std::fs::remove_dir_all(root.join("backend")).unwrap();
+    s.rescan();
+    wait(&mut s, "the choice to move", |s| s.state().run_selected() == Some("Mine"));
+    assert_eq!(field(&s, "port").value, "5000");
+    s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Cancel)));
+    assert_eq!(names(&mut s), ["Mine"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    rails_in(&root, "backend");
+    let mut s = project_with(&root, &[("web/a.rb", SCRIPT)], "web/a.rb");
+    wait(&mut s, "the subproject", |s| s.state().run_selected().is_some());
+    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+    let shown = |s: &Session| dialog(s).choices().iter().map(|c| (c.heading, c.label())).collect::<Vec<_>>();
+    let ruby = ["Rails server", "Rails console", "Rake task", "Ruby script", "RSpec", "Minitest"];
+    let mut expected = vec![(Some("In this project"), "Rails server · backend".to_owned()), (None, "Rails console · backend".to_owned())];
+    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Other"), "Command".to_owned())]).collect();
+    expected.extend(all.iter().cloned());
+    assert_eq!(shown(&s), expected);
+    assert!(dialog(&s).offers_import());
+    let first = dialog(&s).choices().remove(0);
+    s.dispatch(Command::RunDialog(DialogCommand::Add { kind: first.kind, folder: first.folder }));
+    assert_eq!((field(&s, "name").value.as_str(), field(&s, "cwd").value.as_str(), dialog(&s).kind()), ("Unnamed", "backend", Some(&crate::run_config::ruby::RAILS_SERVER)));
+
+    // Without Ruby its frameworks are still there to choose, and nothing imports from RubyMine.
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("go.mod", "module x\n"), ("x.py", "def x(): pass\n")], "x.py");
+    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+    assert_eq!(shown(&s), all);
+    assert!(!dialog(&s).offers_import());
+    s.dispatch(Command::RunDialog(DialogCommand::ImportRubyMine));
+    assert_eq!(dialog(&s).notice, None, "not offered, not done");
+}
+
+#[test]
+fn a_menu_with_headings_keeps_the_highlighted_row_in_view() {
+    use crate::session::{Choice, menu_rows};
+    let choice = |heading| Choice { heading, kind: &crate::run_config::COMMAND, folder: None };
+    let choices = [choice(Some("A")), choice(None), choice(Some("B"))];
+    assert_eq!(menu_rows(&choices, 0, 9), [Err("A"), Ok(0), Ok(1), Err("B"), Ok(2)]);
+    assert_eq!(menu_rows(&choices, 0, 3), [Err("A"), Ok(0), Ok(1)]);
+    assert_eq!(menu_rows(&choices, 2, 3), [Ok(1), Err("B"), Ok(2)]);
+    assert_eq!(menu_rows(&choices, 1, 1), [Ok(1)]);
+    assert_eq!(menu_rows(&choices, 1, 0), []);
+    assert_eq!(menu_rows(&[], 0, 3), []);
+}
+
+#[test]
+fn only_files_a_debugger_reads_take_breakpoints() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [("app/x.rb", SCRIPT), ("main.go", "package main\n\nfunc main() {}\n"), ("app/show.html.erb", "<p>\n<%= 1 %>\n</p>\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n")];
+    let mut s = project_with(d.path(), &files, "app/x.rb");
+    let column = |s: &Session| s.state().has_debug_column(s.state().active().unwrap().id());
+    open_file(&mut s, &d.path().join("main.go"));
+    for id in [CommandId::ToggleBreakpoint, CommandId::EditBreakpointCondition] { assert_eq!(s.disabled(id), Some("Lenz has no debugger for Go yet")) }
+    s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    assert!(s.state().breakpoints().is_empty() && !column(&s));
+    // A template takes them, but a click on its line number still selects the line until it has one.
+    open_file(&mut s, &d.path().join("app/show.html.erb"));
+    assert_eq!((s.disabled(CommandId::ToggleBreakpoint), column(&s)), (None, false));
+    s.dispatch(Command::ToggleBreakpoint { line: Some(1) });
+    assert!(column(&s) && marks(&s) == [(1, '●')]);
+    // Its first line says it is Ruby.
+    open_file(&mut s, &d.path().join("bin/worker"));
+    assert_eq!((s.disabled(CommandId::ToggleBreakpoint), column(&s)), (None, true));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_fake_rdbg(&root);
+    std::fs::write(root.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+    std::fs::write(root.join("bin/worker"), "#!/usr/bin/env ruby\nputs 1\n").unwrap();
+    // As restored from a Lenz that set them in any file.
+    for (name, line) in [("bin/worker", 1), ("app/x.rb", 1), ("main.go", 2)] {
+        open_file(&mut s, &root.join(name));
+        let doc = s.state().source(s.state().active().unwrap().id()).unwrap().clone();
+        s.state.breakpoints.toggle(&root.join(name), &doc, line);
+    }
+    s.dispatch(Command::Launch { name: "App".into(), debug: true });
+    let args: Vec<String> = s.state().terminal().active().unwrap().program().unwrap().args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let adapter = AutoAdapter::serve(PathBuf::from(args.iter().find_map(|a| a.strip_prefix("--sock-path=")).unwrap()), root.join("app/x.rb"));
+    wait(&mut s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
+    let sent = || {
+        let mut files: Vec<String> = adapter.requests.lock().unwrap().iter().filter(|r| r["command"] == "setBreakpoints")
+            .map(|r| Path::new(r["arguments"]["source"]["path"].as_str().unwrap()).strip_prefix(&root).unwrap().display().to_string()).collect();
+        files.sort();
+        files
+    };
+    assert_eq!(sent(), ["app/x.rb", "bin/worker"]);
+    let tab = s.state().active().unwrap().id();
+    assert!(s.state().has_debug_column(tab), "its mark needs the column");
+    assert_eq!(s.state().debug_marks(tab, 0..10), [(2, DebugMark::Breakpoint { verified: None, conditional: false, enabled: true, muted: true })]);
+    assert_eq!(s.state().debug_mark_tooltip(tab, 2).as_deref(), Some("Breakpoint (not used: Lenz has no debugger for Go yet); click to remove"));
+    s.dispatch(Command::Debug(DebugCommand::Tab(crate::session::DebugTab::Breakpoints)));
+    let listed: Vec<(String, bool)> = s.state().debug_pane().into_iter().filter_map(|r| match r { crate::session::PaneRow::Breakpoint { place, used, .. } => Some((place, used)), _ => None }).collect();
+    assert_eq!(listed.iter().map(|(p, used)| (p.as_str(), *used)).collect::<std::collections::BTreeSet<_>>(), [("app/x.rb:2", true), ("bin/worker:2", true), ("main.go:3", false)].into());
+    s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
+    assert_eq!(s.state().breakpoints().all().len(), 3, "no new one there");
+    s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    assert!(s.state().breakpoints().all().len() == 2 && !s.state().has_debug_column(tab));
+    s.dispatch(Command::StopLaunch);
+    wait(&mut s, "the end", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Ended));
+    assert_eq!(sent(), ["app/x.rb", "bin/worker"], "nor was the removal sent");
+    s.dispatch(Command::StopLaunch);
+    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true })); }
+    settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_is_debugged_only_where_lenz_knows_its_language() {
+    use crate::{navigation::Scope, session::DialogButton};
+    let why = "Lenz cannot tell what language a command runs, so it cannot debug it here";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    std::fs::write(d.path().join(crate::run_config::FILE), "[[configuration]]\nname = \"Dev\"\nkind = \"command\"\nprogram = \"true\"\n").unwrap();
+    let mut s = project_with(d.path(), &[("go.mod", "module x\n"), ("x.py", "def x(): pass\n")], "x.py");
+    wait(&mut s, "the names", |s| s.state().run_selected() == Some("Dev"));
+    assert_eq!((s.disabled(CommandId::DebugSelectedConfiguration), s.disabled(CommandId::RunSelectedConfiguration)), (Some(why), None));
+    assert_eq!((choices(&mut s, Scope::Debug)[0].disabled, choices(&mut s, Scope::Run)[0].disabled), (Some(why), None));
+    s.dispatch(Command::CloseSearchEverywhere);
+    s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
+    assert_eq!((dialog(&s).disabled(DialogButton::Debug).as_deref(), dialog(&s).disabled(DialogButton::Run)), (Some(why), None));
+    s.dispatch(Command::RunDialog(DialogCommand::Press(DialogButton::Cancel)));
+    s.dispatch(Command::Launch { name: "Dev".into(), debug: true });
+    assert!(s.state().messages.iter().any(|m| m.contains(why)) && s.state().terminal().active().is_none());
+    // One Ruby file, and a command may be Ruby's.
+    std::fs::write(d.path().join("a.rb"), "puts 1\n").unwrap();
+    s.rescan();
+    wait(&mut s, "Ruby", |s| s.state().has_ruby());
+    assert_eq!(s.disabled(CommandId::DebugSelectedConfiguration), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn debug_without_a_bundle_or_rdbg_says_what_installs_it_and_starts_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    std::fs::create_dir_all(d.path().join("empty")).unwrap();
+    std::fs::write(d.path().join(crate::run_config::FILE), format!("[[configuration]]\nname = \"X\"\nkind = \"ruby\"\nscript = \"app/x.rb\"\nenv = {{ PATH = \"{}\" }}\n", d.path().join("empty").display())).unwrap();
+    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    s.dispatch(Command::Launch { name: "X".into(), debug: true });
+    assert!(s.state().messages.iter().any(|m| m.contains("Debugging needs Ruby's debug gem: run `gem install debug`")), "{:?}", s.state().messages);
+    assert!(s.state().debug().is_none() && s.state().terminal().active().is_none());
+}
+
+#[test]
+fn nothing_of_ruby_shows_in_a_project_without_it() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
+    std::fs::write(d.path().join(crate::run_config::FILE), "[[configuration]]\nname = \"Dev\"\nkind = \"command\"\nprogram = \"true\"\n").unwrap();
+    let mut s = project_with(d.path(), &[("go.mod", "module x\n"), ("main.go", "package main\n\nfunc main() {}\n"), ("x.py", "def x(): pass\n")], "x.py");
+    let go = d.path().join("main.go");
+    s.dispatch(Command::Open(go.clone()));
+    wait(&mut s, "main.go", |s| s.state().current_source().is_some_and(|d| d.source() == go));
+    wait(&mut s, "the names", |s| s.state().run_selected().is_some());
+    for id in [CommandId::AttachToDebugger, CommandId::ImportRunConfigurations] { assert!(s.state().hidden(id), "{id:?}") }
+    for id in [CommandId::RunCurrentFile, CommandId::DebugCurrentFile] { assert_eq!(s.disabled(id), Some("Lenz cannot run this kind of file yet")) }
+    let mut said: Vec<String> = Vec::new();
+    for group in [crate::actions::CommandGroup::Run, crate::actions::CommandGroup::Debug] {
+        for id in CommandId::ALL.iter().copied().filter(|id| id.group() == group && !s.state().hidden(*id)) {
+            said.push(id.label().to_owned());
+            said.extend(s.disabled(id).map(str::to_owned));
+        }
+    }
+    for scope in [crate::navigation::Scope::Run, crate::navigation::Scope::Debug, crate::navigation::Scope::Configurations] {
+        for r in choices(&mut s, scope) { said.extend([r.label, r.detail, r.disabled.unwrap_or_default().to_owned()]) }
+        s.dispatch(Command::CloseSearchEverywhere);
+    }
+    s.dispatch(Command::LaunchFile { debug: false });
+    s.dispatch(Command::Launch { name: "Nope".into(), debug: false });
+    std::fs::remove_file(d.path().join(crate::run_config::FILE)).unwrap();
+    s.dispatch(Command::OpenRunConfigurationFile);
+    said.push(std::fs::read_to_string(d.path().join(crate::run_config::FILE)).unwrap());
+    said.extend(s.state().messages.iter().cloned());
+    for text in &said {
+        for word in ["Ruby", "Rails", "gem", "rdbg"] { assert!(!text.contains(word), "{word}: {text}") }
+    }
+    // One Ruby file brings them back.
+    std::fs::create_dir_all(d.path().join("lib")).unwrap();
+    std::fs::write(d.path().join("lib/a.rb"), "puts 1\n").unwrap();
+    s.rescan();
+    wait(&mut s, "Ruby", |s| !s.state().hidden(CommandId::AttachToDebugger));
+    assert!(!s.state().hidden(CommandId::ImportRunConfigurations));
 }
 
 #[test]
@@ -748,14 +1044,14 @@ fn rubymine_configurations_are_imported_once_and_the_rest_are_explained() {
     let notice = dialog(&s).notice.clone().unwrap_or_default();
     assert!(notice.starts_with("Added 1 from RubyMine: Apply or OK writes them; left out “remote” (remote debugging"), "{notice}");
     assert_eq!(tree(&s), [(0, "Rake".into()), (1, "migrate".into())]);
-    assert!(crate::run_config::read(d.path()).unwrap().is_empty());
+    assert!(crate::run_config::read(d.path()).unwrap().configurations.is_empty());
     s.dispatch(Command::RunDialog(DialogCommand::Press(crate::session::DialogButton::Ok)));
-    let list = crate::run_config::read(d.path()).unwrap();
-    assert_eq!((list[0].name.as_str(), list[0].target.as_deref()), ("migrate", Some("db:migrate")));
+    let list = crate::run_config::read(d.path()).unwrap().configurations;
+    assert_eq!((list[0].name.as_str(), list[0].text("task")), ("migrate", Some("db:migrate")));
     // The command: again, nothing doubles.
     s.dispatch(Command::ImportRunConfigurations);
     assert!(s.state().messages.iter().last().unwrap().contains("“migrate” (already in .lenz/run.toml)"));
-    assert_eq!(crate::run_config::read(d.path()).unwrap().len(), 1);
+    assert_eq!(crate::run_config::read(d.path()).unwrap().configurations.len(), 1);
 }
 
 #[cfg(target_os = "linux")]
@@ -863,7 +1159,7 @@ fn the_top_bar_runs_the_chosen_configuration_and_its_chooser_lists_them_with_edi
 
 #[test]
 fn a_fields_list_offers_the_apps_environments_and_the_projects_folders_and_sets_the_chosen_one() {
-    use crate::session::{FieldId, FieldInput};
+    use crate::session::FieldInput;
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
     std::fs::create_dir_all(d.path().join("config/environments")).unwrap();
@@ -872,16 +1168,16 @@ fn a_fields_list_offers_the_apps_environments_and_the_projects_folders_and_sets_
     let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT), ("engines/billing/lib/b.rb", "")], "app/x.rb");
     settle(&mut s, |s| s.state().project().is_some_and(|p| p.dirs().any(|d| d == "engines/billing/lib")));
     s.dispatch(Command::RunDialog(DialogCommand::Open(Some("Web".into()))));
-    assert!(matches!(field(&s, FieldId::Cwd).input, FieldInput::Folder));
+    assert!(matches!(field(&s, "cwd").input, FieldInput::Folder));
     // The environments: the usual three, then the app's own.
-    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Environment)));
+    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker("environment")));
     let shown = |s: &Session| dialog(s).picker.as_ref().map(|p| p.shown().into_iter().map(|o| (o.label, o.depth)).collect::<Vec<_>>()).unwrap_or_default();
     assert_eq!(shown(&s).into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["development", "test", "production", "staging"]);
     s.dispatch(Command::RunDialog(DialogCommand::PickerChoose(Some(3))));
-    assert_eq!(field(&s, FieldId::Environment).value, "staging");
+    assert_eq!(field(&s, "environment").value, "staging");
     assert!(dialog(&s).picker.is_none(), "choosing closes the list");
     // The folders: the project first, then its folders as a tree; typing narrows them to paths.
-    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Cwd)));
+    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker("cwd")));
     let rows = shown(&s);
     assert_eq!(rows.first(), Some(&("the project folder".to_owned(), 0)));
     assert!(rows.contains(&("billing".to_owned(), 2)) && rows.contains(&("lib".to_owned(), 3)), "{rows:?}");
@@ -895,10 +1191,10 @@ fn a_fields_list_offers_the_apps_environments_and_the_projects_folders_and_sets_
     s.dispatch(Command::RunDialog(DialogCommand::PickerFilter("billing/l".into())));
     assert_eq!(shown(&s), [("engines/billing/lib".to_owned(), 0)]);
     s.dispatch(Command::RunDialog(DialogCommand::PickerChoose(None)));
-    assert_eq!(field(&s, FieldId::Cwd).value, "engines/billing/lib");
+    assert_eq!(field(&s, "cwd").value, "engines/billing/lib");
     // Anything else done closes an open list.
-    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(FieldId::Cwd)));
-    s.dispatch(Command::RunDialog(DialogCommand::SetField(FieldId::Port, "3001".into())));
+    s.dispatch(Command::RunDialog(DialogCommand::OpenPicker("cwd")));
+    s.dispatch(Command::RunDialog(DialogCommand::SetField("port", "3001".into())));
     assert!(dialog(&s).picker.is_none());
 }
 

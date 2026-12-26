@@ -75,7 +75,7 @@ mod run_debug;
 pub mod debug_text;
 mod run_dialog;
 pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, Picker, RunDialog, TreeRow, menu_rows};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
@@ -2340,8 +2340,8 @@ pub enum Completion {
     PlacesRead { generation: u64, file: PathBuf, from: PathBuf, result: Result<crate::places::Places, crate::places::ReadError> },
     /// The project's saved breakpoints, read with its places.
     BreakpointsRead { generation: u64, file: PathBuf, result: Result<crate::breakpoints::Breakpoints, String> },
-    /// The project's run configurations' names, read when its folder opened.
-    RunConfigurationsRead { generation: u64, names: Vec<String> },
+    /// What the project offers to run, found in its folders, and the list with its file's configurations.
+    RunConfigurationsRead { generation: u64, asked: u64, found: crate::run_config::Found, runs: crate::run_config::Contents },
     /// A save of sequence `seq` was written merged with another window's changes: the places written.
     PlacesMerged { generation: u64, seq: u64, places: crate::places::Places },
     /// Which listed files no longer exist, checked for the project of generation `generation`.
@@ -2635,7 +2635,9 @@ pub struct State {
     /// The configuration the top bar's Run and Debug start, and the project's configurations' names (read when the
     /// folder opens and after the dialog or an import writes them, never while drawing).
     run_selected: Option<String>,
-    run_names: Vec<String>,
+    runs: crate::run_config::Contents,
+    /// What the project offers without its file, found in its folders after each scan.
+    found: Arc<crate::run_config::Found>,
     /// Mute Breakpoints: the debugger skips every breakpoint (kept, shown dimmed) until unmuted; for this run of Lenz.
     breakpoints_muted: bool,
     /// Stops that brought Lenz forward, counted.
@@ -3350,7 +3352,10 @@ impl State {
     /// Whether the host hides command `id` from menus and keys.
     pub fn hidden(&self, id: CommandId) -> bool {
         (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !AI) || self.host.as_ref().is_some_and(|h| h.hides(id))
+            || matches!(id, CommandId::AttachToDebugger | CommandId::ImportRunConfigurations) && self.project.is_some() && !self.has_ruby()
     }
+    /// Whether the project has Ruby in it; what works for Ruby alone shows only then.
+    pub fn has_ruby(&self) -> bool { self.found.has(&crate::run_config::ruby::GROUP) }
     /// Whether AI shows and runs at all: a build that has it, whose AI Features setting is on. Off, every AI command is hidden
     /// and refused, and no tab, mark or status item of Claude Code's shows.
     pub fn ai_on(&self) -> bool { AI && self.settings.ai_features }
@@ -4441,7 +4446,8 @@ impl Session {
                 run_dialog: None,
                 run_selected: None,
                 breakpoints_muted: false,
-                run_names: Vec::new(),
+                runs: Default::default(),
+                found: Default::default(),
                 debug_attention: 0,
                 evaluate_window: None,
                 breakpoints: Default::default(),
@@ -5045,7 +5051,7 @@ impl Session {
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) => match self.state.project.as_ref().and_then(|p| p.relative(&t.source)) {
                     None => Some("Open the file's project folder first"),
-                    Some(rel) if !rel.ends_with(".rb") => Some("Not a Ruby file"),
+                    Some(rel) if !rel.ends_with(".rb") => Some("Lenz cannot create tests for this kind of file yet"),
                     Some(rel) if crate::test_scaffold::is_test_path(&rel) => Some("This file is a test"),
                     Some(_) => None,
                 },
@@ -9456,9 +9462,9 @@ impl Session {
                 if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
                 self.breakpoints_read(file, result)
             }
-            Completion::RunConfigurationsRead { generation, names } => {
+            Completion::RunConfigurationsRead { generation, asked, found, runs } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation { return Effect::default(); }
-                self.run_names_read(names)
+                self.run_configurations_read(asked, found, runs)
             }
             Completion::PlacesRead { generation, file, from, result } => {
                 if self.project_generation.load(Ordering::Relaxed) != generation {
@@ -9539,6 +9545,7 @@ impl Session {
                 self.pump_index();
                 if done {
                     self.rewatch(); // folders the walk found
+                    self.find_run_configurations();
                     self.rescanning = false;
                     if std::mem::take(&mut self.rescan_again) {
                         self.rescan();
@@ -11267,6 +11274,12 @@ impl Session {
         let (seq, saves) = (self.recent_seq, self.recent_saves.clone());
         let places_dir = self.places_dir.clone();
         let saved = self.places_saver.flush();
+        // Nothing of the folder before stays on offer.
+        (self.state.found, self.state.runs, self.state.run_selected) = Default::default();
+        self.launches.last = None;
+        self.test_runs.forget_configuration();
+        self.launches.asked += 1;
+        let asked = self.launches.asked;
         // Discovery is background work: loads of files the user is waiting for go first.
         self.jobs.submit(Priority::Background, move || {
             // Two quick root changes save from two workers: the newer list wins.
@@ -11283,8 +11296,10 @@ impl Session {
             let _ = tx.send_blocking(Completion::PlacesRead { generation, file, from, result });
             let result = crate::breakpoints::Breakpoints::read(&breakpoints, &root);
             let _ = tx.send_blocking(Completion::BreakpointsRead { generation, file: breakpoints, result });
-            let names = crate::run_config::all(&root).0.into_iter().map(|c| c.name).collect();
-            let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, names });
+            // The root alone, until its files are listed.
+            let found = crate::run_config::find(&root, []);
+            let runs = crate::run_config::all(&root, &found).0;
+            let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, asked, found, runs });
             project::scan(&root, generation, &latest, |batch| {
                 let _ = tx.send_blocking(Completion::Scanned { generation, batch });
             });
@@ -11352,13 +11367,13 @@ impl Session {
             S::Run => parts.push("Enter runs".into()),
             S::Configurations => parts.push("Enter chooses what the top bar's Run and Debug start".into()),
             S::Debug => parts.push("Enter debugs".into()),
-            S::Evaluate => parts.push("Type a Ruby expression · Enter evaluates in the selected frame (`,info` runs a debugger command)".into()),
-            S::Watch => parts.push("Type a Ruby expression · Enter watches it".into()),
+            S::Evaluate => parts.push(format!("Type an expression · Enter evaluates in the selected frame{}", self.state.debug.as_ref().map_or("", |d| d.with.hint))),
+            S::Watch => parts.push("Type an expression · Enter watches it".into()),
             S::Attach if n.rows.is_empty() && n.query.is_empty() => parts.push("No Ruby program waits for a debugger: start it with rdbg --open (or RUBY_DEBUG_OPEN=true)".into()),
             S::Attach => parts.push("Enter attaches".into()),
             S::Threads => parts.push("Enter shows the thread's frames; steps then act on it".into()),
             S::HitCount => parts.push("Type a hit count: 5 (the 5th hit only), >= 5, > 5, % 5 (every 5th)".into()),
-            S::Condition => parts.push("Type a Ruby condition · Enter stops only when it is true".into()),
+            S::Condition => parts.push("Type a condition · Enter stops only when it is true".into()),
             S::Logpoint => parts.push("Type a message, {expressions} in braces · Enter prints it instead of stopping".into()),
             _ => {}
         }
@@ -11381,10 +11396,15 @@ impl Session {
         let configurations = match scope {
             navigation::Scope::Run | navigation::Scope::Debug => self.run_configurations(),
             navigation::Scope::Configurations => self.saved_run_configurations(),
-            _ => Vec::new(),
+            _ => Default::default(),
         };
+        let cannot_run = Some("Fix it in .lenz/run.toml first");
+        let undebugged = |c: &crate::run_config::Configuration| (scope == navigation::Scope::Debug).then(|| crate::run_config::for_kind(c.kind, &self.state.found).err()).flatten();
+        // Those that can run, each with its command, then the file's entries Lenz cannot use, each with its reason.
+        let unusable = configurations.broken.into_iter().map(|b| (b.name, b.why));
         let snapshot = Snapshot {
-            runs: configurations.iter().map(|c| c.kind).collect(),
+            runs: configurations.configurations.iter().map(|c| navigation::RunRow { icon: Some(c.kind.icon), disabled: undebugged(c) })
+                .chain(unusable.clone().map(|_| navigation::RunRow { icon: None, disabled: cannot_run })).collect(),
             root: self.state.project.as_ref().map(|p| p.root().to_owned()),
             files: if matches!(scope, navigation::Scope::All | navigation::Scope::Files) { self.state.project.as_ref().map_or_else(Vec::new, Project::entries) } else { Vec::new() },
             symbols: if !query.is_empty() && matches!(scope, navigation::Scope::All | navigation::Scope::Symbols) { self.state.index.snapshot() } else { Vec::new() },
@@ -11393,13 +11413,13 @@ impl Session {
             name_letters: self.state.settings.name_letter_search,
             nearby: self.state.settings.rank_nearby_files,
             choices: match scope {
-                navigation::Scope::Run | navigation::Scope::Debug => configurations.into_iter().map(|c| { let d = c.detail(); (c.name, d) }).collect(),
+                navigation::Scope::Run | navigation::Scope::Debug => configurations.configurations.into_iter().map(|c| { let d = c.detail(); (c.name, d) }).chain(unusable).collect(),
                 // The chosen one says so; the current file's script is Run Current File's, not a choice here.
-                navigation::Scope::Configurations => configurations.into_iter().map(|c| {
+                navigation::Scope::Configurations => configurations.configurations.into_iter().map(|c| {
                     let d = c.detail();
                     let detail = if self.state.run_selected.as_deref() == Some(c.name.as_str()) { format!("selected · {d}") } else { d };
                     (c.name, detail)
-                }).collect(),
+                }).chain(unusable).collect(),
                 navigation::Scope::Condition => self.caret_breakpoint_texts(navigation::BreakpointField::Condition),
                 navigation::Scope::Logpoint => self.caret_breakpoint_texts(navigation::BreakpointField::Log),
                 navigation::Scope::HitCount => self.caret_breakpoint_texts(navigation::BreakpointField::HitCount),

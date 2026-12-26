@@ -56,7 +56,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Show Test Difference | | Lenz Diff on the failed comparison at the caret (else the run's first one) |
 | Show Test Results | | Lists every result, with failures' messages and backtrace frames to open |
 | Next / Previous Test Failure | | Opens the failing line of the next or previous failure |
-| Run Tests for Local Changes | | Runs the changed tests, and the tests of changed Ruby files |
+| Run Tests for Local Changes | | Runs the changed tests, and the tests of changed source files |
 | Run Tests for Branch Changes | | The same, including what the branch changed since its base branch |
 | Open Lenz Diff on Test Value Mismatch | | Setting, on by default: opens Lenz Diff once per run, for its first mismatch |
 
@@ -74,6 +74,14 @@ A whole file runs by its name when no open tab has parsed it: `_spec.rb` is RSpe
 `test/`), `_test.rb` and `test_*.rb` are Minitest. Test support such as `spec_helper.rb`, `rails_helper.rb` and
 `test_helper.rb` is not a test: Run Tests refuses it, and the changes commands skip it. Changed file names may hold
 any characters.
+
+## Test configurations
+
+A [Run Configuration](debugging.md#run-configurations) of RSpec or Minitest is a test run too: started from the top
+bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and Show Test Difference.
+It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Last Configuration repeat
+them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved edits
+is refused like a file's run.
 
 ## How a run starts
 
@@ -96,8 +104,9 @@ environment. See [Language servers](providers.md) for setting it.
 | Rails (executable `bin/rails`) | `bin/rails test path:line` (a group: `path:line:line…`), with `DISABLE_SPRING=1` |
 | Plain Minitest | `[bundle exec] ruby -Itest -Ilib -e <loader> path -- --name /^(?:test_name)$/` |
 
-Running several files (Rerun Failed, changed tests) passes them all to one command; RSpec and Minitest tests run
-separately, and the status says which were left for a second run.
+Running several files (Rerun Failed, changed tests) passes them all to one command. RSpec and Minitest tests, and those
+of different projects, run separately: changed tests run where most of them are, and the status names the rest (`1 test
+file not run with them: engines/billing (RSpec); run it separately`).
 
 ## Results and Show Difference
 
@@ -129,6 +138,6 @@ Results last until Lenz exits; closing a file keeps them. Running one test repla
   a language server.
 - Parallel runners that start several separate Ruby processes (`parallel_tests`) interleave their reports; Rails'
   own `parallelize` is supported.
-- Debugging a test, coverage in the gutter and running on save are not offered.
+- Coverage in the gutter and running on save are not offered. [Debug Test at Caret](debugging.md#debugging) debugs a test.
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20 and Rails 8.1 on Linux. Other versions and native macOS are
   unverified.

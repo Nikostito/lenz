@@ -407,7 +407,7 @@ until it quits. See [Running Ruby tests](testing.md) for runners, results and li
 
 ## Breakpoints and debugging
 
-A Ruby file (and any file with a breakpoint) has one more gutter cell, right of the two change-marker cells and left
+A file in a language Lenz debugs (Ruby now), and any file with a breakpoint, has one more gutter cell, right of the two change-marker cells and left
 of the line number: `●` a breakpoint (faded until its file is loaded), `◆` one with a condition, `○` a disabled one,
 and `➤` where a debugged program is stopped. A click on the cell adds or removes the breakpoint on that line; with the
 caret on a marked line and nothing more specific to report, the status bar says what the mark is (the desktop draws
@@ -426,7 +426,7 @@ Configurations dialog as the desktop's: the tree by kind beside the labelled fie
 chooses an environment, Insert adds, Delete removes, Ctrl+D copies, Enter is OK, Esc Cancel, and Alt+R, Alt+D, Alt+A,
 Alt+I and Alt+O are Run, Debug, Apply, Import from RubyMine and the file; it stacks the tree above the fields in a
 narrow terminal. Ctrl-F8, Shift-F7 and the Alt-Shift F-keys arrive only from terminals that report modifiers on
-function keys; the F10 menu always works. See [Running and debugging Ruby](debugging.md). The Debug window has a
+function keys; the F10 menu always works. See [Running and debugging](debugging.md). The Debug window has a
 row of tabs under its heading: Threads & Variables (the frames beside the variables), Console, Breakpoints and Output,
 the program's terminal (Alt+1…Alt+4; one column below 64 columns, the frames a tab of their own; the Terminal, Run
 and Debug windows take turns at the bottom, switched from the 3-column tool window bar at the left edge from 100

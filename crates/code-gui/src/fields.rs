@@ -25,7 +25,7 @@ impl ReaderView {
                 // A field's open list takes what is typed, to narrow it.
                 if let Some(p) = &d.picker { return Some((p.filter.as_str(), Cursor::at(None, false, &p.filter), PICKER_FIELD)); }
                 let index = d.fields().iter().position(|f| f.id == *id).unwrap_or(0);
-                return Some((d.value(*id), *cursor, index));
+                return Some((d.value(id), *cursor, index));
             }
             Modal::Navigation { caret, .. } => (
                 self.session.state().navigation()?.query.as_str(),

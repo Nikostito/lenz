@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Configuration, Kind, Origin, split_args};
+use super::{COMMAND, Configuration, Kind, Value, from_cwd, normal, ruby, split_args};
 
 /// The largest configuration file read (`.run/*.run.xml`, `.idea/runConfigurations/*.xml`).
 const MAX_FILE: u64 = 1 << 20;
@@ -149,7 +149,7 @@ fn convert(root: &Path, c: roxmltree::Node<'_, '_>) -> Result<Configuration, Str
     let kind = c.attribute("type").unwrap_or_default();
     let s = Settings::of(c);
     let x = |text: &str| expand(root, text);
-    let mut env: Vec<(String, String)> = c.children().filter(|n| n.has_tag_name("envs")).flat_map(|e| e.children())
+    let env: Vec<(String, String)> = c.children().filter(|n| n.has_tag_name("envs")).flat_map(|e| e.children())
         .filter(|n| n.has_tag_name("env")).filter_map(|n| Some((n.attribute("name")?.to_owned(), x(n.attribute("value").unwrap_or_default()))))
         .filter(|(k, _)| !k.is_empty()).collect();
     let words = |text: &str| split_args(&x(text)).map_err(|why| format!("its arguments: {why}"));
@@ -158,22 +158,36 @@ fn convert(root: &Path, c: roxmltree::Node<'_, '_>) -> Result<Configuration, Str
     let mut cwd = s.get("WORK DIR");
     if kind == "ShConfigurationType" { cwd = s.get("SCRIPT_WORKING_DIRECTORY") }
     let cwd = match relative(root, &x(cwd)) {
-        Place::Project => None,
-        Place::Inside(rel) => Some(rel),
-        Place::Outside(_) => return Err("its working folder is outside the project".into()),
+        Where::Project => None,
+        Where::Inside(rel) => Some(rel),
+        Where::Outside(_) => return Err("its working folder is outside the project".into()),
     };
     let name = c.attribute("name").unwrap_or_default().trim().to_owned();
-    let ruby_args = words(&ruby_args)?;
-    let mut config = Configuration { name, env: std::mem::take(&mut env), cwd, ruby_args, origin: Origin::File, ..Configuration::default() };
-    let path_of = |key: &str| match relative(root, &x(s.get(key))) { Place::Project => None, Place::Inside(p) | Place::Outside(p) => Some(p) };
+    let mut ruby_args = words(&ruby_args)?;
+    // A framework's configuration, with the fields given that are not empty.
+    let make = |kind: Kind, own: Vec<(&'static str, Option<String>)>, args: Vec<String>| {
+        let mut c = Configuration::new(name.clone(), kind);
+        c.values.extend(own.into_iter().filter_map(|(key, v)| Some((key, Value::Text(v.filter(|v| !v.is_empty())?)))));
+        c.args = args;
+        c
+    };
+    // A path as Lenz has it: read from the configuration's folder.
+    let path_of = |key: &str| {
+        let given = x(s.get(key));
+        if given.trim().is_empty() { return None }
+        match relative(root, &given) {
+            Where::Project => Some(from_cwd(cwd.as_deref(), "")).filter(|p| !p.is_empty()),
+            Where::Inside(p) => Some(from_cwd(cwd.as_deref(), &p)).filter(|p| !p.is_empty()),
+            Where::Outside(p) => Some(p),
+        }
+    };
     let text = |key: &str| Some(x(s.get(key))).filter(|v| !v.is_empty());
-    match kind {
+    let mut config = match kind {
         "RailsRunConfigurationType" => {
-            config.kind = Kind::RailsServer;
-            config.args = words(s.get("SCRIPT_ARGS"))?;
-            config.host = text("IP");
-            config.port = match s.get("PORT") { "" => None, p => Some(p.parse().map_err(|_| format!("its port {p} is not a number"))?) };
-            config.environment = text("ENVIRONMENT_TYPE");
+            let mut c = make(&ruby::RAILS_SERVER, vec![("host", text("IP")), ("environment", text("ENVIRONMENT_TYPE"))], words(s.get("SCRIPT_ARGS"))?);
+            let port = s.get("PORT");
+            if !port.is_empty() { c = c.with("port", Value::Number(port.parse().map_err(|_| format!("its port {port} is not a number"))?)) }
+            c
         }
         "IrbRunConfigurationType" => {
             let script = s.get("SCRIPT_PATH");
@@ -181,75 +195,71 @@ fn convert(root: &Path, c: roxmltree::Node<'_, '_>) -> Result<Configuration, Str
             if s.get("CONSOLE_TYPE") == "RAILS" || s.get("IS_RAILS_CONSOLE") == "true" || script.ends_with("/rails") {
                 if args.first().is_some_and(|a| a == "console" || a == "c") { args.remove(0); }
                 // The old form named the environment alone: `console development`.
-                if let [env] = args.as_slice() && !env.starts_with('-') { config.environment = Some(env.clone()); args.clear(); }
-                config.kind = Kind::RailsConsole;
+                let mut environment = None;
+                if let [env] = args.as_slice() && !env.starts_with('-') { environment = Some(env.clone()); args.clear(); }
+                make(&ruby::RAILS_CONSOLE, vec![("environment", environment)], args)
             } else {
-                config.kind = Kind::Command;
-                config.target = Some("irb".into());
+                make(&COMMAND, vec![("program", Some("irb".into()))], args)
             }
-            config.args = args;
         }
         "RubyRunConfigurationType" => {
-            config.kind = Kind::Ruby;
-            config.target = Some(path_of("SCRIPT_PATH").ok_or("it names no script")?);
-            config.args = words(s.get("SCRIPT_ARGS"))?;
+            let script = path_of("SCRIPT_PATH").ok_or("it names no script")?;
+            make(&ruby::RUBY, vec![("script", Some(script))], words(s.get("SCRIPT_ARGS"))?)
         }
         "RakeRunConfigurationType" => {
             let task = s.get("RAKE_TASK_NAME");
             if task.is_empty() { return Err("it names no task".into()) }
             let task_args = x(s.get("RAKE_TASK_ARGS"));
-            config.kind = Kind::Rake;
-            config.target = Some(if task_args.is_empty() { task.to_owned() } else { format!("{task}[{task_args}]") });
-            for (key, flag) in [("RAKE_TASK_OPTION_TRACE", "--trace"), ("RAKE_TASK_OPTION_DRYRUN", "--dry-run"), ("RAKE_TASK_OPTION_PREREQS", "--prereqs")] {
-                if s.get(key) == "true" { config.args.push(flag.to_owned()) }
-            }
+            let task = if task_args.is_empty() { task.to_owned() } else { format!("{task}[{task_args}]") };
+            let flags = [("RAKE_TASK_OPTION_TRACE", "--trace"), ("RAKE_TASK_OPTION_DRYRUN", "--dry-run"), ("RAKE_TASK_OPTION_PREREQS", "--prereqs")];
+            make(&ruby::RAKE, vec![("task", Some(task))], flags.iter().filter(|(key, _)| s.get(key) == "true").map(|(_, flag)| (*flag).to_owned()).collect())
         }
         "RSpecRunConfigurationType" => {
             let one = s.get("TEST_TEST_TYPE") == "TEST_SCRIPT";
-            config.kind = Kind::Rspec;
-            config.target = path_of(if one { "TEST_SCRIPT_PATH" } else { "TESTS_FOLDER_PATH" });
-            if one && config.target.is_none() { return Err("it names no spec file".into()) }
+            let path = path_of(if one { "TEST_SCRIPT_PATH" } else { "TESTS_FOLDER_PATH" });
+            if one && path.is_none() { return Err("it names no spec file".into()) }
             let mask = s.get("TEST_FILE_MASK");
-            if !one && !mask.is_empty() && mask != "**/*_spec.rb" { config.args.extend(["--pattern".to_owned(), mask.to_owned()]) }
-            config.args.extend(words(s.get("SPEC_ARGS"))?);
-            config.example = text("SPEC_EXAMPLE_NAME");
+            let mut args = Vec::new();
+            if !one && !mask.is_empty() && mask != "**/*_spec.rb" { args.extend(["--pattern".to_owned(), mask.to_owned()]) }
+            args.extend(words(s.get("SPEC_ARGS"))?);
+            make(&ruby::RSPEC, vec![("path", path), ("test", text("SPEC_EXAMPLE_NAME"))], args)
         }
         "TestUnitRunConfigurationType" => {
             let one = s.get("TEST_TEST_TYPE") == "TEST_SCRIPT";
-            config.kind = Kind::Minitest;
-            config.target = path_of(if one { "TEST_SCRIPT_PATH" } else { "TESTS_FOLDER_PATH" });
-            if one && config.target.is_none() { return Err("it names no test file".into()) }
-            if !crate::preferences::runnable(&root.join("bin/rails")) && !config.target.as_deref().is_some_and(|t| root.join(t).is_file()) {
+            let path = path_of(if one { "TEST_SCRIPT_PATH" } else { "TESTS_FOLDER_PATH" });
+            if one && path.is_none() { return Err("it names no test file".into()) }
+            let from = cwd.as_ref().map_or_else(|| root.to_path_buf(), |c| root.join(c));
+            if super::nearest(&from, root, |d| crate::preferences::runnable(&d.join("bin/rails"))).is_none() && !path.as_deref().is_some_and(|t| from.join(t).is_file()) {
                 return Err("a folder of tests outside a Rails app: use Run Tests in Directory".into());
             }
             // `-Itest` is what Lenz passes itself outside Rails; Rails loads its own.
-            config.ruby_args.retain(|a| a != "-Itest");
-            config.example = text("TEST_METHOD_NAME");
-            config.args = words(s.get("RUNNER_OPTIONS"))?;
+            ruby_args.retain(|a| a != "-Itest");
+            make(&ruby::MINITEST, vec![("path", path), ("test", text("TEST_METHOD_NAME"))], words(s.get("RUNNER_OPTIONS"))?)
         }
         "ShConfigurationType" => {
             let interpreter = x(s.get("INTERPRETER_PATH"));
             let script_text = s.get("SCRIPT_TEXT");
-            config.kind = Kind::Command;
             if s.get("EXECUTE_SCRIPT_FILE") != "true" && !script_text.is_empty() {
-                config.target = Some(if interpreter.is_empty() { "sh".to_owned() } else { interpreter });
-                config.args = vec!["-c".to_owned(), x(script_text)];
+                let shell = if interpreter.is_empty() { "sh".to_owned() } else { interpreter };
+                make(&COMMAND, vec![("program", Some(shell))], vec!["-c".to_owned(), x(script_text)])
             } else {
                 let script = match relative(root, &x(s.get("SCRIPT_PATH"))) {
-                    Place::Project => return Err("it names no script".into()),
+                    Where::Project => return Err("it names no script".into()),
                     // A bare name would be looked up on PATH.
-                    Place::Inside(p) if !p.contains('/') => format!("./{p}"),
-                    Place::Inside(p) | Place::Outside(p) => p,
+                    Where::Inside(p) => {
+                        let p = from_cwd(cwd.as_deref(), &p);
+                        if p.contains('/') { p } else { format!("./{p}") }
+                    }
+                    Where::Outside(p) => p,
                 };
                 let options = words(s.get("SCRIPT_OPTIONS"))?;
                 if interpreter.is_empty() {
-                    config.target = Some(script);
-                    config.args = options;
+                    make(&COMMAND, vec![("program", Some(script))], options)
                 } else {
-                    config.args = words(s.get("INTERPRETER_OPTIONS"))?;
-                    config.args.push(script);
-                    config.args.extend(options);
-                    config.target = Some(interpreter);
+                    let mut args = words(s.get("INTERPRETER_OPTIONS"))?;
+                    args.push(script);
+                    args.extend(options);
+                    make(&COMMAND, vec![("program", Some(interpreter))], args)
                 }
             }
         }
@@ -258,12 +268,18 @@ fn convert(root: &Path, c: roxmltree::Node<'_, '_>) -> Result<Configuration, Str
         }
         "" => return Err("it has no type".into()),
         t => return Err(format!("RubyMine's {} configurations have no Lenz counterpart", t.trim_end_matches("ConfigurationType").trim_end_matches("RunConfigurationType"))),
+    };
+    config.env = env;
+    config.cwd = cwd;
+    if !ruby_args.is_empty() {
+        // `irb` alone is a Command here, which has no field for them.
+        if config.kind == &COMMAND { config.env.push(("RUBYOPT".into(), ruby_args.join(" "))) } else { config = config.with("ruby_args", Value::List(ruby_args)) }
     }
     config.check().map_err(str::to_owned)?;
     Ok(config)
 }
 
-enum Place {
+enum Where {
     /// The project folder itself (or nothing given).
     Project,
     Inside(String),
@@ -271,19 +287,16 @@ enum Place {
 }
 
 /// `path` relative to the project when inside it.
-fn relative(root: &Path, path: &str) -> Place {
+fn relative(root: &Path, path: &str) -> Where {
     let path = path.trim();
-    if path.is_empty() { return Place::Project }
+    if path.is_empty() { return Where::Project }
     let p = Path::new(path);
     let p = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
-    let normal: PathBuf = p.components().fold(PathBuf::new(), |mut acc, c| {
-        match c { std::path::Component::ParentDir => { acc.pop(); } std::path::Component::CurDir => {} c => acc.push(c) }
-        acc
-    });
+    let normal = normal(&p);
     match normal.strip_prefix(root) {
-        Ok(rel) if rel.as_os_str().is_empty() => Place::Project,
-        Ok(rel) => Place::Inside(rel.to_string_lossy().into_owned()),
-        Err(_) => Place::Outside(normal.to_string_lossy().into_owned()),
+        Ok(rel) if rel.as_os_str().is_empty() => Where::Project,
+        Ok(rel) => Where::Inside(rel.to_string_lossy().into_owned()),
+        Err(_) => Where::Outside(normal.to_string_lossy().into_owned()),
     }
 }
 

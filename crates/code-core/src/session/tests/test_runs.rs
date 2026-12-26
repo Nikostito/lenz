@@ -228,6 +228,169 @@ fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
 }
 
 #[test]
+fn changed_tests_of_two_projects_run_in_the_larger_one_and_the_rest_is_named() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    for p in ["a", "b"] { crate::test_run::fake_rspec(&root.join(p), &[], true, ""); }
+    let files = [("a/Gemfile", "\n"), ("a/spec/x_spec.rb", SPEC), ("a/spec/y_spec.rb", SPEC), ("b/Gemfile", "\n"), ("b/spec/z_spec.rb", SPEC)];
+    let mut s = project_with(&root, &files, "b/spec/z_spec.rb");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"]);
+    for (file, text) in files.iter().filter(|(f, _)| f.ends_with(".rb")) { std::fs::write(root.join(file), format!("{text}\n")).unwrap(); }
+    s.dispatch(Command::RunChangedTests { branch: false });
+    settle(&mut s, |s| s.state().test_results().running());
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(std::fs::read_to_string(root.join("a/args")).unwrap(), format!("spec/x_spec.rb\nspec/y_spec.rb\ncwd={}\n", root.join("a").display()));
+    assert!(!root.join("b/args").exists());
+    assert!(s.state().messages.iter().any(|m| m == "1 test file not run with them: b (RSpec); run it separately"), "{:?}", s.state().messages);
+}
+
+/// A project whose `.lenz/run.toml` has the test configuration “Api” and the program “Wait”, with a stand-in
+/// `bin/rspec` and, for Debug, a stand-in `rdbg` that runs the command it is given.
+fn project_with_test_configuration(root: &Path) -> Session {
+    use std::os::unix::fs::PermissionsExt;
+    fake_rspec(root);
+    std::fs::create_dir_all(root.join("tools")).unwrap();
+    std::fs::write(root.join("tools/rdbg"), "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(root.join("tools/rdbg"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(root.join(".lenz")).unwrap();
+    let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
+    std::fs::write(root.join(crate::run_config::FILE), format!("[[configuration]]\nname = \"Api\"\nkind = \"rspec\"\npath = \"spec/api_spec.rb\"\nargs = [\"--seed\", \"1\"]\nenv = {{ X = \"1\", PATH = \"{path}\" }}\n\n\
+        [[configuration]]\nname = \"Wait\"\nkind = \"command\"\nprogram = \"sleep\"\nargs = [\"30\"]\n")).unwrap();
+    let mut s = project_with(root, &[("spec/api_spec.rb", SPEC), ("spec/other_spec.rb", "RSpec.describe \"Other\" do\nend\n")], "spec/api_spec.rb");
+    settle(&mut s, |s| s.state().run_selected() == Some("Api"));
+    s
+}
+
+/// The variable `name` of the program in the active terminal tab.
+fn variable(s: &Session, name: &str) -> Option<String> {
+    s.state().terminal().active()?.program()?.env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.to_string_lossy().into_owned())
+}
+
+fn confirm_stop(s: &mut Session) {
+    if let Some(p) = s.state().terminal().prompt() { let ticket = p.ticket; s.dispatch(Command::Terminal(crate::terminal::Command::Confirm { ticket, accept: true })); }
+}
+
+#[test]
+fn a_test_configuration_runs_as_the_buttons_do_with_its_own_arguments() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    let ran = |s: &mut Session| {
+        settle(s, |s| !s.state().test_results().running());
+        let args = std::fs::read_to_string(root.join("args")).unwrap();
+        std::fs::remove_file(root.join("args")).unwrap();
+        args.lines().filter(|l| !l.starts_with("cwd=")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let own = ["spec/api_spec.rb", "--seed", "1"];
+
+    s.dispatch(Command::LaunchSelected { debug: false });
+    assert_eq!(marks(&s), [(2, '●'), (3, '●'), (7, '●')]);
+    // One run at a time, however it is started.
+    s.dispatch(Command::Launch { name: "Api".into(), debug: false });
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Run Tests: A test run is in progress"));
+    assert_eq!(ran(&mut s), own);
+    assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (7, '✓')]);
+    assert_eq!((s.disabled(CommandId::ShowTestDifference), s.state().run_selected()), (None, Some("Api")));
+    assert_eq!((s.state().terminal().active().unwrap().label(), variable(&s, "X").as_deref()), ("Api", Some("1")));
+    assert!(s.state().messages.iter().any(|m| m.contains("Api: 1 passed, 1 failed")), "{:?}", s.state().messages);
+
+    for again in [Command::RerunTests { failed: false }, Command::Relaunch] {
+        s.dispatch(again);
+        assert_eq!((ran(&mut s), variable(&s, "X").as_deref()), (own.map(str::to_owned).to_vec(), Some("1")));
+    }
+    // The failed tests, and the button beside one, run without the configuration's own settings.
+    for command in [Command::RerunTests { failed: true }, Command::RunTests(RunScope::Line(3))] {
+        s.dispatch(command);
+        assert_eq!((ran(&mut s), variable(&s, "X")), (vec!["spec/api_spec.rb:4".to_owned()], None));
+    }
+    // The run widget's choice is still what Rerun Last Configuration runs.
+    s.dispatch(Command::Relaunch);
+    assert_eq!(ran(&mut s), own);
+
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..0, text: "\n".into() }], kind: crate::text::EditKind::Paste });
+    s.dispatch(Command::Launch { name: "Api".into(), debug: false });
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Run Tests: Save api_spec.rb first"));
+    assert!(!s.state().test_results().running() && !root.join("args").exists());
+}
+
+#[test]
+fn a_test_configuration_runs_beside_a_program_and_stop_ends_the_chosen_one() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    std::fs::write(root.join("bin/rspec"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+    s.dispatch(Command::Launch { name: "Wait".into(), debug: false });
+    s.dispatch(Command::Launch { name: "Api".into(), debug: false });
+    assert!(s.state().test_results().running(), "{:?}", s.state().messages);
+    s.dispatch(Command::Launch { name: "Api".into(), debug: true });
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Run Tests: A test run is in progress"));
+    settle(&mut s, |s| s.state().terminal().tabs().iter().filter(|t| t.running()).count() == 2);
+    s.dispatch(Command::StopLaunch);
+    confirm_stop(&mut s);
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(s.disabled(CommandId::StopLaunch), None, "the program goes on");
+    // Debugging the tests would take the one debugger's place beside a running program.
+    s.dispatch(Command::Launch { name: "Api".into(), debug: true });
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Wait is still running; stop it first"));
+    s.dispatch(Command::StopLaunch);
+    confirm_stop(&mut s);
+    settle(&mut s, |s| s.disabled(CommandId::StopLaunch).is_some());
+    // With no program, Stop is the test run's.
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| s.state().terminal().active().is_some_and(|t| t.running()));
+    assert_eq!(s.disabled(CommandId::StopLaunch), None);
+    s.dispatch(Command::StopLaunch);
+    confirm_stop(&mut s);
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(s.disabled(CommandId::StopLaunch), Some("Nothing is running"));
+}
+
+#[test]
+fn a_configuration_is_not_run_again_in_another_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root.join("one"));
+    s.dispatch(Command::LaunchSelected { debug: false });
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!((s.disabled(CommandId::Relaunch), s.disabled(CommandId::RerunTests)), (None, None));
+    std::fs::create_dir_all(root.join("two")).unwrap();
+    s.dispatch(Command::OpenRoot(root.join("two")));
+    assert_eq!((s.disabled(CommandId::Relaunch), s.disabled(CommandId::RerunTests)), (Some("Nothing was run yet"), Some("No test run yet")));
+}
+
+#[test]
+fn debugging_a_test_configuration_runs_the_same_command_under_the_debugger() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = project_with_test_configuration(&root);
+    s.dispatch(Command::LaunchSelected { debug: true });
+    assert!(s.state().debug().is_some(), "{:?}", s.state().messages);
+    let program = s.state().terminal().active().unwrap().program().unwrap().clone();
+    let args: Vec<String> = program.args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    assert_eq!((&*program.program.to_string_lossy(), &args[args.len() - 5..]), ("rdbg", &["--", &*root.join("bin/rspec").to_string_lossy(), "spec/api_spec.rb", "--seed", "1"].map(str::to_owned)[..]));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert_eq!(marks(&s), [(2, '✗'), (3, '✗'), (7, '✓')]);
+}
+
+#[test]
+fn a_file_lenz_cannot_test_says_so_without_naming_a_language() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("main.go", "package main\n\nfunc main() {}\n")], "app/x.rb");
+    assert_eq!((s.disabled(CommandId::RunTestAtCaret), s.disabled(CommandId::RunTestsInFile)), (Some("No tests in this file"), None));
+    s.dispatch(Command::OpenRetained(root.join("main.go")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "main.go") && s.state().current_source().is_some());
+    for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::DebugTestAtCaret] { assert_eq!(s.disabled(id), Some("Lenz has no test runner for this kind of file yet"), "{id:?}") }
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
+    assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
+}
+
+#[test]
 fn branch_changes_run_the_tests_of_what_the_branch_changed_since_its_base() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("proj");
@@ -392,7 +555,7 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     s.dispatch(command);
     settle(&mut s, |s| !s.state().test_results().running());
     assert!(args().ends_with(&format!("spec/api_spec.rb\ncwd={}\n", root.display())), "{}", args());
-    for (selected, why) in [("notes.txt", Some("Not a Ruby file")), ("spec", None), ("gone.rb", Some("Highlight a Ruby file or a folder in the explorer"))] {
+    for (selected, why) in [("notes.txt", Some("Lenz has no test runner for this kind of file yet")), ("spec", None), ("gone.rb", Some("Highlight a file or a folder in the explorer"))] {
         s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some(selected.into()), top: None }));
         assert_eq!(s.disabled(CommandId::RunExplorerTests), why, "{selected}");
     }

@@ -2,28 +2,19 @@
 //! tree of configurations by kind with its +, − and copy tools on the left, the selected one's labelled fields on the
 //! right, and Run, Debug, Cancel, Apply and OK. The caret of the focused field is the only state kept here.
 use super::*;
-use code_core::run_config::Kind;
-use code_core::session::{DialogButton, DialogCommand, FieldId, FieldInput, FieldView, TreeRow};
+use code_core::run_config::{Icon, Kind, NAME};
+use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, TreeRow, menu_rows};
 use lenz_content::field_edit::Cursor;
 
-/// A kind's icon, wherever its configurations are listed.
-pub(super) fn kind_icon(kind: Kind) -> char {
+/// The icon of a framework, wherever its configurations are listed.
+pub(super) fn run_icon(icon: Icon) -> char {
     use lenz_gpui::icons as glyphs;
-    match kind {
-        Kind::RailsServer => glyphs::SERVER,
-        Kind::RailsConsole | Kind::Command => glyphs::TERMINAL,
-        Kind::Rake => glyphs::RUN_ALL,
-        Kind::Ruby => glyphs::FILE_CODE,
-        Kind::Rspec | Kind::Minitest => glyphs::PASS,
-    }
-}
-
-/// The fields in their groups, a little apart: the name; what runs; how it runs.
-fn field_group(id: FieldId) -> u8 {
-    match id {
-        FieldId::Name => 0,
-        FieldId::Target | FieldId::Host | FieldId::Port | FieldId::Example | FieldId::Args => 1,
-        FieldId::Environment | FieldId::Env | FieldId::RubyArgs | FieldId::Cwd => 2,
+    match icon {
+        Icon::Server => glyphs::SERVER,
+        Icon::Terminal => glyphs::TERMINAL,
+        Icon::Task => glyphs::RUN_ALL,
+        Icon::File => glyphs::FILE_CODE,
+        Icon::Tests => glyphs::PASS,
     }
 }
 
@@ -62,16 +53,17 @@ pub(super) struct RunDialogLayout {
     pub fields: Vec<FieldSlot>,
     pub buttons: Vec<(Bounds<Pixels>, DialogButton, Option<String>)>,
     pub links: Vec<(Bounds<Pixels>, Link)>,
-    pub kinds: Vec<(Bounds<Pixels>, Kind)>,
+    pub menu: Option<MenuLayout>,
     /// A field's open list: its box, its filter row (folders), and its rows (row, index among those shown).
     pub picker: Option<PickerLayout>,
     heading: Option<(f32, f32, Kind)>,
+    /// In place of the fields of an entry Lenz cannot use: where, its name, and why, in lines.
+    pub broken: Option<(Bounds<Pixels>, String, Vec<String>)>,
     /// What it runs, in its strip under the fields.
     command_line: Option<(Bounds<Pixels>, String)>,
     status: Option<(f32, f32, String, bool)>,
     focus: RunFocus,
     cursor: Cursor,
-    adding: Option<usize>,
     char_w: f32,
     /// The code font's advance, for the command line.
     code_w: f32,
@@ -79,6 +71,16 @@ pub(super) struct RunDialogLayout {
     label_w: f32,
     /// Fields above and below the shown ones.
     pub hidden: (usize, usize),
+}
+
+/// The menu of +, laid out: the rows in view.
+pub(super) struct MenuLayout {
+    pub bounds: Bounds<Pixels>,
+    pub headings: Vec<(Bounds<Pixels>, &'static str)>,
+    /// Each row's choice and its index.
+    pub rows: Vec<(Bounds<Pixels>, usize, Choice)>,
+    /// The highlighted one.
+    pub at: usize,
 }
 
 /// A field's open list, laid out.
@@ -108,7 +110,7 @@ impl ReaderView {
         let open = self.session.state().run_dialog().is_some();
         match (open, &self.modal) {
             (true, None) => {
-                let focus = if self.session.state().run_dialog().is_some_and(|d| d.selected().is_some()) { RunFocus::Field(FieldId::Name) } else { RunFocus::Tree };
+                let focus = if self.session.state().run_dialog().is_some_and(|d| d.kind().is_some()) { RunFocus::Field(NAME.key) } else { RunFocus::Tree };
                 let cursor = self.run_field_cursor(focus, true);
                 self.modal = Some(Modal::RunDialog { focus, cursor, adding: None, scroll: 0 });
             }
@@ -171,6 +173,7 @@ impl ReaderView {
         // Text buttons: their words, not their boxes, start at the edge.
         let mut left = x + pad - 10.0 * k;
         for (label, link) in [("Import from RubyMine…", Link::Import), ("Open run.toml", Link::OpenFile)] {
+            if link == Link::Import && !d.offers_import() { continue }
             let lw = self.ui.width(label, size, false) + 20.0 * k;
             if left + lw > right - 16.0 * k { break }
             links.push((rect(left, footer_y, lw, button_h), link));
@@ -183,7 +186,7 @@ impl ReaderView {
         let tree_w = if w < 560.0 * k { (w * 0.38).max(0.0) } else { (w * 0.3).clamp(200.0 * k, 300.0 * k) };
         let tool = 26.0 * k;
         let tools: Vec<_> = [Tool::Add, Tool::Remove, Tool::Copy].iter().enumerate().map(|(i, t)| {
-            let enabled = *t == Tool::Add || d.selected().is_some();
+            let enabled = match t { Tool::Add => true, Tool::Remove => d.selected().is_some(), Tool::Copy => d.kind().is_some() };
             (fit(rect(x + pad + i as f32 * (tool + 2.0 * k), body_y, tool, tool)), *t, enabled)
         }).collect();
         let tree_pane = fit(rect(x, body_y + tool + 8.0 * k, tree_w, (body_bottom - body_y - tool - 8.0 * k).max(0.0)));
@@ -207,6 +210,12 @@ impl ReaderView {
         let fx = x + tree_w + pad;
         let fw = (x + w - pad - fx).max(0.0);
         let heading = d.kind().map(|k| (fx, body_y + (tool - lh) / 2.0, k));
+        let broken = d.broken().map(|why| {
+            let lines = self.wrap_prose(why, fw);
+            let link = "Open run.toml";
+            links.push((fit(rect(fx - 10.0 * k, body_y + tool + 20.0 * k + lines.len() as f32 * lh, self.ui.width(link, size, false) + 20.0 * k, button_h)), Link::OpenFile));
+            (rect(fx, body_y + (tool - lh) / 2.0, fw, lh), d.value(NAME.key).to_owned(), lines)
+        });
         let mut views = d.fields();
         // As wide as the longest label, so that none is cut while there is room.
         let longest = views.iter().map(|v| self.ui.width(v.label, size, false)).fold(0.0, f32::max);
@@ -220,7 +229,7 @@ impl ReaderView {
         let row = |v: &FieldView| field_h + 8.0 * k + if v.error.is_some() { lh } else { 0.0 };
         let total = views.len();
         // The groups stand apart only where every field fits with the gaps.
-        let groups = views.windows(2).filter(|v| field_group(v[0].id) != field_group(v[1].id)).count() as f32;
+        let groups = views.windows(2).filter(|v| v[0].part != v[1].part).count() as f32;
         let gap = if views.iter().map(row).sum::<f32>() + groups * 12.0 * k <= fields_h { 12.0 * k } else { 0.0 };
         let focused = views.iter().position(|v| focus == RunFocus::Field(v.id)).unwrap_or(0);
         let mut first = scroll.min(focused).min(views.len().saturating_sub(1));
@@ -228,12 +237,12 @@ impl ReaderView {
         let mut fields = Vec::new();
         let mut fy = fields_top;
         let mut shown_to = first;
-        let mut group = views.get(first).map(|v| field_group(v.id));
+        let mut group = views.get(first).map(|v| v.part);
         for v in views.drain(..).skip(first) {
-            if group != Some(field_group(v.id)) { fy += gap; group = Some(field_group(v.id)); }
+            if group != Some(v.part) { fy += gap; group = Some(v.part); }
             if fy + row(&v) > fields_top + fields_h + 0.5 && !fields.is_empty() { break }
             // A port is five digits.
-            let field_w = if v.id == FieldId::Port { (fw - label_w).min(120.0 * k) } else { fw - label_w };
+            let field_w = if v.narrow { (fw - label_w).min(120.0 * k) } else { fw - label_w };
             let field = fit(rect(fx + label_w, fy, field_w, field_h));
             let choice = (!matches!(v.input, FieldInput::Text)).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
             fy += row(&v);
@@ -243,10 +252,20 @@ impl ReaderView {
         let command_line = d.command_line().map(|c| (fit(rect(fx, body_bottom - 12.0 * k - strip_h, fw, strip_h)), c));
         let status = d.error.clone().map(|e| (e, true)).or_else(|| d.notice.clone().map(|n| (n, false)))
             .map(|(t, e)| (fx, body_bottom - 12.0 * k - if command_line.is_some() { strip_h + 6.0 * k } else { 0.0 } - lh, t, e));
-        let kinds = match adding {
-            Some(_) => Kind::ALL.iter().enumerate().map(|(i, k)| (fit(rect(x + pad, body_y + tool + 4.0 + i as f32 * row_h, (tree_w - pad).max(180.0), row_h)), *k)).collect(),
-            None => Vec::new(),
-        };
+        // The menu of +, under it, as far down as the dialog goes.
+        let menu = adding.map(|at| {
+            let (choices, edge) = (d.choices(), 4.0 * k);
+            let top = body_y + tool + edge;
+            let widest = choices.iter().map(|c| self.ui.width(&c.label(), size, false)).fold(0.0, f32::max);
+            let mw = (widest + 55.0 * k).max(180.0 * k).min(w - 2.0 * pad);
+            let room = ((y + h - pad - top - 2.0 * edge) / row_h).max(1.0) as usize;
+            let (mut headings, mut rows) = (Vec::new(), Vec::new());
+            for (i, r) in menu_rows(&choices, at, room).into_iter().enumerate() {
+                let b = fit(rect(x + pad, top + edge + i as f32 * row_h, mw, row_h));
+                match r { Err(heading) => headings.push((b, heading)), Ok(i) => rows.push((b, i, choices[i].clone())) }
+            }
+            MenuLayout { bounds: fit(rect(x + pad, top, mw, (headings.len() + rows.len()) as f32 * row_h + 2.0 * edge)), headings, rows, at }
+        });
         // A field's open list, under it (over it where the dialog's bottom is near), ten rows at most.
         let picker = d.picker.as_ref().and_then(|p| {
             let slot = fields.iter().find(|s| s.view.id == p.field)?;
@@ -259,16 +278,27 @@ impl ReaderView {
             let top = if below + h <= y + h_total(h, y, &bounds) { below } else { (sy - 4.0 * k - h).max(y) };
             let first = p.at.saturating_sub(visible - 1);
             let rows = shown.into_iter().enumerate().skip(first).take(visible).map(|(i, o)| (rect(sx, top + 4.0 * k + filter_h + (i - first) as f32 * row_h, sw, row_h), i, o)).collect();
-            Some(PickerLayout { bounds: rect(sx, top, sw, h), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, top + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, filter_text: p.filter.clone(), folders: p.field == FieldId::Cwd })
+            Some(PickerLayout { bounds: rect(sx, top, sw, h), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, top + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, filter_text: p.filter.clone(), folders: matches!(slot.view.input, FieldInput::Folder) })
         });
         Some(RunDialogLayout {
-            bounds, tree_pane, tree, tools, fields, buttons, links, kinds, picker, heading, command_line, status, focus, cursor, adding,
+            bounds, tree_pane, tree, tools, fields, buttons, links, menu, picker, heading, broken, command_line, status, focus, cursor,
             char_w: cw, code_w: self.char_w.max(1.0), pad, label_w, hidden: (first, total.saturating_sub(shown_to)),
         })
     }
 
     fn run_dialog(&mut self, command: DialogCommand, cx: &mut Context<Self>) {
         self.dispatch(Command::RunDialog(command), cx);
+    }
+
+    /// The rows of the menu of +.
+    fn run_choices(&self) -> Vec<Choice> {
+        self.session.state().run_dialog().map(|d| d.choices()).unwrap_or_default()
+    }
+
+    /// Add a configuration of the menu's `choice`, its name ready to type.
+    fn run_add(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.run_dialog(DialogCommand::Add { kind: choice.kind, folder: choice.folder }, cx);
+        self.run_focus(RunFocus::Field(NAME.key));
     }
 
     /// Move the keys to `focus`, its text selected.
@@ -288,8 +318,8 @@ impl ReaderView {
             let set = |v: &mut Self, at: Option<usize>| if let Some(Modal::RunDialog { adding, .. }) = &mut v.modal { *adding = at };
             match key {
                 "up" => set(self, Some(at.saturating_sub(1))),
-                "down" => set(self, Some((at + 1).min(Kind::ALL.len() - 1))),
-                "enter" => { set(self, None); self.run_dialog(DialogCommand::Add(Kind::ALL[at]), cx); self.run_focus(RunFocus::Field(FieldId::Name)); }
+                "down" => set(self, Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
+                "enter" => { set(self, None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice, cx) } }
                 "escape" => set(self, None),
                 _ => {}
             }
@@ -325,7 +355,7 @@ impl ReaderView {
             }
             "insert" if k.modifiers.alt => { if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = Some(0) } cx.notify(); return true }
             "n" if ctrl => { if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = Some(0) } cx.notify(); return true }
-            "d" if ctrl => { self.run_dialog(DialogCommand::Copy, cx); self.run_focus(RunFocus::Field(FieldId::Name)); return true }
+            "d" if ctrl => { self.run_dialog(DialogCommand::Copy, cx); self.run_focus(RunFocus::Field(NAME.key)); return true }
             _ => {}
         }
         match focus {
@@ -371,10 +401,12 @@ impl ReaderView {
     /// A click in the dialog: true when it was there.
     pub(super) fn run_dialog_click(&mut self, point: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.run_dialog_layout() else { return false };
-        if l.adding.is_some() {
-            let hit = l.kinds.iter().find(|(b, _)| b.contains(&point)).map(|(_, k)| *k);
+        if let Some(menu) = l.menu {
+            let hit = menu.rows.into_iter().find(|(b, ..)| b.contains(&point)).map(|(.., choice)| choice);
+            // A heading does nothing; outside, the menu closes.
+            if hit.is_none() && menu.bounds.contains(&point) { return true }
             if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = None }
-            if let Some(kind) = hit { self.run_dialog(DialogCommand::Add(kind), cx); self.run_focus(RunFocus::Field(FieldId::Name)); }
+            if let Some(choice) = hit { self.run_add(choice, cx) }
             cx.notify();
             return true;
         }
@@ -395,7 +427,7 @@ impl ReaderView {
             match (tool, enabled) {
                 (Tool::Add, _) => if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = Some(0) },
                 (Tool::Remove, true) => self.run_dialog(DialogCommand::Remove, cx),
-                (Tool::Copy, true) => { self.run_dialog(DialogCommand::Copy, cx); self.run_focus(RunFocus::Field(FieldId::Name)) }
+                (Tool::Copy, true) => { self.run_dialog(DialogCommand::Copy, cx); self.run_focus(RunFocus::Field(NAME.key)) }
                 _ => {}
             }
             cx.notify();
@@ -479,7 +511,11 @@ impl RunDialogLayout {
                         continue;
                     }
                     let indent = 30.0 * k;
-                    ui.icon(window, cx, rx + 8.0 * k, ry, rh, kind_icon(row.kind), 15.0 * k, if *selected { tree_ink.normal } else { tree_ink.secondary });
+                    let (glyph, tint) = match row.kind {
+                        Some(kind) => (run_icon(kind.icon), if *selected { tree_ink.normal } else { tree_ink.secondary }),
+                        None => (glyphs::WARNING, p.readable_on(p.error, column)),
+                    };
+                    ui.icon(window, cx, rx + 8.0 * k, ry, rh, glyph, 15.0 * k, tint);
                     let mut name = row.label.clone();
                     if row.changed { name.push_str(" •") }
                     let name = ui.fit(&name, size, false, rw - indent - 8.0 * k);
@@ -495,9 +531,17 @@ impl RunDialogLayout {
             });
             // The fields.
             if let Some((hx, hy, heading)) = &self.heading {
-                ui.icon(window, cx, x0 + hx, y0 + hy, lh, kind_icon(*heading), 16.0 * k, ink.normal);
+                ui.icon(window, cx, x0 + hx, y0 + hy, lh, run_icon(heading.icon), 16.0 * k, ink.normal);
                 let at = x0 + hx + 24.0 * k;
-                ui.text(window, cx, at, y0 + hy, lh, &ui.fit(heading.label(), size, true, x + w - pad - at), size, true, ink.strong);
+                ui.text(window, cx, at, y0 + hy, lh, &ui.fit(heading.label, size, true, x + w - pad - at), size, true, ink.strong);
+            }
+            if let Some((at, name, why)) = &self.broken {
+                let (bx0, by, bw, _) = o(at);
+                ui.icon(window, cx, bx0, by, lh, glyphs::WARNING, 16.0 * k, p.readable_on(p.error, bg));
+                ui.text(window, cx, bx0 + 24.0 * k, by, lh, &ui.fit(name, size, true, bw - 24.0 * k), size, true, ink.strong);
+                for (i, line) in why.iter().enumerate() {
+                    ui.text(window, cx, bx0, by + lh + 14.0 * k + i as f32 * lh, lh, line.trim_end(), size, false, p.readable_on(p.error, bg));
+                }
             }
             for slot in &self.fields {
                 let (fx, fy, fw, fh) = o(&slot.field);
@@ -602,17 +646,19 @@ impl RunDialogLayout {
                     ui.text(window, cx, lx + 12.0 * k, ly + lh2 - pop_h() - 6.0 * k, pop_h(), if pk.folders { "No folder holds that" } else { "Nothing holds that" }, size, false, ink.secondary);
                 }
             }
-            // The kind menu of +: a menu as the app's others.
-            if let Some(at) = self.adding && let Some((first, _)) = self.kinds.first() {
-                let (mx, my, mw, rh) = o(first);
-                let mh = self.kinds.len() as f32 * rh;
-                lenz_gpui::popup::surface(window, mx, my, mw, mh + 8.0 * k, p);
-                for (i, (b, kind)) in self.kinds.iter().enumerate() {
+            // The menu of +: a menu as the app's others, its groups under small headings.
+            if let Some(menu) = &self.menu {
+                let (mx, my, mw, mh) = o(&menu.bounds);
+                lenz_gpui::popup::surface(window, mx, my, mw, mh, p);
+                for (b, heading) in &menu.headings {
                     let (rx, ry, rw, rh) = o(b);
-                    let ry = ry + 4.0 * k;
-                    if i == at || rect(rx, ry, rw, rh).contains(&mouse) { lenz_gpui::popup::row(window, rx, ry, rw, rh, p.menu_selected(bg)) }
-                    ui.icon(window, cx, rx + 12.0 * k, ry, rh, kind_icon(*kind), 15.0 * k, ink.secondary);
-                    ui.text(window, cx, rx + 35.0 * k, ry, rh, &ui.fit(kind.label(), size, false, rw - 43.0 * k), size, false, ink.strong);
+                    ui.text(window, cx, rx + 12.0 * k, ry, rh, &ui.fit(heading, small, true, rw - 20.0 * k), small, true, ink.secondary);
+                }
+                for (b, i, choice) in &menu.rows {
+                    let (rx, ry, rw, rh) = o(b);
+                    if *i == menu.at || rect(rx, ry, rw, rh).contains(&mouse) { lenz_gpui::popup::row(window, rx, ry, rw, rh, p.menu_selected(bg)) }
+                    ui.icon(window, cx, rx + 12.0 * k, ry, rh, run_icon(choice.kind.icon), 15.0 * k, ink.secondary);
+                    ui.text(window, cx, rx + 35.0 * k, ry, rh, &ui.fit(&choice.label(), size, false, rw - 43.0 * k), size, false, ink.strong);
                 }
             }
         });

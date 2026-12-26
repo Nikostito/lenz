@@ -151,8 +151,8 @@ struct FileResults {
 #[derive(Debug, Clone)]
 struct Running {
     run: u64,
-    /// File, and the name of the test (a group covers its tests); `None` for the whole file.
-    targets: Vec<(PathBuf, Option<String>)>,
+    /// By file, the names of the tests (a group covers its tests); `None` for the whole file.
+    targets: HashMap<PathBuf, Vec<Option<String>>>,
 }
 
 /// A finished run's counts.
@@ -214,16 +214,18 @@ impl TestResults {
 
     /// A run starts: the results it will replace are dropped and its targets show as running.
     pub(crate) fn start(&mut self, run: u64, targets: Vec<(PathBuf, Option<String>)>) {
-        for (file, name) in &targets {
+        let mut running: HashMap<PathBuf, Vec<Option<String>>> = HashMap::new();
+        for (file, name) in targets {
             let results = self.files.entry(file.clone()).or_default();
-            match name {
+            match &name {
                 None => results.entries.clear(),
                 Some(name) => results.entries.retain(|e| !within(&e.name, name)),
             }
-            results.modified = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+            results.modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
             results.stale = false;
+            running.entry(file).or_default().push(name);
         }
-        self.running = Some(Running { run, targets });
+        self.running = Some(Running { run, targets: running });
         self.last = run;
         self.failures.clear();
         self.revision += 1;
@@ -295,7 +297,7 @@ impl TestResults {
         let name = test.item.name.as_str();
         let entry = entry_in(entries, test);
         if let Some(running) = &self.running {
-            let targeted = running.targets.iter().any(|(f, target)| f == file && target.as_deref().is_none_or(|t| within(name, t) || (test.is_group() && within(t, name))));
+            let targeted = running.targets.get(file).is_some_and(|names| names.iter().any(|target| target.as_deref().is_none_or(|t| within(name, t) || (test.is_group() && within(t, name)))));
             let done = entry.is_some_and(|e| e.run == running.run);
             if targeted && (!done || test.is_group()) {
                 return Mark::Running;

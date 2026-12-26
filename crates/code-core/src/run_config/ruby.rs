@@ -1,0 +1,315 @@
+//! Ruby's frameworks (a Rails app's server and console, Rake, scripts, RSpec, Minitest) and its debugger: the `debug`
+//! gem, which starts the program under `rdbg --open` and serves the Debug Adapter Protocol on a socket.
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+use lenz_content::highlight::Language;
+use serde_json::json;
+
+use super::{Configuration, Debugger, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, Part, Place, Tests, args}, quote_arg};
+use crate::{test_items::ruby_test_file, test_run::{self, Plan}};
+
+pub static GROUP: Group = Group {
+    name: "Ruby",
+    frameworks: &[&RAILS_SERVER, &RAILS_CONSOLE, &RAKE, &RUBY, &RSPEC, &MINITEST],
+    manifests: &["Gemfile", "gems.rb", "bin/rails"],
+    file: |path| path.ends_with(".rb"),
+    // A Rails app's server and console.
+    offers: |dir| {
+        if !crate::preferences::runnable(&dir.join("bin/rails")) { return Vec::new() }
+        [&RAILS_SERVER, &RAILS_CONSOLE].map(|kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) }).into()
+    },
+    open_file: |path| path.ends_with(".rb").then(|| Configuration::new("", &RUBY).with("script", Value::Text(path.to_owned()))),
+    env: crate::semantics::provider::ruby_provider_env,
+    debugger: Some(&RDBG),
+};
+
+/// The `debug` gem.
+pub static RDBG: Debugger = Debugger {
+    adapter: debug_core::Adapter {
+        id: "rdbg",
+        // Lenz starts the program itself: `launch` runs it without stopping at its first line.
+        launch: || json!({}),
+        attach: || json!({"nonstop": true}),
+        name: "debug gem",
+        update: "update it (gem \"debug\")",
+        threads: "the debug gem reads a thread's stack only while it is paused in Ruby code, not while it waits in a blocking call (a queue, IO, sleep); debug 1.9 and older read only the thread that stopped",
+    },
+    languages: &[Language::Ruby],
+    templates: &["erb", "haml", "slim", "jbuilder", "builder", "arb", "rabl"],
+    exceptions: &["any"],
+    hint: " (`,info` runs a debugger command)",
+    start: debug,
+};
+
+/// The Rails environment: `-e` for the server and console, `RAILS_ENV` for the rest.
+const ENVIRONMENT: Field = Field::new("environment", "Environment", "development", Input::Choice { usual: &["development", "test", "production"], more: environments }, Part::How);
+/// Options for Ruby itself.
+const RUBY_ARGS: Field = Field::new("ruby_args", "Ruby arguments", "-W0 -rprofile (through RUBYOPT)", Input::Args, Part::How);
+
+pub static RAILS_SERVER: Framework = Framework {
+    id: "rails-server",
+    label: "Rails server",
+    heading: "Rails",
+    icon: Icon::Server,
+    fields: &[NAME, Field::new("host", "IP address", "localhost", Input::Text, Part::What), Field::new("port", "Port", "3000", Input::Port, Part::What), args("Server arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    line: |c| {
+        let mut line = "bin/rails server".to_owned();
+        if let Some(h) = c.text("host") { line.push_str(&format!(" -b {h}")) }
+        if let Some(p) = c.number("port") { line.push_str(&format!(" -p {p}")) }
+        if let Some(e) = c.text("environment") { line.push_str(&format!(" -e {e}")) }
+        line
+    },
+    plan: |c, place| rails(c, place, "server"),
+    tests: None,
+};
+
+pub static RAILS_CONSOLE: Framework = Framework {
+    id: "rails-console",
+    label: "Rails console",
+    heading: "IRB / Rails console",
+    icon: Icon::Terminal,
+    fields: &[NAME, args("Console arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    line: |c| format!("bin/rails console{}", c.text("environment").map(|e| format!(" -e {e}")).unwrap_or_default()),
+    plan: |c, place| rails(c, place, "console"),
+    tests: None,
+};
+
+pub static RAKE: Framework = Framework {
+    id: "rake",
+    label: "Rake task",
+    heading: "Rake",
+    icon: Icon::Task,
+    fields: &[NAME, Field::new("task", "Task", "db:seed, or task[arg1,arg2]", Input::Text, Part::What).needed("A Rake task needs its task"), args("Task arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    line: |c| format!("rake{}", spaced(c.text("task"))),
+    plan: |c, place| Ok(tool(c, place, "rake", vec![c.text("task").unwrap_or_default().into()])),
+    tests: None,
+};
+
+pub static RUBY: Framework = Framework {
+    id: "ruby",
+    label: "Ruby script",
+    heading: "Ruby",
+    icon: Icon::File,
+    fields: &[NAME, Field::new("script", "Script", "bin/script.rb", Input::Path, Part::What).needed("A Ruby script needs its script"), args("Script arguments"), ENV, RUBY_ARGS, CWD],
+    line: |c| format!("ruby{}", spaced(c.text("script"))),
+    plan: |c, place| {
+        let script = c.text("script").unwrap_or_default();
+        let file = place.file(script);
+        if !file.is_file() { return Err(format!("“{}”: {script} does not exist", c.name)) }
+        Ok(bundle(c, place, "ruby", vec![file.into()]))
+    },
+    tests: None,
+};
+
+/// Both run by the same rules ([`crate::test_run`]); a file is one's or the other's.
+static RSPEC_TESTS: Tests = Tests { file: |rel| ruby_test_file(rel) == Some(&RSPEC), home: test_run::home, plan: test_run::plan, report: test_run::report };
+static MINITEST_TESTS: Tests = Tests { file: |rel| ruby_test_file(rel) == Some(&MINITEST), ..RSPEC_TESTS };
+
+pub static RSPEC: Framework = Framework {
+    id: "rspec",
+    label: "RSpec",
+    heading: "RSpec",
+    icon: Icon::Tests,
+    fields: &[NAME, Field::new("path", "Spec file or folder", "spec (all specs when empty)", Input::Path, Part::What), test_name("Example name"), args("RSpec arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    line: |c| format!("rspec{}{}", spaced(c.text("path")), named(c, "-e")),
+    plan: |c, place| {
+        let mut args: Vec<OsString> = c.text("path").map(Into::into).into_iter().collect();
+        if let Some(x) = c.text("test") { args.extend(["-e".into(), x.into()]) }
+        Ok(tool(c, place, "rspec", args))
+    },
+    tests: Some(&RSPEC_TESTS),
+};
+
+pub static MINITEST: Framework = Framework {
+    id: "minitest",
+    label: "Minitest",
+    heading: "Test::Unit / Minitest",
+    icon: Icon::Tests,
+    fields: &[NAME, Field::new("path", "Test file or folder", "test (all tests when empty)", Input::Path, Part::What), test_name("Test name"), args("Arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    line: |c| format!("rails test{}{}", spaced(c.text("path")), named(c, "-n")),
+    plan: |c, place| {
+        let path = c.text("path");
+        let mut args: Vec<OsString> = path.map(Into::into).into_iter().collect();
+        if let Some(x) = c.text("test") { args.extend(["-n".into(), x.into()]) }
+        if let Some(rails) = binstub(place, "rails") {
+            // `bin/rails test` takes files, folders and `-n`; without a path it runs them all.
+            args.insert(0, "test".into());
+            return Ok(with_ruby(c, place, place.starts(c, rails.into(), args)));
+        }
+        if !path.is_some_and(|p| place.file(p).is_file()) { return Err(format!("“{}”: outside a Rails app, a Minitest configuration runs one test file", c.name)) }
+        args.insert(0, "-Itest".into());
+        Ok(bundle(c, place, "ruby", args))
+    },
+    tests: Some(&MINITEST_TESTS),
+};
+
+const fn test_name(label: &'static str) -> Field {
+    Field::new("test", label, "every one when empty", Input::Text, Part::What)
+}
+
+fn spaced(text: Option<&str>) -> String {
+    text.map(|t| format!(" {t}")).unwrap_or_default()
+}
+
+/// The flag that runs one test by its name, as a row shows it.
+fn named(c: &Configuration, flag: &str) -> String {
+    c.text("test").map(|x| format!(" {flag} {}", quote_arg(x))).unwrap_or_default()
+}
+
+/// The app's own environments (`config/environments/staging.rb`).
+fn environments(place: &Place) -> Vec<String> {
+    let Some(app) = place.nearest(|d| d.join("config/environments").is_dir()) else { return Vec::new() };
+    let mut names: Vec<String> = std::fs::read_dir(app.join("config/environments")).into_iter().flatten().flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".rb").map(str::to_owned)).collect();
+    names.sort();
+    names
+}
+
+/// `bin/rails server` or `console`, with the fields that are its flags.
+fn rails(c: &Configuration, place: &Place, command: &str) -> Result<Plan, String> {
+    let Some(app) = place.nearest(|d| crate::preferences::runnable(&d.join("bin/rails"))) else {
+        let place = c.cwd.as_ref().map_or_else(|| place.root.display().to_string(), |cwd| format!("{cwd} or above it"));
+        return Err(format!("“{}” needs an executable bin/rails in {place}", c.name));
+    };
+    let program = app.join("bin/rails");
+    let mut args: Vec<OsString> = vec![command.into()];
+    // A field the arguments set themselves (`-b 'ssl://…'`) is not passed a second time.
+    let given = |short: &str, long: &str| c.args.iter().any(|a| a == short || a == long || a.starts_with(&format!("{long}=")) || a.len() > 2 && a.starts_with(short) && !a.starts_with("--"));
+    if let Some(h) = c.text("host").filter(|_| !given("-b", "--binding")) { args.extend(["-b".into(), h.into()]) }
+    if let Some(p) = c.number("port").filter(|_| !given("-p", "--port")) { args.extend(["-p".into(), p.to_string().into()]) }
+    if let Some(e) = c.text("environment").filter(|_| !given("-e", "--environment")) { args.extend(["-e".into(), e.into()]) }
+    Ok(ruby_options(c, place, place.starts(c, program.into(), args)))
+}
+
+/// The executable `bin/name` of the nearest folder with a bundle or that program: one above a nearer bundle would run
+/// with the wrong gems.
+fn binstub(place: &Place, name: &str) -> Option<PathBuf> {
+    let own = |d: &Path| d.join("bin").join(name);
+    let home = place.nearest(|d| has_bundle(d) || crate::preferences::runnable(&own(d)))?;
+    Some(own(&home)).filter(|p| crate::preferences::runnable(p))
+}
+
+/// `name` with `args`: its binstub, else the bundle's, else the one on the run's PATH.
+fn tool(c: &Configuration, place: &Place, name: &str, args: Vec<OsString>) -> Plan {
+    match binstub(place, name) {
+        Some(own) => with_ruby(c, place, place.starts(c, own.into(), args)),
+        None => bundle(c, place, name, args),
+    }
+}
+
+/// `name` with `args`, through the bundle when there is one.
+fn bundle(c: &Configuration, place: &Place, name: &str, mut args: Vec<OsString>) -> Plan {
+    let program = if place.nearest(has_bundle).is_some() { args.splice(0..0, ["exec".into(), name.into()]); "bundle" } else { name };
+    with_ruby(c, place, place.starts(c, program.into(), args))
+}
+
+/// `plan` with what it takes through variables: the Rails environment and Ruby's options.
+fn with_ruby(c: &Configuration, place: &Place, mut plan: Plan) -> Plan {
+    if let Some(e) = c.text("environment") { plan.env.push(("RAILS_ENV".into(), e.into())) }
+    ruby_options(c, place, plan)
+}
+
+fn ruby_options(c: &Configuration, place: &Place, mut plan: Plan) -> Plan {
+    // Spring's preloaded server would not run under this process's environment (or its reporter or debugger).
+    plan.env.push(("DISABLE_SPRING".into(), "1".into()));
+    let own = c.list("ruby_args");
+    if !own.is_empty() {
+        let given = place.env.iter().rev().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| format!("{v} ")).unwrap_or_default();
+        plan.env.push(("RUBYOPT".into(), format!("{given}{}", own.join(" ")).into()));
+    }
+    plan
+}
+
+fn has_bundle(dir: &Path) -> bool {
+    crate::semantics::provider::gemfile_in(dir).is_some()
+}
+
+/// A Ruby program serving the debug gem on a socket (started with `rdbg --open` or `RUBY_DEBUG_OPEN=true`), for
+/// Attach to Debugger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Debuggable {
+    pub socket: PathBuf,
+    pub pid: u32,
+    /// Its command line where the system says it (Linux), else its process id.
+    pub what: String,
+}
+
+/// The folders the debug gem puts its sockets in, the first that exists being the gem's own choice:
+/// `RUBY_DEBUG_SOCK_DIR`, `XDG_RUNTIME_DIR`, `<tmp>/rdbg-<uid>`, `~/.rdbg-sock`.
+fn socket_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = ["RUBY_DEBUG_SOCK_DIR", "XDG_RUNTIME_DIR"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    dirs.push(std::env::temp_dir().join(format!("rdbg-{}", rustix::process::getuid().as_raw())));
+    if let Some(home) = std::env::var_os("HOME") { dirs.push(PathBuf::from(home).join(".rdbg-sock")) }
+    dirs
+}
+
+/// The programs waiting for (or serving) a debugger on this machine, newest first.
+pub fn debuggable() -> Vec<Debuggable> {
+    debuggable_in(&socket_dirs())
+}
+
+pub(crate) fn debuggable_in(dirs: &[PathBuf]) -> Vec<Debuggable> {
+    let mut found: Vec<Debuggable> = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(pid) = name.strip_prefix("rdbg-").and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileTypeExt;
+                if !e.file_type().is_ok_and(|t| t.is_socket()) { continue }
+            }
+            let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+            // A socket left by a program that ended.
+            if cfg!(target_os = "linux") && !proc_dir.exists() { continue }
+            let what = std::fs::read(proc_dir.join("cmdline")).ok()
+                .map(|b| String::from_utf8_lossy(&b).replace('\0', " ").trim().chars().take(120).collect::<String>())
+                .filter(|w| !w.is_empty()).unwrap_or_else(|| format!("process {pid}"));
+            let socket = e.path();
+            if !found.iter().any(|f| f.socket == socket) { found.push(Debuggable { socket, pid, what }) }
+        }
+    }
+    found.sort_by_key(|d| std::cmp::Reverse(d.pid));
+    found
+}
+
+/// Whether the bundle a program in `cwd` runs with can be debugged: its lockfile lists the `debug` gem. `Ok` without a
+/// bundle from there up to the opened folder `root` (the `rdbg` on PATH is used).
+pub fn debug_gem(cwd: &Path, root: &Path) -> Result<(), String> {
+    let Some((dir, gemfile)) = super::nearest(cwd, root, has_bundle).and_then(|d| crate::semantics::provider::gemfile_in(&d).map(|g| (d, g))) else { return Ok(()) };
+    let lock = PathBuf::from(format!("{}.lock", gemfile.display()));
+    let text = std::fs::read_to_string(&lock).map_err(|_| format!("Debugging needs the bundle installed: run `bundle install` in {}", dir.display()))?;
+    let listed = text.lines().any(|l| {
+        let t = l.trim_start();
+        l.starts_with("    debug (") || (l.starts_with("  debug") && (t == "debug" || t.starts_with("debug ") || t.starts_with("debug!")))
+    });
+    if listed { Ok(()) } else {
+        Err("Debugging needs Ruby's debug gem in the bundle: add `gem \"debug\"` to the Gemfile's development group, then run `bundle install`".into())
+    }
+}
+
+/// `plan` under the debug gem, listening on `socket`: the program waits for Lenz to connect, then runs until a
+/// breakpoint. In a bundle `rdbg` is the bundle's (`bundle exec rdbg`), else the one on the run's PATH.
+pub fn debug(plan: Plan, root: &Path, socket: &Path) -> Result<Plan, String> {
+    debug_gem(&plan.cwd, root)?;
+    let mut args: Vec<OsString> = Vec::new();
+    let program: OsString = if super::nearest(&plan.cwd, root, has_bundle).is_some() { args.extend(["exec".into(), "rdbg".into()]); "bundle".into() } else {
+        let path = plan.env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.as_os_str());
+        if crate::semantics::provider::find_executable(Path::new("rdbg"), path).is_none() { return Err("Debugging needs Ruby's debug gem: run `gem install debug`".into()) }
+        "rdbg".into()
+    };
+    let mut sock = OsString::from("--sock-path=");
+    sock.push(socket);
+    args.extend(["--open".into(), sock, "-c".into(), "--".into(), plan.program]);
+    args.extend(plan.args);
+    let mut env = plan.env;
+    // The program's own output stays in the terminal tab; the debugger's goes over the socket without colours.
+    env.push(("RUBY_DEBUG_NO_COLOR".into(), "1".into()));
+    Ok(Plan { program, args, env, label: format!("Debug {}", plan.label), ..plan })
+}

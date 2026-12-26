@@ -18,6 +18,7 @@ fn ruby_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
     settle(cx, &f, scanned);
     f.view.update(cx, |v, cx| v.open(root.join("app/x.rb"), cx));
     settle(cx, &f, active_is("app/x.rb"));
+    settle(cx, &f, |r| r.session().state().has_ruby());
     (f, root)
 }
 
@@ -190,7 +191,7 @@ fn gui_run_and_debug_choose_from_their_own_lists(cx: &mut TestAppContext) {
     assert!(rows.iter().any(|(l, _)| l == "Ruby: app/x.rb — ruby app/x.rb"), "{rows:?}");
     assert!(rows[2].0.contains("Enter debugs"), "{rows:?}");
     let kinds = f.view.read_with(&v, |r, _| r.session().state().navigation().unwrap().rows.iter().map(|row| row.run).collect::<Vec<_>>());
-    assert_eq!(kinds, [Some(code_core::run_config::Kind::Rake), Some(code_core::run_config::Kind::Ruby)], "each row knows its kind, for its icon");
+    assert_eq!(kinds, [Some(code_core::run_config::Icon::Task), Some(code_core::run_config::Icon::File)], "each row knows its icon");
     // Tab stays in the chooser; Escape closes it.
     v.simulate_keystrokes("tab");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().navigation().map(|n| n.scope)), Some(code_core::navigation::Scope::Debug));
@@ -276,7 +277,7 @@ fn gui_while_stopped_the_pointer_on_a_variable_shows_its_value_and_inline_values
 
 #[gpui::test]
 fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok(cx: &mut TestAppContext) {
-    use code_core::session::{DialogButton, FieldId};
+    use code_core::session::DialogButton;
     let (f, root) = ruby_project(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1100.0), px(700.0)));
@@ -297,38 +298,38 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
     let value = |v: &mut VisualTestContext, id| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().fields().into_iter().find(|x| x.id == id).unwrap().value);
     // The Name field has the keys, its text selected: typing replaces it; Tab goes on to the task.
     v.simulate_input("Seed all");
-    assert_eq!(value(&mut v, FieldId::Name), "Seed all");
+    assert_eq!(value(&mut v, "name"), "Seed all");
     v.simulate_keystrokes("tab");
     v.simulate_keystrokes("end");
     type_text(&mut v, "[1]");
-    assert_eq!(value(&mut v, FieldId::Target), "db:seed[1]");
+    assert_eq!(value(&mut v, "task"), "db:seed[1]");
     // Environment: Alt+Down chooses.
     // Environment: Alt+Down opens its list, Enter takes the first.
     v.simulate_keystrokes("tab tab alt-down enter");
-    assert_eq!(value(&mut v, FieldId::Environment), "development");
+    assert_eq!(value(&mut v, "environment"), "development");
     draw(&mut v);
     // + opens the kinds; a click adds an RSpec one, a click on its field types there.
     let add = layout(&mut v).tools[0].0.center();
     v.simulate_click(add, Modifiers::default());
     draw(&mut v);
-    let rspec = layout(&mut v).kinds.iter().find(|(_, k)| *k == code_core::run_config::Kind::Rspec).unwrap().0.center();
+    let rspec = layout(&mut v).menu.unwrap().rows.iter().find(|(.., c)| c.kind == &code_core::run_config::ruby::RSPEC).unwrap().0.center();
     v.simulate_click(rspec, Modifiers::default());
     draw(&mut v);
     type_text(&mut v, "Models");
     let l = layout(&mut v);
     assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed all *", "RSpec", "Models *"].map(|s| s.trim_end_matches(" *")));
-    let target = l.fields.iter().find(|s| s.view.id == FieldId::Target).unwrap().field.center();
+    let target = l.fields.iter().find(|s| s.view.id == "path").unwrap().field.center();
     v.simulate_click(target, Modifiers::default());
     type_text(&mut v, "spec/models");
-    assert_eq!(value(&mut v, FieldId::Target), "spec/models");
+    assert_eq!(value(&mut v, "path"), "spec/models");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before, "nothing written before OK");
     draw(&mut v);
     let ok = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
     v.simulate_click(ok, Modifiers::default());
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().run_dialog().is_none()));
-    let list = code_core::run_config::read(&root).unwrap();
-    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.target.as_deref(), c.environment.as_deref())).collect::<Vec<_>>(),
+    let list = code_core::run_config::read(&root).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("task").or(c.text("path")), c.text("environment"))).collect::<Vec<_>>(),
         [("Seed all", Some("db:seed[1]"), Some("development")), ("Models", Some("spec/models"), None)]);
     // Escape cancels: nothing written.
     f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
@@ -346,6 +347,80 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
     v.simulate_keystrokes("escape");
 }
 
+#[gpui::test]
+fn gui_the_dialog_says_why_lenz_cannot_use_an_entry_and_leaves_it_as_written(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let file = root.join(".lenz/run.toml");
+    std::fs::write(&file, "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"\n").unwrap();
+    let before = std::fs::read_to_string(&file).unwrap();
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let l = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap());
+    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Not understood", "API"]);
+    let (_, name, why) = l.broken.as_ref().expect("the reason is drawn");
+    assert_eq!((name.as_str(), why.concat().as_str()), ("API", "Lenz does not know the kind “go”"));
+    assert!(l.fields.is_empty() && l.links.iter().filter(|(_, link)| *link == crate::run_dialog::Link::OpenFile).count() == 2, "the file opens from beside the reason");
+    assert_eq!(l.tools.iter().map(|(_, _, on)| *on).collect::<Vec<_>>(), [true, true, false], "it can be removed, not copied");
+    v.simulate_input("Mine");
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+#[gpui::test]
+fn gui_the_add_menu_scrolls_in_a_low_window_and_clicks_take_the_row_they_are_on(cx: &mut TestAppContext) {
+    let (f, _) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(640.0), px(260.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let kind = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().kind());
+    let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
+    v.simulate_keystrokes("ctrl-n");
+    for _ in 0..choices.len() + 3 { v.simulate_keystrokes("down") }
+    draw(&mut v);
+    let l = layout(&mut v);
+    let (dialog, menu) = (l.bounds, l.menu.unwrap());
+    let (last, ..) = menu.rows.last().unwrap();
+    assert_eq!((menu.at, menu.rows.last().unwrap().1), (choices.len() - 1, choices.len() - 1));
+    assert!(menu.rows.len() < choices.len(), "the window is too low for all of them");
+    assert!(menu.bounds.contains(&last.center()) && last.bottom() <= menu.bounds.bottom() && menu.bounds.bottom() <= dialog.bottom(), "{last:?} in {:?} in {dialog:?}", menu.bounds);
+    // A heading takes no click and no key.
+    if let Some((heading, _)) = menu.headings.first() {
+        v.simulate_click(heading.center(), Modifiers::default());
+        assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::RunDialog { adding: Some(_), .. }))), "the menu stays open");
+    }
+    let (first, _, choice) = menu.rows.first().unwrap();
+    v.simulate_click(first.center(), Modifiers::default());
+    draw(&mut v);
+    assert_eq!(kind(&mut v), Some(choice.kind));
+    v.simulate_keystrokes("ctrl-n");
+    for _ in 0..choices.len() + 3 { v.simulate_keystrokes("down") }
+    v.simulate_keystrokes("enter");
+    assert_eq!(kind(&mut v), Some(choices.last().unwrap().kind));
+}
+
+#[gpui::test]
+fn gui_the_dialog_imports_from_rubymine_only_with_ruby_in_the_project(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    let imports = |v: &mut VisualTestContext| {
+        f.view.update(v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+        draw(v);
+        f.view.read_with(v, |r, _| r.run_dialog_layout().unwrap().links.iter().any(|(_, l)| *l == crate::run_dialog::Link::Import))
+    };
+    assert!(imports(&mut v));
+    let other = root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    f.view.update(&mut v, |r, cx| { r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel)), cx); r.dispatch(Command::OpenRoot(other), cx) });
+    assert!(!imports(&mut v));
+}
+
 /// A click at `at`, clicked `n` times in a row (a double-click is the second of two).
 fn clicks(v: &mut VisualTestContext, at: gpui::Point<Pixels>, n: usize) {
     for count in 1..=n {
@@ -356,7 +431,6 @@ fn clicks(v: &mut VisualTestContext, at: gpui::Point<Pixels>, n: usize) {
 
 #[gpui::test]
 fn gui_the_debuggers_text_fields_select_by_clicks_and_take_the_edit_shortcuts(cx: &mut TestAppContext) {
-    use code_core::session::FieldId;
     let (f, root) = ruby_project(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1100.0), px(700.0)));
@@ -365,15 +439,15 @@ fn gui_the_debuggers_text_fields_select_by_clicks_and_take_the_edit_shortcuts(cx
     // The dialog's fields: a double-click takes the word, a triple-click all; Cmd+A and Cmd+V (Ctrl on Linux) replace.
     f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::EditRunConfigurations, w, cx));
     draw(&mut v);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::SetField(FieldId::Name, "Seed all".into())), cx));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::SetField("name", "Seed all".into())), cx));
     draw(&mut v);
-    let name = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap()).fields.iter().find(|s| s.view.id == FieldId::Name).unwrap().field;
+    let name = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap()).fields.iter().find(|s| s.view.id == "name").unwrap().field;
     let on_seed = gpui::point(name.origin.x + px(24.0), name.center().y);
     clicks(&mut v, on_seed, 2);
     assert_eq!(selected(&mut v).as_deref(), Some("Seed"), "a double-click takes the word");
     clicks(&mut v, on_seed, 3);
     assert_eq!(selected(&mut v).as_deref(), Some("Seed all"), "a triple-click takes it all");
-    let value = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().value(FieldId::Name).to_owned());
+    let value = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().value("name").to_owned());
     for (mac, m) in [(false, "ctrl"), (true, "cmd")] {
         f.view.update(&mut v, |r, _| r.set_mac_keys_for_test(mac));
         v.write_to_clipboard(ClipboardItem::new_string(format!("pasted {m}")));
@@ -459,7 +533,6 @@ fn gui_the_top_bar_runs_the_chosen_configuration_and_chooses_another(cx: &mut Te
 
 #[gpui::test]
 fn gui_the_environment_and_working_directory_open_lists_to_choose_from(cx: &mut TestAppContext) {
-    use code_core::session::FieldId;
     let (f, root) = ruby_project(cx);
     std::fs::create_dir_all(root.join("config/environments")).unwrap();
     std::fs::write(root.join("config/environments/staging.rb"), "").unwrap();
@@ -473,16 +546,16 @@ fn gui_the_environment_and_working_directory_open_lists_to_choose_from(cx: &mut 
     let value = |v: &mut VisualTestContext, id| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().value(id).to_owned());
     let button = |v: &mut VisualTestContext, id| layout(v).fields.iter().find(|s| s.view.id == id).and_then(|s| s.choice).expect("the field's button").center();
     // Environment: its ▾ opens the list (the app's own environments too); the arrows and Enter set it.
-    let env = button(&mut v, FieldId::Environment);
+    let env = button(&mut v, "environment");
     v.simulate_click(env, Modifiers::default());
     draw(&mut v);
     let labels: Vec<String> = layout(&mut v).picker.expect("the list").rows.iter().map(|(_, _, o)| o.label.clone()).collect();
     assert_eq!(labels, ["development", "test", "production", "staging"]);
     v.simulate_keystrokes("down down down enter");
-    assert_eq!(value(&mut v, FieldId::Environment), "staging");
+    assert_eq!(value(&mut v, "environment"), "staging");
     assert!(layout(&mut v).picker.is_none(), "Enter closes it");
     // Working directory: its folder button lists the project's folders; typing narrows, a click sets.
-    let cwd = button(&mut v, FieldId::Cwd);
+    let cwd = button(&mut v, "cwd");
     v.simulate_click(cwd, Modifiers::default());
     draw(&mut v);
     assert_eq!(layout(&mut v).picker.unwrap().rows.first().map(|(_, _, o)| o.label.clone()).as_deref(), Some("the project folder"));
@@ -490,7 +563,7 @@ fn gui_the_environment_and_working_directory_open_lists_to_choose_from(cx: &mut 
     draw(&mut v);
     let row = layout(&mut v).picker.unwrap().rows.iter().find(|(_, _, o)| o.value == "app").map(|(b, ..)| b.center()).expect("app listed");
     v.simulate_click(row, Modifiers::default());
-    assert_eq!(value(&mut v, FieldId::Cwd), "app");
+    assert_eq!(value(&mut v, "cwd"), "app");
     // Alt+Down opens it from the keyboard too; Escape closes it and leaves the dialog open.
     v.simulate_click(cwd, Modifiers::default());
     v.simulate_keystrokes("escape");

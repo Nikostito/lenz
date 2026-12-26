@@ -17,7 +17,7 @@ fn ruby_project(dir: &Path) -> (App, std::path::PathBuf) {
     std::fs::write(&path, SCRIPT).unwrap();
     let mut a = app(dir);
     a.dispatch(Command::OpenRetained(path.clone()));
-    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    settle(&mut a, |a| a.session.state().has_ruby() && a.session.state().current_source().is_some_and(|d| d.source() == path));
     (a, path)
 }
 
@@ -289,8 +289,74 @@ fn while_stopped_the_pointer_or_quick_documentation_on_a_variable_shows_its_valu
 }
 
 #[test]
+fn the_dialog_says_why_lenz_cannot_use_an_entry_and_leaves_it_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    let file = dir.path().join(".lenz/run.toml");
+    let before = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"\n";
+    std::fs::write(&file, before).unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Not understood") && screen.contains("API") && screen.contains("Lenz does not know the kind “go”"), "{screen}");
+    let footer = a.layout.run_dialog.buttons[0].0.y;
+    assert!(a.layout.run_dialog.tools.iter().any(|(r, t)| *t == crate::run_dialog::Tool::File && r.y < footer), "the file opens from beside the reason");
+    a.handle(Event::Paste("Mine".into()));
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+#[test]
+fn the_add_menu_scrolls_in_a_low_terminal_and_clicks_take_the_row_they_are_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    let choices = a.session.state().run_dialog().unwrap().choices();
+    let kind = |a: &App| a.session.state().run_dialog().unwrap().kind();
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    for _ in 0..choices.len() + 3 { key(&mut a, KeyCode::Down, KeyModifiers::NONE) }
+    draw_screen(&mut a, 60, 12);
+    let g = &a.layout.run_dialog;
+    let (menu, rows) = (g.menu, g.kinds.clone());
+    assert_eq!(rows.last().unwrap().1, choices.len() - 1, "the highlighted one is drawn");
+    assert!(rows.len() < choices.len(), "the terminal is too low for all of them");
+    assert!(rows.iter().all(|(r, ..)| menu.intersection(*r) == *r) && menu.bottom() <= 12, "{rows:?} in {menu:?}");
+    let (first, _, choice) = rows.first().unwrap().clone();
+    click(&mut a, first.x + 1, first.y);
+    assert_eq!(kind(&a), Some(choice.kind));
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Ruby") && screen.contains("Other"), "{screen}");
+    // A heading takes no click.
+    let g = &a.layout.run_dialog;
+    let heading = g.kinds[0].0;
+    click(&mut a, heading.x + 1, heading.y - 1);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { adding: Some(_), .. })), "the menu stays open");
+    for _ in 0..choices.len() + 3 { key(&mut a, KeyCode::Down, KeyModifiers::NONE) }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(kind(&a), Some(choices.last().unwrap().kind));
+}
+
+#[test]
+fn the_dialog_imports_from_rubymine_only_with_ruby_in_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    assert!(draw_screen(&mut a, 120, 30).contains("Import from RubyMine"));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    a.dispatch(Command::OpenRoot(other));
+    a.run(CommandId::EditRunConfigurations);
+    assert!(!draw_screen(&mut a, 120, 30).contains("RubyMine"));
+    key(&mut a, KeyCode::Char('i'), KeyModifiers::ALT);
+    assert_eq!(a.session.state().run_dialog().unwrap().notice, None);
+}
+
+#[test]
 fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
-    use code_core::session::{DialogButton, FieldId};
+    use code_core::session::DialogButton;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
     let file = dir.path().join(".lenz/run.toml");
@@ -303,16 +369,16 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     let value = |a: &App, id| a.session.state().run_dialog().unwrap().value(id).to_owned();
     // The Name field has the keys, its text selected: a paste replaces it.
     a.handle(Event::Paste("Seed all".into()));
-    assert_eq!(value(&a, FieldId::Name), "Seed all");
+    assert_eq!(value(&a, "name"), "Seed all");
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     key(&mut a, KeyCode::End, KeyModifiers::NONE);
     a.handle(Event::Paste("[1]".into()));
-    assert_eq!(value(&a, FieldId::Target), "db:seed[1]");
+    assert_eq!(value(&a, "task"), "db:seed[1]");
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     key(&mut a, KeyCode::Down, KeyModifiers::ALT);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(value(&a, FieldId::Environment), "development", "Alt+Down opens its list, Enter takes the first");
+    assert_eq!(value(&a, "environment"), "development", "Alt+Down opens its list, Enter takes the first");
     // Insert opens the kinds; RSpec is the fifth.
     key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
     let screen = draw_screen(&mut a, 120, 30);
@@ -329,8 +395,8 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     let ok = a.layout.run_dialog.buttons.iter().find(|(_, b)| *b == DialogButton::Ok).unwrap().0;
     click(&mut a, ok.x + 1, ok.y);
     assert!(a.modal.is_none() && a.session.state().run_dialog().is_none());
-    let list = code_core::run_config::read(dir.path()).unwrap();
-    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.target.as_deref(), c.environment.as_deref())).collect::<Vec<_>>(),
+    let list = code_core::run_config::read(dir.path()).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("task").or(c.text("path")), c.text("environment"))).collect::<Vec<_>>(),
         [("Seed all", Some("db:seed[1]"), Some("development")), ("Models", Some("spec/models"), None)]);
     assert!(std::fs::read_to_string(&file).unwrap().starts_with("# ours\n"));
     // Escape cancels; the tree takes Delete; tiny terminals draw.
@@ -345,7 +411,7 @@ fn the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok() {
     key(&mut a, KeyCode::Delete, KeyModifiers::NONE);
     assert_eq!(a.session.state().run_dialog().unwrap().tree().iter().filter(|r| r.entry.is_some()).count(), 1);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(code_core::run_config::read(dir.path()).unwrap().len(), 2, "Cancel removed nothing");
+    assert_eq!(code_core::run_config::read(dir.path()).unwrap().configurations.len(), 2, "Cancel removed nothing");
 }
 
 #[test]
@@ -377,7 +443,6 @@ fn the_top_bar_runs_the_chosen_configuration_and_chooses_another() {
 
 #[test]
 fn the_environment_and_working_directory_open_lists_to_choose_from() {
-    use code_core::session::FieldId;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
     std::fs::create_dir_all(dir.path().join("config/environments")).unwrap();
@@ -390,7 +455,7 @@ fn the_environment_and_working_directory_open_lists_to_choose_from() {
     let value = |a: &App, id| a.session.state().run_dialog().unwrap().value(id).to_owned();
     let button = |a: &App, id| a.layout.run_dialog.fields.iter().find(|(_, f, _)| *f == id).and_then(|(_, _, c)| *c).expect("the field's button");
     // Environment: its ▾ opens the list; the arrows and Enter set it.
-    let env = button(&a, FieldId::Environment);
+    let env = button(&a, "environment");
     click(&mut a, env.x + 1, env.y);
     let screen = draw_screen(&mut a, 120, 34);
     assert!(screen.contains("staging") && screen.contains("Type to filter"), "{screen}");
@@ -398,11 +463,11 @@ fn the_environment_and_working_directory_open_lists_to_choose_from() {
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(value(&a, FieldId::Environment), "staging");
+    assert_eq!(value(&a, "environment"), "staging");
     assert!(a.session.state().run_dialog().unwrap().picker.is_none() && a.modal.is_some(), "Enter set it; the dialog stays");
     // Working directory: … lists the folders; typing narrows, a click sets.
     draw_screen(&mut a, 120, 34);
-    let cwd = button(&a, FieldId::Cwd);
+    let cwd = button(&a, "cwd");
     click(&mut a, cwd.x + 1, cwd.y);
     let screen = draw_screen(&mut a, 120, 34);
     assert!(screen.contains("the project folder") && screen.contains("Type to filter the folders"), "{screen}");
@@ -410,9 +475,9 @@ fn the_environment_and_working_directory_open_lists_to_choose_from() {
     draw_screen(&mut a, 120, 34);
     let (row, _) = a.layout.run_dialog.picker_rows.first().copied().expect("a folder row");
     click(&mut a, row.x + 2, row.y);
-    assert_eq!(value(&a, FieldId::Cwd), "app");
+    assert_eq!(value(&a, "cwd"), "app");
     // F4 opens it from the keyboard; Escape closes the list, not the dialog.
-    a.run_focus(crate::run_dialog::RunFocus::Field(FieldId::Cwd));
+    a.run_focus(crate::run_dialog::RunFocus::Field("cwd"));
     key(&mut a, KeyCode::F(4), KeyModifiers::NONE);
     assert!(a.session.state().run_dialog().unwrap().picker.is_some());
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);

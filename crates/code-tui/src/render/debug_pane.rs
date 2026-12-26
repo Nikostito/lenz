@@ -118,9 +118,10 @@ pub(super) fn draw_pane_row(buf: &mut Buffer, r: Rect, row: &PaneRow, selected: 
             spans.push((format!(" {lead}"), style(p.dim, rbg)));
             spans.push((text.clone(), style(fg, rbg)));
         }
-        PaneRow::Breakpoint { place, code, text, enabled, .. } => {
-            spans.push((format!(" {} ", if *enabled { "●" } else { "○" }), style(if *enabled { p.error } else { p.dim }, rbg)));
-            spans.push((place.clone(), style(if *enabled { p.fg } else { p.dim }, rbg)));
+        PaneRow::Breakpoint { place, code, text, enabled, used, .. } => {
+            let live = *enabled && *used;
+            spans.push((format!(" {} ", if *enabled { "●" } else { "○" }), style(if live { p.error } else { p.dim }, rbg)));
+            spans.push((place.clone(), style(if live { p.fg } else { p.dim }, rbg)));
             for part in [code, text] { if !part.is_empty() { spans.push((format!("  {part}"), style(if part == code { p.dim } else { p.fg }, rbg))) } }
         }
         PaneRow::Note(text) => spans.push((format!(" {text}"), style(p.dim, rbg))),

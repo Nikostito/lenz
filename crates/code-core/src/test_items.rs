@@ -2,46 +2,31 @@
 //! in the tab's current text. Edits move the lines without a parse, and a draft that does not parse keeps the last
 //! list, so controls neither vanish nor drift while typing.
 
+use crate::run_config::{Kind, ruby::{MINITEST, RSPEC}};
 use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
 use std::sync::Arc;
 
-/// Which runner a test belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Framework {
-    RSpec,
-    Minitest,
+/// The framework of a Ruby test written in `style` in project-relative file `rel`: test-case classes are Minitest;
+/// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's spec
+/// syntax).
+pub fn ruby_framework(style: TestStyle, rel: &str) -> Kind {
+    let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let minitest_place = file.ends_with("_test.rb") || file.starts_with("test_") || dirs.split('/').any(|d| d == "test");
+    match style {
+        TestStyle::Unit => &MINITEST,
+        TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => &MINITEST,
+        TestStyle::Spec => &RSPEC,
+    }
 }
 
-impl Framework {
-    pub fn label(self) -> &'static str {
-        match self {
-            Framework::RSpec => "RSpec",
-            Framework::Minitest => "Minitest",
-        }
-    }
-
-    /// The runner of a test written in `style` in project-relative file `rel`: test-case classes are Minitest;
-    /// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's
-    /// spec syntax).
-    pub fn of(style: TestStyle, rel: &str) -> Framework {
-        let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-        let minitest_place = file.ends_with("_test.rb") || file.starts_with("test_") || dirs.split('/').any(|d| d == "test");
-        match style {
-            TestStyle::Unit => Framework::Minitest,
-            TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => Framework::Minitest,
-            TestStyle::Spec => Framework::RSpec,
-        }
-    }
-
-    /// The runner of project-relative `rel` by its name and place alone, when that names a test file: `_spec.rb`
-    /// as [`Framework::of`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
-    /// `test_helper.rb`) and other files are not tests: `None`.
-    pub fn of_file(rel: &str) -> Option<Framework> {
-        let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
-        let stem = name.strip_suffix(".rb")?;
-        if stem.ends_with("_spec") { return Some(Framework::of(TestStyle::Spec, rel)); }
-        (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(Framework::Minitest)
-    }
+/// The framework of project-relative `rel` by its name and place alone, when that names a Ruby test file: `_spec.rb`
+/// as [`ruby_framework`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
+/// `test_helper.rb`) and other files are not tests: `None`.
+pub fn ruby_test_file(rel: &str) -> Option<Kind> {
+    let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
+    let stem = name.strip_suffix(".rb")?;
+    if stem.ends_with("_spec") { return Some(ruby_framework(TestStyle::Spec, rel)); }
+    (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(&MINITEST)
 }
 
 /// The tests of one tab's text.
@@ -180,21 +165,21 @@ mod tests {
 
     #[test]
     fn frameworks_follow_style_and_place() {
-        assert_eq!(Framework::of(TestStyle::Unit, "test/models/post_test.rb"), Framework::Minitest);
-        assert_eq!(Framework::of(TestStyle::Spec, "spec/models/post_spec.rb"), Framework::RSpec);
-        assert_eq!(Framework::of(TestStyle::Spec, "test/models/post_test.rb"), Framework::Minitest, "Minitest's spec syntax");
-        assert_eq!(Framework::of(TestStyle::Spec, "gems/a/test/calc_test.rb"), Framework::Minitest);
-        assert_eq!(Framework::of(TestStyle::Spec, "lib/thing.rb"), Framework::RSpec);
+        assert_eq!(ruby_framework(TestStyle::Unit, "test/models/post_test.rb"), &MINITEST);
+        assert_eq!(ruby_framework(TestStyle::Spec, "spec/models/post_spec.rb"), &RSPEC);
+        assert_eq!(ruby_framework(TestStyle::Spec, "test/models/post_test.rb"), &MINITEST, "Minitest's spec syntax");
+        assert_eq!(ruby_framework(TestStyle::Spec, "gems/a/test/calc_test.rb"), &MINITEST);
+        assert_eq!(ruby_framework(TestStyle::Spec, "lib/thing.rb"), &RSPEC);
     }
 
     #[test]
     fn test_files_are_known_by_name_and_helpers_are_not_tests() {
-        assert_eq!(Framework::of_file("spec/models/post_spec.rb"), Some(Framework::RSpec));
-        assert_eq!(Framework::of_file("test/models/post_spec.rb"), Some(Framework::Minitest), "spec syntax in a test folder");
-        assert_eq!(Framework::of_file("test/models/post_test.rb"), Some(Framework::Minitest));
-        assert_eq!(Framework::of_file("test/test_post.rb"), Some(Framework::Minitest));
+        assert_eq!(ruby_test_file("spec/models/post_spec.rb"), Some(&RSPEC));
+        assert_eq!(ruby_test_file("test/models/post_spec.rb"), Some(&MINITEST), "spec syntax in a test folder");
+        assert_eq!(ruby_test_file("test/models/post_test.rb"), Some(&MINITEST));
+        assert_eq!(ruby_test_file("test/test_post.rb"), Some(&MINITEST));
         for not_a_test in ["test/test_helper.rb", "spec/spec_helper.rb", "spec/rails_helper.rb", "app/models/post.rb", "spec/post_spec.txt"] {
-            assert_eq!(Framework::of_file(not_a_test), None, "{not_a_test}");
+            assert_eq!(ruby_test_file(not_a_test), None, "{not_a_test}");
         }
     }
 

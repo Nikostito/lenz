@@ -235,9 +235,9 @@ fn create_test_uses_the_nearest_gemfiles_project_and_never_replaces_a_file() {
     assert!(s.state().notices().iter().any(|m| m.starts_with("Create Test: ") && m.contains("lexer_test.rb") && m.ends_with("Nothing was created.")), "{:?}", s.state().notices());
 
     open_and_settle(&mut s, &root.join("README.md"));
-    assert_eq!(s.disabled(CommandId::CreateTest), Some("Not a Ruby file"));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
     s.dispatch(Command::CreateTest);
-    assert!(s.state().notices().iter().any(|m| m == "Create Test: Not a Ruby file"));
+    assert!(s.state().notices().iter().any(|m| m == "Create Test: Lenz cannot create tests for this kind of file yet"));
 }
 
 #[test]

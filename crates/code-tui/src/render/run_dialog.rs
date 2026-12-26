@@ -2,8 +2,8 @@
 use super::*;
 use crate::app::Modal;
 use crate::run_dialog::{RunFocus, RunGeometry, Tool};
-use code_core::run_config::Kind;
-use code_core::session::{DialogButton, FieldInput};
+use code_core::run_config::NAME;
+use code_core::session::{DialogButton, FieldInput, menu_rows};
 use lenz_content::field_edit::Cursor;
 use unicode_width::UnicodeWidthStr;
 
@@ -38,6 +38,7 @@ impl App {
         let buf = frame.buffer_mut();
         let mut lx = footer.x;
         for (label, key, tool) in [("Import from RubyMine", "Alt+I", Tool::Import), ("Open run.toml", "Alt+O", Tool::File)] {
+            if tool == Tool::Import && !d.offers_import() { continue }
             let w = (label.width() + 2 + if content.width >= 100 { key.width() + 1 } else { 0 }) as u16;
             if lx + w + 2 > left_of { break }
             let end = kit::text(buf, lx, footer.y, footer.right(), &format!(" {label} "), kit::look(Button::Plain, ground, p));
@@ -72,7 +73,7 @@ impl App {
         for (label, tool) in [("+ Add", Tool::Add), ("Remove", Tool::Remove), ("Copy", Tool::Copy)] {
             let w = label.width() as u16 + 2;
             if tx + w > tree_area.right() || tree_area.height == 0 { break }
-            let on = tool == Tool::Add || d.selected().is_some();
+            let on = match tool { Tool::Remove => d.selected().is_some(), Tool::Copy => d.kind().is_some(), Tool::Add | Tool::Import | Tool::File => true };
             kit::text(buf, tx, tree_area.y, tree_area.right(), &format!(" {label} "), kit::look(if on { Button::Plain } else { Button::Off }, ground, p));
             g.tools.push((Rect::new(tx, tree_area.y, w, 1), tool));
             tx += w + 1;
@@ -100,7 +101,23 @@ impl App {
         if rows.is_empty() && list.height > 0 { line(buf, Rect::new(list.x + 1, list.y, list.width.saturating_sub(1), 1), "No configurations yet: Insert adds one", dim); }
         // The fields: a heading, then one row each (the label dim, the value in a field), the focused one in view.
         if let Some(kind) = d.kind() && fields_area.height > 0 {
-            line(frame.buffer_mut(), Rect::new(fields_area.x, fields_area.y, fields_area.width, 1), &format!("{} configuration", kind.label()), style(p.fg, ground).add_modifier(Modifier::BOLD));
+            line(frame.buffer_mut(), Rect::new(fields_area.x, fields_area.y, fields_area.width, 1), &format!("{} configuration", kind.label), style(p.fg, ground).add_modifier(Modifier::BOLD));
+        }
+        // An entry Lenz cannot use has no fields: its name, why, and the way to the file.
+        if let Some(why) = d.broken() && fields_area.height > 0 {
+            let buf = frame.buffer_mut();
+            line(buf, Rect::new(fields_area.x, fields_area.y, fields_area.width, 1), d.value(NAME.key), style(p.fg, ground).add_modifier(Modifier::BOLD));
+            let mut y = fields_area.y + 2;
+            for (_, text) in wrap_rows(why, fields_area.width.max(1) as usize) {
+                if y >= fields_area.bottom() { break }
+                line(buf, Rect::new(fields_area.x, y, fields_area.width, 1), text, style(p.readable_on(p.error, ground), ground));
+                y += 1;
+            }
+            y += 1;
+            if y < fields_area.bottom() {
+                let end = kit::text(buf, fields_area.x, y, fields_area.right(), " Open run.toml ", kit::look(Button::Plain, ground, p));
+                g.tools.push((Rect::new(fields_area.x, y, end.saturating_sub(fields_area.x), 1), Tool::File));
+            }
         }
         let rows_area = Rect::new(fields_area.x, fields_area.y.saturating_add(2), fields_area.width, fields_area.height.saturating_sub(2));
         let fields = d.fields();
@@ -151,7 +168,7 @@ impl App {
             let body = inner(outer);
             if body.height > 0 {
                 let row = Rect::new(body.x, body.y, body.width, 1);
-                let hint = if pk.field == code_core::session::FieldId::Cwd { "Type to filter the folders" } else { "Type to filter" };
+                let hint = if fields.iter().any(|f| f.id == pk.field && matches!(f.input, FieldInput::Folder)) { "Type to filter the folders" } else { "Type to filter" };
                 let x = kit::text(buf, row.x, row.y, row.right(), "⌕ ", style(p.dim, ground));
                 if pk.filter.is_empty() { kit::text(buf, x, row.y, row.right(), hint, style(p.dim, ground)); } else { kit::text(buf, x, row.y, row.right(), &pk.filter, style(p.fg, ground).add_modifier(Modifier::BOLD)); }
                 let first = pk.at.saturating_sub(visible as usize - 1);
@@ -166,20 +183,29 @@ impl App {
             }
             g.picker = Some(outer);
         }
-        // The kind menu of +: a menu over the tree, as the app's others.
+        // The menu of +: a menu over the tree, as the app's others, its choices under their groups' dim headings.
         if let Some(at) = adding {
             let buf = frame.buffer_mut();
-            let w = Kind::ALL.iter().map(|k| k.label().len()).max().unwrap_or(0) as u16 + 6;
-            let outer = Rect::new(tree_area.x, tree_area.y.saturating_add(1), w.min(content.width), (Kind::ALL.len() as u16 + 2).min(content.height.saturating_sub(1)));
+            let choices = d.choices();
+            let w = choices.iter().map(|c| c.label().width()).max().unwrap_or(0) as u16 + 7;
+            let room = content.height.saturating_sub(1);
+            let rows = menu_rows(&choices, at, room.saturating_sub(2) as usize);
+            let outer = Rect::new(tree_area.x, tree_area.y.saturating_add(1), w.min(content.width), (rows.len() as u16 + 2).min(room));
             kit::popup(buf, outer, "", p);
             let menu = inner(outer);
-            for (i, k) in Kind::ALL.iter().enumerate().take(menu.height as usize) {
-                let r = Rect::new(menu.x, menu.y + i as u16, menu.width, 1);
-                let st = if i == at { kit::on(p) } else { style(p.fg, ground) };
-                buf.set_style(r, st);
-                kit::text(buf, r.x + 1, r.y, r.right(), k.label(), st);
-                g.kinds.push((r, *k));
+            for (y, row) in (menu.y..menu.bottom()).zip(rows) {
+                let r = Rect::new(menu.x, y, menu.width, 1);
+                match row {
+                    Err(heading) => { kit::text(buf, r.x + 1, y, r.right(), heading, dim); }
+                    Ok(i) => {
+                        let st = if i == at { kit::on(p) } else { style(p.fg, ground) };
+                        buf.set_style(r, st);
+                        kit::text(buf, r.x + 3, y, r.right(), &choices[i].label(), st);
+                        g.kinds.push((r, i, choices[i].clone()));
+                    }
+                }
             }
+            g.menu = outer;
         }
         geometry.run_dialog = g;
     }

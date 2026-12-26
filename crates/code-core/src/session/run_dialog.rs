@@ -8,24 +8,13 @@
 
 use super::*;
 use std::collections::HashMap;
-use crate::run_config::{self, Configuration, Kind, Origin};
+use crate::run_config::{self, CWD, Configuration, ENV, Field, Input, Kind, NAME, Origin, Part, Place, Value};
 
-/// A field of a configuration in the dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FieldId {
-    Name,
-    /// What it runs: the Rake task, Ruby script, program, or spec or test file or folder.
-    Target,
-    Host,
-    Port,
-    /// The Rails environment.
-    Environment,
-    Example,
-    Args,
-    Env,
-    RubyArgs,
-    Cwd,
-}
+/// A field of a configuration in the dialog, by its key in the project's file.
+pub type FieldId = &'static str;
+
+/// The arguments' key; every framework has them, under a label of its own.
+const ARGS: FieldId = "args";
 
 /// How a frontend offers a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +63,10 @@ pub struct FieldView {
     /// Shown greyed in an empty field.
     pub placeholder: &'static str,
     pub error: Option<&'static str>,
+    /// The part of the form it is in.
+    pub part: Part,
+    /// Holds a few characters: a port.
+    pub narrow: bool,
 }
 
 /// A row of the dialog's tree: a kind's heading, or a configuration under it.
@@ -81,13 +74,39 @@ pub struct FieldView {
 pub struct TreeRow {
     pub depth: u16,
     pub label: String,
-    pub kind: Kind,
+    /// Its framework; none for what Lenz does not understand.
+    pub kind: Option<Kind>,
     /// The configuration's index (see [`RunDialog::selected`]); `None` for a heading.
     pub entry: Option<usize>,
     /// Changed since the dialog opened or last applied.
     pub changed: bool,
     /// Found in the project, not in the file.
     pub found: bool,
+    /// An entry of the file Lenz cannot use (or their heading); [`RunDialog::broken`] says why.
+    pub broken: bool,
+}
+
+/// A row of the + menu: a framework to add a configuration of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// The heading over it: the first of its group.
+    pub heading: Option<&'static str>,
+    pub kind: Kind,
+    /// The folder of the project in the opened folder it was found for.
+    pub folder: Option<String>,
+}
+
+impl Choice {
+    pub fn label(&self) -> String {
+        match &self.folder { Some(dir) => format!("{} · {dir}", self.kind.label), None => self.kind.label.to_owned() }
+    }
+}
+
+/// The + menu's rows where `room` rows fit, the choice `at` among them: a choice's index, or a heading.
+pub fn menu_rows(choices: &[Choice], at: usize, room: usize) -> Vec<Result<usize, &'static str>> {
+    let rows: Vec<_> = choices.iter().enumerate().flat_map(|(i, c)| c.heading.map(Err).into_iter().chain([Ok(i)])).collect();
+    let end = rows.iter().position(|r| *r == Ok(at)).map_or(0, |p| p + 1);
+    rows.into_iter().skip(end.saturating_sub(room)).take(room).collect()
 }
 
 /// What the dialog's buttons do.
@@ -113,8 +132,8 @@ pub enum DialogCommand {
     /// Open it, selecting the configuration named so (or the last one run, or the first).
     Open(Option<String>),
     Select(usize),
-    /// Add a configuration of this kind, named "Unnamed".
-    Add(Kind),
+    /// Add a configuration of this kind, named "Unnamed", working in `folder`.
+    Add { kind: Kind, folder: Option<String> },
     /// Remove the selected configuration (from the file on Apply).
     Remove,
     /// Add a copy of the selected one.
@@ -144,7 +163,8 @@ struct Entry {
     original: Option<String>,
     in_file: bool,
     found: bool,
-    kind: Kind,
+    /// Its framework, or why Lenz cannot use the entry: it can be removed then, and nothing else.
+    kind: Result<Kind, String>,
     texts: HashMap<FieldId, String>,
     changed: bool,
 }
@@ -153,6 +173,8 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct RunDialog {
     entries: Vec<Entry>,
+    /// What the project offered when it opened.
+    found: Arc<run_config::Found>,
     /// Names to remove from the file on Apply.
     removed: Vec<String>,
     selected: Option<usize>,
@@ -164,130 +186,92 @@ pub struct RunDialog {
     pub picker: Option<Picker>,
 }
 
-const ENVIRONMENTS: &[&str] = &["development", "test", "production"];
 /// The most folders the working directory's list offers.
 const PICKER_FOLDERS: usize = 2000;
 
 impl Entry {
     fn of(c: &Configuration) -> Self {
-        let mut texts = HashMap::new();
-        let mut put = |id, v: String| { if !v.is_empty() { texts.insert(id, v); } };
-        put(FieldId::Name, c.name.clone());
-        put(FieldId::Target, c.target.clone().unwrap_or_default());
-        put(FieldId::Host, c.host.clone().unwrap_or_default());
-        put(FieldId::Port, c.port.map(|p| p.to_string()).unwrap_or_default());
-        put(FieldId::Environment, c.environment.clone().unwrap_or_default());
-        put(FieldId::Example, c.example.clone().unwrap_or_default());
-        put(FieldId::Args, run_config::join_args(&c.args));
-        put(FieldId::Env, run_config::join_env(&c.env));
-        put(FieldId::RubyArgs, run_config::join_args(&c.ruby_args));
-        put(FieldId::Cwd, c.cwd.clone().unwrap_or_default());
+        let text = |f: &Field| match f.key {
+            "name" => c.name.clone(),
+            ARGS => run_config::join_args(&c.args),
+            "env" => run_config::join_env(&c.env),
+            "cwd" => c.cwd.clone().unwrap_or_default(),
+            key => match c.values.get(key) {
+                Some(Value::Text(t)) => t.clone(),
+                Some(Value::Number(n)) => n.to_string(),
+                Some(Value::List(l)) => run_config::join_args(l),
+                None => String::new(),
+            },
+        };
+        let texts = c.kind.fields.iter().map(|f| (f.key, text(f))).filter(|(_, t)| !t.is_empty()).collect();
         let named = c.origin != Origin::CurrentFile;
-        Self { original: named.then(|| c.name.clone()), in_file: c.origin == Origin::File, found: c.origin == Origin::Detected, kind: c.kind, texts, changed: false }
+        Self { original: named.then(|| c.name.clone()), in_file: c.origin == Origin::File, found: c.origin == Origin::Detected, kind: Ok(c.kind), texts, changed: false }
+    }
+
+    fn broken(b: run_config::Broken) -> Self {
+        Self { original: Some(b.name.clone()), in_file: true, found: false, kind: Err(b.why), texts: HashMap::from([(NAME.key, b.name)]), changed: false }
+    }
+
+    fn fields(&self) -> &'static [Field] {
+        self.kind.as_ref().map_or(&[], |k| k.fields)
     }
 
     fn text(&self, id: FieldId) -> &str {
-        self.texts.get(&id).map_or("", String::as_str)
+        self.texts.get(id).map_or("", String::as_str)
     }
 
-    fn fields(kind: Kind) -> &'static [FieldId] {
-        use FieldId::*;
-        match kind {
-            Kind::RailsServer => &[Name, Host, Port, Args, Environment, Env, RubyArgs, Cwd],
-            Kind::RailsConsole => &[Name, Args, Environment, Env, RubyArgs, Cwd],
-            Kind::Rake => &[Name, Target, Args, Environment, Env, RubyArgs, Cwd],
-            Kind::Ruby => &[Name, Target, Args, Env, RubyArgs, Cwd],
-            Kind::Rspec | Kind::Minitest => &[Name, Target, Example, Args, Environment, Env, RubyArgs, Cwd],
-            Kind::Command => &[Name, Target, Args, Env, Cwd],
-        }
+    fn field(&self, id: FieldId) -> Option<&'static Field> {
+        self.fields().iter().find(|f| f.key == id)
     }
 
-    fn label(kind: Kind, id: FieldId) -> &'static str {
-        match id {
-            FieldId::Name => "Name",
-            FieldId::Target => kind.target_field().map_or("Target", |(_, l)| l),
-            FieldId::Host => "IP address",
-            FieldId::Port => "Port",
-            FieldId::Environment => "Environment",
-            FieldId::Example => if kind == Kind::Rspec { "Example name" } else { "Test name" },
-            FieldId::Args => match kind {
-                Kind::RailsServer => "Server arguments",
-                Kind::RailsConsole => "Console arguments",
-                Kind::Ruby => "Script arguments",
-                Kind::Rspec => "RSpec arguments",
-                Kind::Rake => "Task arguments",
-                _ => "Arguments",
-            },
-            FieldId::Env => "Environment variables",
-            FieldId::RubyArgs => "Ruby arguments",
-            FieldId::Cwd => "Working directory",
-        }
+    /// Put `text` in field `id`, if it has that field.
+    fn set(&mut self, id: FieldId, text: String) {
+        if self.field(id).is_none() || self.text(id) == text { return }
+        if text.is_empty() { self.texts.remove(id); } else { self.texts.insert(id, text); }
+        self.changed = true;
     }
 
-    fn placeholder(kind: Kind, id: FieldId) -> &'static str {
-        match (id, kind) {
-            (FieldId::Target, Kind::Rake) => "db:seed, or task[arg1,arg2]",
-            (FieldId::Target, Kind::Ruby) => "bin/script.rb",
-            (FieldId::Target, Kind::Command) => "bin/dev, or a command on PATH",
-            (FieldId::Target, Kind::Rspec) => "spec (all specs when empty)",
-            (FieldId::Target, Kind::Minitest) => "test (all tests when empty)",
-            (FieldId::Host, _) => "localhost",
-            (FieldId::Port, _) => "3000",
-            (FieldId::Environment, _) => "development",
-            (FieldId::Example, _) => "every one when empty",
-            (FieldId::Args, _) => "as in a shell: -p 4000 --name 'my app'",
-            (FieldId::Env, _) => "NAME=value OTHER='with spaces'",
-            (FieldId::RubyArgs, _) => "-W0 -rprofile (through RUBYOPT)",
-            (FieldId::Cwd, _) => "the project folder",
-            _ => "",
-        }
-    }
-
-    /// What is wrong with field `id` as typed.
-    fn error(&self, id: FieldId) -> Option<&'static str> {
-        let t = self.text(id).trim();
-        match id {
-            FieldId::Name if t.is_empty() => Some("It needs a name"),
-            FieldId::Target if t.is_empty() && self.kind.target_required() => Some(match self.kind { Kind::Rake => "A Rake task needs its task", Kind::Ruby => "A Ruby script needs its script", _ => "A command needs its program" }),
-            FieldId::Port if !t.is_empty() && t.parse::<u16>().is_err() => Some("A port is a number up to 65535"),
-            FieldId::Args | FieldId::RubyArgs => run_config::split_args(t).err(),
-            FieldId::Env => run_config::split_env(t).err(),
-            FieldId::Cwd if std::path::Path::new(t).is_absolute() || std::path::Path::new(t).components().any(|c| matches!(c, std::path::Component::ParentDir)) => Some("The working folder must stay inside the project"),
-            _ => None,
+    /// What is wrong with field `f` as typed.
+    fn error(&self, f: &Field) -> Option<&'static str> {
+        let t = self.text(f.key).trim();
+        if t.is_empty() { return f.missing }
+        match f.input {
+            Input::Port if t.parse::<u16>().is_err() => Some("A port is a number up to 65535"),
+            Input::Args => run_config::split_args(t).err(),
+            Input::Env => run_config::split_env(t).err(),
+            Input::Folder if std::path::Path::new(t).is_absolute() || std::path::Path::new(t).components().any(|c| matches!(c, std::path::Component::ParentDir)) => Some("The working folder must stay inside the project"),
+            _ => f.path_error(Some(self.text(CWD.key).trim()), t),
         }
     }
 
     /// The configuration its fields make, or the first field's error.
-    fn config(&self) -> Result<Configuration, (FieldId, &'static str)> {
-        for &id in Self::fields(self.kind) {
-            if let Some(why) = self.error(id) { return Err((id, why)) }
+    fn config(&self) -> Result<Configuration, &str> {
+        let kind = *self.kind.as_ref().map_err(String::as_str)?;
+        if let Some(why) = kind.fields.iter().find_map(|f| self.error(f)) { return Err(why) }
+        let mut c = Configuration::new(self.text(NAME.key).trim(), kind);
+        c.args = run_config::split_args(self.text(ARGS))?;
+        c.env = run_config::split_env(self.text(ENV.key))?;
+        c.cwd = Some(self.text(CWD.key).trim().to_owned()).filter(|t| !t.is_empty() && t != ".");
+        for f in kind.fields.iter().filter(|f| ![NAME.key, ARGS, ENV.key, CWD.key].contains(&f.key)) {
+            let t = self.text(f.key).trim();
+            if t.is_empty() { continue }
+            let value = match f.input {
+                Input::Port => t.parse().map(Value::Number).map_err(|_| "A port is a number up to 65535")?,
+                Input::Args => Value::List(run_config::split_args(t)?),
+                _ => Value::Text(t.to_owned()),
+            };
+            c.values.insert(f.key, value);
         }
-        let text = |id| Some(self.text(id).trim().to_owned()).filter(|t| !t.is_empty());
-        let shows = |id| Self::fields(self.kind).contains(&id);
-        let c = Configuration {
-            name: self.text(FieldId::Name).trim().to_owned(),
-            kind: self.kind,
-            target: text(FieldId::Target).filter(|_| shows(FieldId::Target)),
-            args: run_config::split_args(self.text(FieldId::Args)).unwrap_or_default(),
-            env: run_config::split_env(self.text(FieldId::Env)).unwrap_or_default(),
-            cwd: text(FieldId::Cwd).filter(|c| c != "."),
-            host: text(FieldId::Host).filter(|_| shows(FieldId::Host)),
-            port: text(FieldId::Port).filter(|_| shows(FieldId::Port)).and_then(|p| p.parse().ok()),
-            environment: text(FieldId::Environment).filter(|_| shows(FieldId::Environment)),
-            ruby_args: if shows(FieldId::RubyArgs) { run_config::split_args(self.text(FieldId::RubyArgs)).unwrap_or_default() } else { Vec::new() },
-            example: text(FieldId::Example).filter(|_| shows(FieldId::Example)),
-            origin: Origin::File,
-        };
-        c.check().map_err(|why| (FieldId::Name, why))?;
+        c.check()?;
         Ok(c)
     }
 }
 
 impl RunDialog {
-    fn new(list: &[Configuration]) -> Self {
-        let entries: Vec<Entry> = list.iter().filter(|c| c.origin != Origin::CurrentFile).map(Entry::of).collect();
+    fn new(list: run_config::Contents, found: Arc<run_config::Found>) -> Self {
+        let entries: Vec<Entry> = list.configurations.iter().map(Entry::of).chain(list.broken.into_iter().map(Entry::broken)).collect();
         let selected = (!entries.is_empty()).then_some(0);
-        Self { entries, removed: Vec::new(), selected, error: None, notice: None, picker: None }
+        Self { entries, found, removed: Vec::new(), selected, error: None, notice: None, picker: None }
     }
 
     /// The selected configuration's index.
@@ -295,36 +279,58 @@ impl RunDialog {
         self.selected.filter(|&i| i < self.entries.len())
     }
 
-    /// The configurations by kind, in RubyMine's order: each kind with any, as a heading, then its configurations.
+    /// The configurations by kind, in RubyMine's order: each kind with any, as a heading, then its configurations; last
+    /// what Lenz does not understand.
     pub fn tree(&self) -> Vec<TreeRow> {
         let mut rows = Vec::new();
-        for kind in Kind::ALL {
-            let mine: Vec<(usize, &Entry)> = self.entries.iter().enumerate().filter(|(_, e)| e.kind == kind).collect();
+        for kind in run_config::frameworks().map(Some).chain([None]) {
+            let mine: Vec<(usize, &Entry)> = self.entries.iter().enumerate().filter(|(_, e)| e.kind.as_ref().ok().copied() == kind).collect();
             if mine.is_empty() { continue }
-            rows.push(TreeRow { depth: 0, label: kind_heading(kind).into(), kind, entry: None, changed: false, found: false });
+            let broken = kind.is_none();
+            rows.push(TreeRow { depth: 0, label: kind.map_or("Not understood", |k| k.heading).into(), kind, entry: None, changed: false, found: false, broken });
             for (i, e) in mine {
-                let name = e.text(FieldId::Name).trim();
-                rows.push(TreeRow { depth: 1, label: if name.is_empty() { "Unnamed".into() } else { name.to_owned() }, kind, entry: Some(i), changed: e.changed, found: e.found && !e.changed });
+                let name = e.text(NAME.key).trim();
+                rows.push(TreeRow { depth: 1, label: if name.is_empty() { "Unnamed".into() } else { name.to_owned() }, kind, entry: Some(i), changed: e.changed, found: e.found && !e.changed, broken });
             }
         }
         rows
     }
 
-    /// The selected configuration's kind, as its fields' heading says.
+    /// The + menu: what was found in this project, then each language's frameworks.
+    pub fn choices(&self) -> Vec<Choice> {
+        let found = self.found.configurations.iter().map(|c| (c.kind, c.cwd.clone())).collect();
+        let groups = run_config::GROUPS.iter().map(|g| (g.name, g.frameworks.iter().map(|&k| (k, None)).collect()));
+        std::iter::once(("In this project", found)).chain(groups)
+            .flat_map(|(name, kinds): (_, Vec<_>)| kinds.into_iter().enumerate().map(move |(i, (kind, folder))| Choice { heading: (i == 0).then_some(name), kind, folder })).collect()
+    }
+
+    /// Whether Import from RubyMine is offered: the project has Ruby.
+    pub fn offers_import(&self) -> bool {
+        self.found.has(&run_config::ruby::GROUP)
+    }
+
+    /// The selected configuration's kind, as its fields' heading says; none for one Lenz cannot use.
     pub fn kind(&self) -> Option<Kind> {
-        self.selected().map(|i| self.entries[i].kind)
+        self.entries.get(self.selected()?)?.kind.as_ref().ok().copied()
+    }
+
+    /// Why the selected entry of the file cannot be used, if so.
+    pub fn broken(&self) -> Option<&str> {
+        self.entries.get(self.selected()?)?.kind.as_ref().err().map(String::as_str)
     }
 
     /// The selected configuration's fields, in RubyMine's order for its kind.
     pub fn fields(&self) -> Vec<FieldView> {
         let Some(e) = self.selected().map(|i| &self.entries[i]) else { return Vec::new() };
-        Entry::fields(e.kind).iter().map(|&id| FieldView {
-            id,
-            label: Entry::label(e.kind, id),
-            value: e.text(id).to_owned(),
-            input: match id { FieldId::Environment => FieldInput::Choice(ENVIRONMENTS), FieldId::Cwd => FieldInput::Folder, _ => FieldInput::Text },
-            placeholder: Entry::placeholder(e.kind, id),
-            error: e.error(id),
+        e.fields().iter().map(|f| FieldView {
+            id: f.key,
+            label: f.label,
+            value: e.text(f.key).to_owned(),
+            input: match f.input { Input::Choice { usual, .. } => FieldInput::Choice(usual), Input::Folder => FieldInput::Folder, _ => FieldInput::Text },
+            placeholder: f.placeholder,
+            error: e.error(f),
+            part: f.part,
+            narrow: matches!(f.input, Input::Port),
         }).collect()
     }
 
@@ -348,8 +354,8 @@ impl RunDialog {
     pub fn unappliable(&self) -> Option<String> {
         let mut seen: Vec<&str> = Vec::new();
         for e in &self.entries {
-            let name = e.text(FieldId::Name).trim();
-            if let Err((_, why)) = e.config() { return Some(format!("“{}”: {why}", if name.is_empty() { "Unnamed" } else { name })) }
+            let name = e.text(NAME.key).trim();
+            if e.kind.is_ok() && let Err(why) = e.config() { return Some(format!("“{}”: {why}", if name.is_empty() { "Unnamed" } else { name })) }
             if seen.contains(&name) { return Some(format!("Two configurations are named “{name}”")) }
             seen.push(name);
         }
@@ -362,20 +368,10 @@ impl RunDialog {
             DialogButton::Cancel => None,
             DialogButton::Apply if !self.changed() => Some("Nothing changed".into()),
             DialogButton::Run | DialogButton::Debug if self.selected().is_none() => Some("Choose a configuration".into()),
+            DialogButton::Run | DialogButton::Debug if self.broken().is_some() => self.broken().map(str::to_owned),
+            DialogButton::Debug if let Some(Err(why)) = self.kind().map(|k| run_config::for_kind(k, &self.found)) => Some(why.into()),
             _ => self.unappliable(),
         }
-    }
-}
-
-fn kind_heading(kind: Kind) -> &'static str {
-    match kind {
-        Kind::RailsServer => "Rails",
-        Kind::RailsConsole => "IRB / Rails console",
-        Kind::Rake => "Rake",
-        Kind::Ruby => "Ruby",
-        Kind::Rspec => "RSpec",
-        Kind::Minitest => "Test::Unit / Minitest",
-        Kind::Command => "Command",
     }
 }
 
@@ -391,8 +387,8 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.launch_refused("Open a project folder first") };
         if let DialogCommand::Open(name) = command {
-            let (list, error) = run_config::all(&root);
-            let mut dialog = RunDialog::new(&list);
+            let (list, error) = run_config::all(&root, &self.state.found);
+            let mut dialog = RunDialog::new(list, self.state.found.clone());
             let wanted = name.or_else(|| self.launches_last_name());
             if let Some(i) = wanted.and_then(|n| dialog.entries.iter().position(|e| e.original.as_deref() == Some(n.as_str()))) { dialog.selected = Some(i) }
             dialog.error = error;
@@ -406,11 +402,11 @@ impl Session {
         match command {
             DialogCommand::Open(_) => {}
             DialogCommand::Select(i) => if i < d.entries.len() { d.selected = Some(i) },
-            DialogCommand::Add(kind) => {
+            DialogCommand::Add { kind, folder } => {
                 let mut name = "Unnamed".to_owned();
                 let mut n = 2;
-                while d.entries.iter().any(|e| e.text(FieldId::Name).trim() == name) { name = format!("Unnamed ({n})"); n += 1 }
-                let mut e = Entry::of(&Configuration { name, kind, ..Configuration::default() });
+                while d.entries.iter().any(|e| e.text(NAME.key).trim() == name) { name = format!("Unnamed ({n})"); n += 1 }
+                let mut e = Entry::of(&Configuration { cwd: folder, ..Configuration::new(name, kind) });
                 e.original = None;
                 e.in_file = false;
                 e.changed = true;
@@ -422,13 +418,13 @@ impl Session {
                 if e.in_file && let Some(name) = e.original { d.removed.push(name) }
                 d.selected = if d.entries.is_empty() { None } else { Some(i.min(d.entries.len() - 1)) };
             },
-            DialogCommand::Copy => if let Some(i) = d.selected() {
+            DialogCommand::Copy => if let Some(i) = d.selected().filter(|_| d.broken().is_none()) {
                 let mut e = d.entries[i].clone();
-                let base = format!("{} (copy)", e.text(FieldId::Name).trim());
+                let base = format!("{} (copy)", e.text(NAME.key).trim());
                 let mut name = base.clone();
                 let mut n = 2;
-                while d.entries.iter().any(|x| x.text(FieldId::Name).trim() == name) { name = format!("{base} {n}"); n += 1 }
-                e.texts.insert(FieldId::Name, name);
+                while d.entries.iter().any(|x| x.text(NAME.key).trim() == name) { name = format!("{base} {n}"); n += 1 }
+                e.texts.insert(NAME.key, name);
                 e.original = None;
                 e.in_file = false;
                 e.found = false;
@@ -437,26 +433,21 @@ impl Session {
                 d.selected = Some(i + 1);
             },
             DialogCommand::SetField(id, text) => if let Some(i) = d.selected() {
-                let e = &mut d.entries[i];
-                if e.text(id) != text {
-                    if text.is_empty() { e.texts.remove(&id); } else { e.texts.insert(id, text); }
-                    e.changed = true;
-                }
+                d.entries[i].set(id, text);
             },
             DialogCommand::OpenPicker(id) => if let Some(i) = d.selected() {
-                let current = d.entries[i].text(id).trim().to_owned();
-                let options: Vec<FieldOption> = match id {
-                    // The usual three, then the app's own (config/environments/staging.rb).
-                    FieldId::Environment => {
-                        let mut names: Vec<String> = ENVIRONMENTS.iter().map(|s| (*s).to_owned()).collect();
-                        let mut more: Vec<String> = std::fs::read_dir(root.join("config/environments")).into_iter().flatten().flatten()
-                            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".rb").map(str::to_owned)).filter(|n| !names.contains(n)).collect();
-                        more.sort();
-                        names.extend(more);
+                let e = &d.entries[i];
+                let current = e.text(id).trim().to_owned();
+                let options: Vec<FieldOption> = match e.field(id).map(|f| f.input) {
+                    // The usual ones, then the project's own.
+                    Some(Input::Choice { usual, more }) => {
+                        let place = Place { root: root.clone(), cwd: root.join(e.text(CWD.key).trim()), env: Vec::new() };
+                        let mut names: Vec<String> = usual.iter().map(|s| (*s).to_owned()).collect();
+                        names.extend(more(&place).into_iter().filter(|n| !usual.contains(&n.as_str())));
                         names.into_iter().map(|n| FieldOption { label: n.clone(), value: n, depth: 0 }).collect()
                     }
                     // The project folder, then its folders as a tree (those the project's index holds: ignored ones never).
-                    FieldId::Cwd => {
+                    Some(Input::Folder) => {
                         // Each folder once, with the folders above it (a tree has no gaps), in the tree's order.
                         let mut dirs: std::collections::BTreeSet<Vec<String>> = std::collections::BTreeSet::new();
                         for dir in self.state.project.as_ref().into_iter().flat_map(|p| p.dirs()) {
@@ -483,32 +474,29 @@ impl Session {
             DialogCommand::PickerChoose(n) => if let Some(p) = d.picker.take() {
                 let shown = p.shown();
                 if let (Some(o), Some(i)) = (shown.get(n.unwrap_or(p.at)), d.selected()) {
-                    let e = &mut d.entries[i];
-                    if e.text(p.field) != o.value {
-                        if o.value.is_empty() { e.texts.remove(&p.field); } else { e.texts.insert(p.field, o.value.clone()); }
-                        e.changed = true;
-                    }
+                    d.entries[i].set(p.field, o.value.clone());
                 }
             },
             DialogCommand::ClosePicker => d.picker = None,
-            DialogCommand::Cycle(id, forward) => if let Some(i) = d.selected() && id == FieldId::Environment {
+            DialogCommand::Cycle(id, forward) => if let Some(i) = d.selected() {
                 let e = &mut d.entries[i];
-                let at = ENVIRONMENTS.iter().position(|v| *v == e.text(id).trim());
-                let next = match (at, forward) {
-                    (None, true) => 0,
-                    (None, false) => ENVIRONMENTS.len() - 1,
-                    (Some(a), true) => (a + 1) % ENVIRONMENTS.len(),
-                    (Some(a), false) => (a + ENVIRONMENTS.len() - 1) % ENVIRONMENTS.len(),
+                let Some(Input::Choice { usual, .. }) = e.field(id).map(|f| f.input) else { return repaint };
+                let now = e.text(id).trim();
+                let next = match (usual.iter().position(|v| *v == now), forward) {
+                    (None, true) => usual.first(),
+                    (None, false) => usual.last(),
+                    (Some(a), true) => usual.iter().cycle().nth(a + 1),
+                    (Some(a), false) => usual.iter().rev().cycle().nth(usual.len() - a),
                 };
-                e.texts.insert(id, ENVIRONMENTS[next].to_owned());
-                e.changed = true;
+                if let Some(v) = next { e.set(id, (*v).to_owned()) }
             },
+            DialogCommand::ImportRubyMine if !d.offers_import() => {}
             DialogCommand::ImportRubyMine => {
                 let found = run_config::rubymine::find(&root);
                 let mut added = 0;
                 let mut left: Vec<String> = found.skipped.iter().map(|(n, why)| format!("“{n}” ({why})")).collect();
                 for c in found.configurations {
-                    if d.entries.iter().any(|e| e.text(FieldId::Name).trim() == c.name) { left.push(format!("“{}” (the name is taken)", c.name)); continue }
+                    if d.entries.iter().any(|e| e.text(NAME.key).trim() == c.name) { left.push(format!("“{}” (the name is taken)", c.name)); continue }
                     let mut e = Entry::of(&c);
                     e.original = None;
                     e.in_file = false;
@@ -563,7 +551,7 @@ impl Session {
                 return repaint;
             }
             // The top bar's list and choice follow what was written.
-            self.reread_run_names();
+            self.reread_runs();
         }
         match button {
             DialogButton::Apply => repaint,
@@ -599,7 +587,7 @@ impl Session {
         }
         let current = run_config::read(root)?;
         for (_, original, in_file, c) in &changed {
-            let replacing = original.as_deref().filter(|o| *in_file && current.iter().any(|x| x.name == *o));
+            let replacing = original.as_deref().filter(|o| *in_file && current.has(o));
             run_config::save(root, replacing, Some(c))?;
         }
         let count = changed.len() + removed.len();

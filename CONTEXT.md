@@ -174,9 +174,18 @@ A **Connection**'s mark (`production = true`) that shows it in the error colour 
 _Avoid_: prod flag, danger mode
 
 **Run Configuration**:
-A named way to start a program from Lenz Code: a Rails server or console, a Rake task, a Ruby script or a command,
-found in the project or written in its `.lenz/run.toml`. Run starts it; Debug starts it under the debugger.
+A saved way to start a program or tests from Lenz Code: its **Framework** and that framework's settings, found in the
+project or written in its `.lenz/run.toml`. Run starts it; Debug starts it under its **Debugger**.
 _Avoid_: launch config, target
+
+**Framework**:
+What a **Run Configuration** runs with: a Rails server, RSpec, a command. It decides the settings it has and the command
+it becomes.
+_Avoid_: kind (that is the file's key), type, runner
+
+**Debugger**:
+The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem.
+_Avoid_: adapter (the protocol's word), debug server
 
 **Breakpoint**:
 A line of a file where the debugger stops the program; it follows its line as the text is edited. Not yet set while
@@ -204,7 +213,8 @@ _Avoid_: debug tool window, debug panel
 - Each **Change Block** has exactly one **Connector**
 - A **Console File** belongs to exactly one **Connection**; a **Connection** has one or more **Console Files**
 - The **Results Pane** shows the last run of the active **Console File**
-- A **Debug Session** runs one **Run Configuration** and sends it every **Breakpoint**; a stopped one has an **Execution Point**
+- A **Run Configuration** has one **Framework**; a **Debugger** serves every framework of its language
+- A **Debug Session** runs one **Run Configuration** and sends its **Debugger** each **Breakpoint** in a file it reads; a stopped one has an **Execution Point**
 - A **Repository Window** shows one **Change Set** at a time, picked in its **Change Set Picker** (in the **Overview**) or given on the command line
 
 ## Flagged ambiguities

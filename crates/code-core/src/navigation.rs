@@ -67,7 +67,7 @@ pub struct Row {
     pub on: Option<bool>,
     pub shortcut: Option<String>,
     /// What kind of Run Configuration it is, in the choosers of those.
-    pub run: Option<crate::run_config::Kind>,
+    pub run: Option<crate::run_config::Icon>,
     pub(crate) target: Target,
 }
 impl Row {
@@ -108,8 +108,8 @@ pub(crate) struct Snapshot {
     pub nearby: bool,
     /// Run and Debug: the configurations (name, what it runs); Evaluate and Watch: earlier expressions, newest first.
     pub choices: Vec<(String, String)>,
-    /// The kinds of the configurations among them, in their order.
-    pub runs: Vec<crate::run_config::Kind>,
+    /// What the configurations' rows show beside those, in their order.
+    pub runs: Vec<RunRow>,
 }
 pub(crate) fn rank(snapshot: Snapshot, scope: Scope, query: &str, current: impl Fn() -> bool) -> Option<(Vec<Row>, usize)> {
     rank_with_total(snapshot, scope, query, current, None)
@@ -241,6 +241,19 @@ fn file_row(path: PathBuf, detail: String, at: Option<LineColumn>) -> Row {
 
 pub use lenz_content::double_shift::DoubleShift;
 
+/// How a configuration's row differs from a plain choice: its framework's icon, and why it cannot be started.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunRow {
+    pub icon: Option<crate::run_config::Icon>,
+    pub disabled: Option<&'static str>,
+}
+
+impl RunRow {
+    fn on(self, row: Row) -> Row {
+        Row { run: self.icon, disabled: self.disabled, ..row }
+    }
+}
+
 /// The rows of a scope that lists choices instead of searching: Run's and Debug's configurations (their names
 /// matched loosely), and Evaluate's and Watch's typed expression followed by the earlier ones.
 fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row>> {
@@ -253,13 +266,13 @@ fn choice_rows(snapshot: &Snapshot, scope: Scope, query: &str) -> Option<Vec<Row
             scored.sort_by_key(|&(s, i)| (std::cmp::Reverse(s), i));
             Some(scored.into_iter().map(|(_, i)| {
                 let (name, detail) = &snapshot.choices[i];
-                Row { run: snapshot.runs.get(i).copied(), ..row(name.clone(), detail.clone(), Target::Run { name: name.clone(), debug }) }
+                snapshot.runs.get(i).copied().unwrap_or_default().on(row(name.clone(), detail.clone(), Target::Run { name: name.clone(), debug }))
             }).collect())
         }
         Scope::Configurations => {
             let mut rows: Vec<Row> = snapshot.choices.iter().enumerate()
                 .filter(|(_, (name, _))| query.is_empty() || lenz_content::fuzzy::score(query, name).is_some())
-                .map(|(i, (name, detail))| Row { run: snapshot.runs.get(i).copied(), ..row(name.clone(), detail.clone(), Target::Select { name: name.clone() }) }).collect();
+                .map(|(i, (name, detail))| snapshot.runs.get(i).copied().unwrap_or_default().on(row(name.clone(), detail.clone(), Target::Select { name: name.clone() }))).collect();
             // Then the dialog, as RubyMine's list ends with Edit Configurations.
             if query.is_empty() || lenz_content::fuzzy::score(query, "Edit Run Configurations").is_some() {
                 rows.push(row("Edit Run Configurations…".into(), "add, change or remove configurations".into(), Target::Action(CommandId::EditRunConfigurations)));

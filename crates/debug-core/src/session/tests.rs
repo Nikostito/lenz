@@ -1,5 +1,10 @@
 use super::*;
 
+static GEM: Adapter = Adapter {
+    id: "rdbg", launch: || json!({}), attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
+    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code",
+};
+
 /// Answers requests as the Ruby debug gem did in the recorded Rails session (docs/research/ruby-debugger-dap.md),
 /// one stop at a time.
 struct Fake {
@@ -88,7 +93,7 @@ impl Fake {
 }
 
 fn started() -> (Debugger, Fake) {
-    let mut d = Debugger::new();
+    let mut d = Debugger::new(&GEM);
     let mut f = Fake::new();
     d.set_breakpoints(Path::new("/app/c.rb"), vec![Spec { line: 7, ..Spec::default() }]);
     f.run(&mut d);
@@ -331,7 +336,7 @@ fn evaluations_answer_as_trees_to_open_and_watches_open_too() {
 
 #[test]
 fn breakpoints_set_before_the_handshake_wait_and_later_changes_go_at_once() {
-    let mut d = Debugger::new();
+    let mut d = Debugger::new(&GEM);
     d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, condition: Some("x > 1".into()), ..Spec::default() }]);
     let out = d.take_outbox();
     assert_eq!(out.len(), 1, "only initialize before the adapter is ready");
@@ -380,7 +385,7 @@ fn termination_and_a_closed_connection_end_the_session() {
 
 #[test]
 fn a_breakpoint_the_adapter_cannot_honour_is_not_sent_and_says_why() {
-    let mut d = Debugger::new();
+    let mut d = Debugger::new(&GEM);
     let mut f = Fake::new();
     f.hits = false;
     let path = Path::new("/a.rb");
@@ -398,7 +403,7 @@ fn a_breakpoint_the_adapter_cannot_honour_is_not_sent_and_says_why() {
 
 #[test]
 fn attaching_sends_attach_that_goes_on_running() {
-    let mut d = Debugger::attach();
+    let mut d = Debugger::attach(&GEM);
     let mut f = Fake::new();
     f.run(&mut d);
     assert_eq!(f.seen[..2], ["initialize".to_owned(), "attach".to_owned()]);
@@ -408,7 +413,7 @@ fn attaching_sends_attach_that_goes_on_running() {
 
 #[test]
 fn a_refused_handshake_is_said_in_the_console() {
-    let mut d = Debugger::new();
+    let mut d = Debugger::new(&GEM);
     let mut f = Fake::new();
     let out = d.take_outbox();
     f.reply(&mut d, &out[0], false, Value::Null);
@@ -493,10 +498,27 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
     assert!(out.iter().any(|(c, a)| c == "setBreakpoints" && a["breakpoints"] == json!([{"line": 3}, {"line": 9}, {"line": 12}])), "{out:?}");
     assert!(out.iter().any(|(c, a)| c == "setExceptionBreakpoints" && a["filters"] == json!(["any"])), "{out:?}");
     // Muted before the handshake: the first lists go out empty.
-    let mut d = Debugger::new();
+    let mut d = Debugger::new(&GEM);
     d.set_muted(true);
     d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, ..Spec::default() }]);
     let mut f = Fake::new();
     f.run(&mut d);
     assert!(f.seen.contains(&"setBreakpoints".to_owned()));
+}
+
+#[test]
+fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
+    static X: Adapter = Adapter { id: "x", launch: || json!({"mode": "exec"}), attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread" };
+    for (mut d, command, arguments) in [(Debugger::new(&X), "launch", json!({"mode": "exec"})), (Debugger::attach(&X), "attach", json!({"pid": 7}))] {
+        let mut f = Fake::new();
+        f.hits = false;
+        let path = Path::new("/a.x");
+        d.set_breakpoints(path, vec![Spec { line: 5, hit_condition: Some("3".into()), ..Spec::default() }]);
+        let first = d.take_outbox();
+        assert_eq!((first.len(), &first[0]["arguments"]["adapterID"]), (1, &json!("x")));
+        f.answer(&mut d, &first[0]);
+        let next = d.take_outbox();
+        assert!(next.iter().any(|r| r["command"] == command && r["arguments"] == arguments), "{next:?}");
+        assert_eq!(d.breakpoints(path)[0].message.as_deref(), Some("This x debugger has no hit counts: update x or remove the hit count"));
+    }
 }
