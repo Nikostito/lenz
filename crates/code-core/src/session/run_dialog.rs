@@ -592,7 +592,7 @@ impl Session {
                 let options: Vec<FieldOption> = match e.field(id).map(|f| f.input) {
                     // The usual ones, then the project's own.
                     Some(Input::Choice { usual, more }) => {
-                        let place = Place { root: root.clone(), cwd: root.join(e.text(CWD.key).trim()), env: run_config::Env::default() };
+                        let place = Place { root: root.clone(), cwd: root.join(e.text(CWD.key).trim()), env: run_config::Env::default(), cache: PathBuf::new() };
                         let mut names: Vec<String> = usual.iter().map(|s| (*s).to_owned()).collect();
                         names.extend(more(&place).into_iter().filter(|n| !usual.contains(&n.as_str())));
                         names.into_iter().map(|n| FieldOption { label: n.clone(), value: n, depth: 0 }).collect()

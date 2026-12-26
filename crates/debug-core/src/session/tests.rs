@@ -2,7 +2,7 @@ use super::*;
 
 static GEM: Adapter = Adapter {
     id: "rdbg", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
-    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None,
+    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true,
 };
 
 fn paths() -> Paths {
@@ -512,7 +512,7 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
 
 #[test]
 fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
-    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None };
+    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None, one_thread: false, exit_code: true };
     for (mut d, command, arguments) in [(Debugger::new(&X, &paths(), json!({})), "launch", json!({"mode": "exec"})), (Debugger::attach(&X, &paths()), "attach", json!({"pid": 7}))] {
         let mut f = Fake::new();
         f.hits = false;
@@ -530,7 +530,7 @@ fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
 /// Delve 1.28: it starts the program itself and serves until it is told to go. The messages below are its own.
 static DLV: Adapter = Adapter {
     id: "go", begin: "attach", launch: |p| json!({"mode": "remote", "substitutePath": [{"from": p.opened, "to": p.real}]}), lingers: true,
-    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None,
+    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None, one_thread: false, exit_code: true,
 };
 
 /// Answer the newest request of `command`, which is taken from the outbox.
@@ -666,7 +666,7 @@ fn a_pointer_opens_straight_to_what_it_points_to() {
 /// debugpy 1.8.23, started by Lenz: it asks for the program's terminal. The messages below are its own.
 static PY: Adapter = Adapter {
     id: "debugpy", begin: "launch", launch: |p| json!({"console": "integratedTerminal", "pathMappings": [{"localRoot": p.opened, "remoteRoot": p.real}]}), lingers: true,
-    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]),
+    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]), one_thread: false, exit_code: true,
 };
 
 fn debugpy() -> (Debugger, Fake) {
@@ -792,4 +792,215 @@ fn ports_other_programs_can_use_end_the_session() {
     assert_eq!((d.status(), d.failure()), (&Status::Running, None));
     f.event(&mut d, "debugpySockets", json!({"sockets": [{"host": "127.0.0.1", "port": 42299, "internal": false}, {"host": "127.0.0.1", "port": 46191, "internal": true}]}));
     assert_eq!((d.status(), d.failure()), (&Status::Ended, Some(OPEN_PORT)));
+}
+
+static JAVA: Adapter = Adapter {
+    id: "java", begin: "attach", launch: |_| json!({"hostName": "127.0.0.1"}), lingers: false, attach: || json!({}), name: "java-debug", update: "install version 0.53.1",
+    threads: "it is running", terminal: false, no_errors: None, one_thread: true, exit_code: false,
+};
+
+/// A Java program that runs, with the threads 1 (`main`) and 6.
+fn java() -> (Debugger, Fake) {
+    let mut d = Debugger::new(&JAVA, &paths(), json!({}));
+    let mut f = Fake::new();
+    f.run(&mut d);
+    (d, f)
+}
+
+/// Thread `thread` stops alone, as java-debug says it.
+fn stops(d: &mut Debugger, f: &mut Fake, reason: &str, thread: i64) {
+    f.event(d, "stopped", json!({"reason": reason, "threadId": thread, "allThreadsStopped": false}));
+    f.run(d);
+}
+
+/// The thread shown, and those behind it.
+fn shown(d: &Debugger) -> (Option<i64>, Vec<i64>) {
+    (d.selected_thread(), d.waiting().iter().map(|s| s.thread).collect())
+}
+
+/// What was asked since, by command and thread.
+fn asked(d: &mut Debugger, f: &mut Fake) -> Vec<(String, i64)> {
+    let out = d.take_outbox();
+    let asked = out.iter().filter(|r| r["arguments"]["threadId"].is_i64()).map(|r| (r["command"].as_str().unwrap().to_owned(), r["arguments"]["threadId"].as_i64().unwrap())).collect();
+    for r in &out { f.answer(d, r) }
+    f.run(d);
+    asked
+}
+
+#[test]
+fn stops_of_several_threads_wait_their_turn() {
+    let (mut d, mut f) = java();
+    let ask = |command: &str, thread: i64| (command.to_owned(), thread);
+    stops(&mut d, &mut f, "breakpoint", 6);
+    stops(&mut d, &mut f, "breakpoint", 7);
+    stops(&mut d, &mut f, "breakpoint", 8);
+    assert_eq!(shown(&d), (Some(6), vec![7, 8]), "the first stays shown");
+    // Resume goes to the next, and then to the program.
+    assert!(d.resume());
+    assert_eq!(asked(&mut d, &mut f), [ask("continue", 6), ask("stackTrace", 7)]);
+    assert_eq!((shown(&d), d.status(), d.frames().len()), ((Some(7), vec![8]), &Status::Stopped, 5));
+    // A step keeps its own thread: a stop of another meanwhile waits too.
+    assert!(d.step(Step::Over));
+    assert_eq!(asked(&mut d, &mut f), [ask("next", 7)]);
+    stops(&mut d, &mut f, "breakpoint", 6);
+    assert_eq!((d.status(), d.waiting().len()), (&Status::Running, 2));
+    stops(&mut d, &mut f, "step", 7);
+    assert_eq!(shown(&d), (Some(7), vec![8, 6]));
+    // Choosing a waiting thread shows it; the one left is the next.
+    f.event(&mut d, "thread", json!({"reason": "started", "threadId": 9}));
+    assert!(d.select_thread(6));
+    f.run(&mut d);
+    assert_eq!((shown(&d), d.stop().unwrap().reason.as_str()), ((Some(6), vec![7, 8]), "breakpoint"));
+    // One that runs has no stack to show.
+    assert!(!d.select_thread(1));
+    assert_eq!((shown(&d), said(&d).last().copied()), ((Some(6), vec![7, 8]), Some("The debugger cannot read thread #1 bin/rails's stack now: it is running")));
+    // Pause during a step that does not come back shows the next, and the step's own stop waits its turn.
+    d.step(Step::Over);
+    assert!(d.pause());
+    assert_eq!(asked(&mut d, &mut f), [ask("next", 6), ask("stackTrace", 7)]);
+    stops(&mut d, &mut f, "step", 6);
+    assert_eq!(shown(&d), (Some(7), vec![8, 6]));
+    // A thread that ends during its step gives way, and one that ends while it waits is gone.
+    d.step(Step::Out);
+    f.event(&mut d, "thread", json!({"reason": "exited", "threadId": 8}));
+    f.event(&mut d, "thread", json!({"reason": "exited", "threadId": 7}));
+    f.run(&mut d);
+    assert_eq!((shown(&d), d.status()), ((Some(6), vec![]), &Status::Stopped));
+    d.resume();
+    assert_eq!(d.status(), &Status::Running);
+    stops(&mut d, &mut f, "breakpoint", 6);
+    stops(&mut d, &mut f, "breakpoint", 7);
+    f.event(&mut d, "terminated", json!({}));
+    assert_eq!((d.status(), shown(&d)), (&Status::Ended, (None, vec![])), "nothing waits once it is over");
+}
+
+/// Pause holds the whole program, and only Resume lets all of it go, also after a step of one thread.
+#[test]
+fn pausing_java_holds_every_thread() {
+    let (mut d, mut f) = java();
+    let ask = |command: &str, thread: i64| (command.to_owned(), thread);
+    d.pause();
+    assert_eq!(asked(&mut d, &mut f), [ask("pause", 0)]);
+    f.event(&mut d, "stopped", json!({"reason": "pause", "threadId": 0, "allThreadsStopped": true}));
+    assert_eq!(asked(&mut d, &mut f), []);
+    assert_eq!((d.selected_thread(), d.frames().len()), (Some(1), 5), "the first thread, once they are known");
+    assert!(d.select_thread(6));
+    f.run(&mut d);
+    d.step(Step::Over);
+    assert_eq!(asked(&mut d, &mut f), [ask("next", 6)]);
+    stops(&mut d, &mut f, "step", 6);
+    assert!(d.select_thread(1), "the others are still held");
+    f.run(&mut d);
+    d.resume();
+    assert_eq!((asked(&mut d, &mut f), d.status()), (vec![ask("continue", 0)], &Status::Running));
+    stops(&mut d, &mut f, "breakpoint", 6);
+    d.resume();
+    assert_eq!(asked(&mut d, &mut f), [ask("continue", 6)]);
+    // Two that stop before Pause is answered go on with the others.
+    d.pause();
+    stops(&mut d, &mut f, "breakpoint", 6);
+    stops(&mut d, &mut f, "breakpoint", 7);
+    f.event(&mut d, "stopped", json!({"reason": "pause", "threadId": 0, "allThreadsStopped": true}));
+    f.run(&mut d);
+    d.resume();
+    assert_eq!((asked(&mut d, &mut f), d.status(), d.waiting().len()), (vec![ask("continue", 0)], &Status::Running, 0));
+}
+
+#[test]
+fn a_condition_java_debug_cannot_evaluate_says_so_in_the_console() {
+    let (mut d, mut f) = java();
+    f.event(&mut d, "usernotification", json!({"notificationType": "ERROR", "message": "Breakpoint condition 'nn == 4' error: nn cannot be resolved to a variable"}));
+    assert_eq!(d.console().last().map(|l| (l.kind, l.text.as_str())), Some((ConsoleKind::Error, "Breakpoint condition 'nn == 4' error: nn cannot be resolved to a variable")));
+}
+
+#[test]
+fn an_exception_stop_asks_what_it_was() {
+    let (mut d, mut f) = java();
+    f.hold.insert("exceptionInfo");
+    stops(&mut d, &mut f, "exception", 6);
+    assert_eq!(d.stop().unwrap().description, None);
+    let question = f.held.pop().unwrap();
+    assert_eq!(question["arguments"], json!({"threadId": 6}));
+    f.reply(&mut d, &question, true, json!({"exceptionId": "java.io.IOException", "description": "\"java.io.IOException: no room\"", "breakMode": "unhandled"}));
+    assert_eq!(d.stop().unwrap().description.as_deref(), Some("java.io.IOException: no room"));
+    // An answer to an earlier stop is not this one's.
+    d.resume();
+    stops(&mut d, &mut f, "exception", 6);
+    let question = f.held.pop().unwrap();
+    d.resume();
+    stops(&mut d, &mut f, "exception", 7);
+    f.reply(&mut d, &question, true, json!({"exceptionId": "X", "description": "\"old\""}));
+    assert_eq!(d.stop().unwrap().description, None);
+    // One that says what it was is not asked.
+    f.held.clear();
+    let (mut d, mut f) = started();
+    f.event(&mut d, "stopped", json!({"reason": "exception", "threadId": 6, "text": "boom"}));
+    f.run(&mut d);
+    assert!(!f.seen.iter().any(|c| c == "exceptionInfo"));
+}
+
+#[test]
+fn the_tabs_code_counts_where_the_debugger_knows_none() {
+    let (mut d, mut f) = java();
+    f.event(&mut d, "exited", json!({"exitCode": 0}));
+    assert_eq!(d.exit_code(), None, "java-debug says 0 for every program");
+    let (mut d, mut f) = started();
+    f.event(&mut d, "exited", json!({"exitCode": 3}));
+    assert_eq!(d.exit_code(), Some(3));
+}
+
+#[test]
+fn what_is_learned_late_is_told_with_the_program() {
+    let mut d = Debugger::new(&JAVA, &paths(), json!({"port": 1}));
+    d.set_launch(json!({"projectName": "shop"}));
+    let mut f = Fake::new();
+    f.hold.insert("attach");
+    f.run(&mut d);
+    assert_eq!(f.held[0]["arguments"], json!({"hostName": "127.0.0.1", "port": 1, "projectName": "shop"}));
+}
+
+/// A frame of a generated class has an empty path and a line of -1.
+#[test]
+fn a_frame_without_a_source_has_no_place() {
+    let mut d = delve(json!([{"id": 1, "name": "Proxy.run", "line": -1, "source": {"path": ""}}]));
+    d.take_outbox();
+    assert_eq!((d.frames()[0].path.as_deref(), d.frames()[0].line), (None, 0));
+}
+
+/// java-debug calls a list, and every object with a text of its own, lazy: asked for its children, it first answers with
+/// one without a name, which has the whole value and the children.
+#[test]
+fn a_lazy_value_is_read_at_once_and_opens_to_its_children() {
+    let (mut d, mut f) = java();
+    f.event(&mut d, "stopped", json!({"reason": "breakpoint", "threadId": 1, "allThreadsStopped": false}));
+    let of = |out: &[Value]| out.iter().filter(|r| r["command"] == "variables").map(|r| (r["arguments"]["variablesReference"].as_i64().unwrap(), r["arguments"]["count"].as_i64())).collect::<Vec<_>>();
+    let read = |d: &mut Debugger, f: &mut Fake| {
+        let lazy = |name: &str, value: &str, reference: i64, n: i64| json!({"name": name, "value": value, "type": value.split('@').next(), "variablesReference": reference, "indexedVariables": n, "presentationHint": {"lazy": true}});
+        let mut asked = Vec::new();
+        loop {
+            let out = d.take_outbox();
+            if out.is_empty() { return asked }
+            asked.extend(of(&out));
+            for r in out {
+                if r["command"] != "variables" { f.answer(d, &r); continue }
+                let variables = match r["arguments"]["variablesReference"].as_i64().unwrap() {
+                    60 => json!([{"name": "", "value": "Integer@57 \"5\"", "type": "", "variablesReference": 61}]),
+                    70 => json!([{"name": "", "value": "ArrayList@63 size=900", "type": "", "variablesReference": 71}]),
+                    71 => json!([{"name": "0", "value": "\"tea\"", "type": "String", "variablesReference": 0}]),
+                    _ => json!([lazy("n", "Integer@57", 60, 0), lazy("list", "ArrayList@63", 70, 900), {"name": "i", "value": "1", "type": "int", "variablesReference": 0}]),
+                };
+                f.reply(d, &r, true, json!({"variables": variables}));
+            }
+        }
+    };
+    let asked = read(&mut d, &mut f);
+    assert_eq!(asked.iter().map(|(r, _)| *r).collect::<Vec<_>>(), [1000, 60, 70], "their values, not their children");
+    let rows = |d: &Debugger| d.variable_rows().into_iter().filter(|r| r.depth > 0).map(|r| (r.name, r.value, r.kind, r.fold)).collect::<Vec<_>>();
+    let row = |name: &str, value: &str, kind: &str, fold: Fold| (name.to_owned(), value.to_owned(), Some(kind.to_owned()), fold);
+    assert_eq!(rows(&d), [row("n", "Integer@57 \"5\"", "Integer", Fold::Closed), row("list", "ArrayList@63 size=900", "ArrayList", Fold::Closed), row("i", "1", "int", Fold::Leaf)]);
+    assert_eq!(d.local("n"), Some(("Integer@57 \"5\"", Some("Integer"))), "also beside the code");
+    let key = d.variable_rows().into_iter().find(|r| r.name == "list").unwrap().key;
+    d.toggle(&key);
+    assert_eq!(read(&mut d, &mut f), [(71, Some(CHILD_LIMIT as i64))], "no more than are shown");
+    assert_eq!(rows(&d)[1..3], [row("list", "ArrayList@63 size=900", "ArrayList", Fold::Open), row("0", "\"tea\"", "String", Fold::Leaf)]);
 }

@@ -2886,6 +2886,8 @@ pub enum Ask {
     Subclasses,
     /// A hierarchy marker's ↓ on a method: the methods overriding it, from the symbol index like [`Ask::Super`].
     Overrides,
+    /// The library's source that a debugged program is in, by the address its debugger gave.
+    Frame,
 }
 
 impl Ask {
@@ -2900,7 +2902,7 @@ impl Ask {
             Ask::Symbols => semantics::Question::Symbols,
             Ask::FileSymbols => semantics::Question::FileSymbols,
             // never sent: these read the symbol index
-            Ask::Super | Ask::Subclasses | Ask::Overrides => semantics::Question::Definition,
+            Ask::Super | Ask::Subclasses | Ask::Overrides | Ask::Frame => semantics::Question::Definition,
         }
     }
 
@@ -2918,6 +2920,7 @@ impl Ask {
             Ask::Super => "Go to Super",
             Ask::Subclasses => "Subclasses",
             Ask::Overrides => "Overriding methods",
+            Ask::Frame => "Library source",
         }
     }
 
@@ -2933,7 +2936,7 @@ impl Ask {
 
     fn results(self) -> ResultsKind {
         match self {
-            Ask::Definition => ResultsKind::Definitions,
+            Ask::Definition | Ask::Frame => ResultsKind::Definitions,
             Ask::Peek => ResultsKind::Peek,
             Ask::Implementation => ResultsKind::Implementations,
             Ask::TypeDefinition => ResultsKind::TypeDefinitions,
@@ -3990,6 +3993,7 @@ impl State {
             Ask::Super => "Finding supers",
             Ask::Subclasses => "Finding subclasses",
             Ask::Overrides => "Finding overriding methods",
+            Ask::Frame => "Reading the library's source",
         };
         Some(match self.semantics.waiting() {
             Some(r) if r == a.request => format!("{what}: waiting for the language server to start…"),
@@ -8069,13 +8073,13 @@ impl Session {
                 semantics::Lane::CodeAction => self.pending_code_action.as_ref().is_some_and(|p| p.request() == wait.request),
                 semantics::Lane::Format => self.state.formatting.as_ref().is_some_and(|f| f.request() == wait.request),
                 semantics::Lane::AutoInsert => self.pending_auto_insert.as_ref().is_some_and(|p| p.request() == wait.request),
-                semantics::Lane::CompletionDetail | semantics::Lane::Rename => false,
+                semantics::Lane::CompletionDetail | semantics::Lane::Rename | semantics::Lane::Debugger(_) => false,
             };
             if !current || !requested {
                 if requested { match lane { semantics::Lane::Foreground => { self.state.asking = None; repaint = true; }, semantics::Lane::Hover => self.cancel_documentation(), semantics::Lane::Highlight => self.pending_highlight = None, semantics::Lane::Completion => self.cancel_completion(), semantics::Lane::Signature => self.cancel_signature(), semantics::Lane::CodeAction => self.cancel_code_action(), semantics::Lane::Format => {
                     let why = if self.state.formatting.as_ref().is_some_and(|f| f.tool()) { "the file changed before the project's formatter could run" } else { "the file changed before the language server could be asked" };
                     repaint |= self.format_unavailable(why.into()).repaint;
-                } semantics::Lane::AutoInsert => self.cancel_auto_insert(), semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::Rename => {} } }
+                } semantics::Lane::AutoInsert => self.cancel_auto_insert(), semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::Rename | semantics::Lane::Debugger(_) => {} } }
                 continue;
             }
             let Some(doc) = self.admitted_document(wait.tab, Priority::Visible) else { self.semantic_wait.insert(lane, wait); continue };
@@ -8096,7 +8100,7 @@ impl Session {
                     semantics::Lane::Signature => { let manual = self.pending_signature.as_ref().map(|p| p.manual()); if let Some(manual) = manual { repaint |= self.signature_unavailable(manual, why).repaint; } }
                     semantics::Lane::CodeAction => { if self.pending_code_action.is_some() { repaint |= self.code_action_unavailable(why).repaint; } }
                     semantics::Lane::Format => repaint |= self.format_unavailable(why).repaint,
-                    semantics::Lane::Foreground | semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::AutoInsert | semantics::Lane::Rename => {}
+                    semantics::Lane::Foreground | semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Debugger(_) => {}
                 }
             }
         }
@@ -8621,7 +8625,7 @@ impl Session {
                     semantics::Lane::Foreground => state.asking.as_ref().is_some_and(|asking| asking.request == fence.request && asking.project == fence.project && asking.source == fence.source),
                     semantics::Lane::Hierarchy => state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && r.hierarchy.as_ref().is_some_and(|h| h.session == server && h.loading(fence.request) == fence.node
                         && fence.node.and_then(|node| h.nodes.get(node)).is_some_and(|node| Self::hierarchy_item_current(state, &node.call)))),
-                    semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename => false,
+                    semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Debugger(_) => false,
                 }
             }
         }
@@ -8742,7 +8746,7 @@ impl Session {
                         && let Some(node) = h.loading(fence.request).filter(|node| Some(*node) == fence.node)
                     { h.failed(node, fence.request, why); r.rebuild_hierarchy(); return Effect { repaint: true, copy: None, ..Effect::default() }; }
                 }
-                semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename => {}
+                semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Debugger(_) => {}
             },
         }
         Effect::default()
@@ -8768,6 +8772,7 @@ impl Session {
             semantics::Lane::Format => return self.format_reply(reply),
             semantics::Lane::Rename => return self.rename_reply(reply),
             semantics::Lane::AutoInsert => return self.auto_insert_reply(reply),
+            semantics::Lane::Debugger(id) => return self.debugger_opened(id, reply.result),
         }
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         let Some(asking) = self.state.asking.as_ref().filter(|a| a.request == reply.request && a.project == project && self.state.semantics.has_session(reply.session)) else {
@@ -10006,8 +10011,8 @@ impl Session {
                 };
                 self.state.libraries.add_virtual(target.source.clone(), self.state.settings.folders_first);
                 self.state.tree_revision += 1;
-                // A kept tab: its content cannot be read again once replaced.
-                let effect = self.navigate_to(PathBuf::from(&*target.source.uri), true, Some(at), true, Some((RetrievedContent::Loaded(doc), target.source)));
+                // A kept tab: its content cannot be read again once replaced. A debugged program goes through many.
+                let effect = self.navigate_to(PathBuf::from(&*target.source.uri), asked.ask != Ask::Frame, Some(at), true, Some((RetrievedContent::Loaded(doc), target.source)));
                 Effect { repaint: true, ..effect }
             }
             Completion::Moved { tab, token, to, stamp, canonical } => {
@@ -11439,8 +11444,8 @@ impl Session {
                 navigation::Scope::Logpoint => self.caret_breakpoint_texts(navigation::BreakpointField::Log),
                 navigation::Scope::HitCount => self.caret_breakpoint_texts(navigation::BreakpointField::HitCount),
                 navigation::Scope::Threads => self.state.debug().map(|d| {
-                    let (g, stopped) = (&d.debugger, d.debugger.stop().map(|s| s.thread));
-                    g.threads().iter().map(|t| (debug_text::thread_label(&t.name), format!("{}{}", t.id, if Some(t.id) == stopped { " · stopped here" } else { "" }))).collect()
+                    let g = &d.debugger;
+                    g.threads().iter().map(|t| (debug_text::thread_label(&t.name), format!("{}{}", t.id, if g.stopped_in(t.id) { " · stopped here" } else { "" }))).collect()
                 }).unwrap_or_default(),
                 navigation::Scope::Attach => crate::run_config::debuggable().into_iter().map(|d| (format!("Ruby {}: {}", d.pid, d.what), d.socket.to_string_lossy().into_owned())).collect(),
                 navigation::Scope::Evaluate | navigation::Scope::Watch => self.evaluated().iter().map(|e| (e.clone(), String::new())).collect(),
@@ -12752,6 +12757,11 @@ impl Session {
             tip = format!("{tip} · {}", self.find_tooltip_for(CommandId::FindToEditor, terminal));
         }
         if let Some(why) = self.disabled(id) { tip = format!("{tip} — {why}"); }
+        // Resume goes on to them, one by one.
+        if id == CommandId::Resume {
+            let more = self.state.debug().map_or(0, |d| d.debugger.waiting().len());
+            if more > 0 { tip.push_str(&format!(" · {}", run_debug::more_stopped(more))) }
+        }
         tip
     }
 

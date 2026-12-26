@@ -237,6 +237,33 @@ fn create_test_makes_a_go_test_beside_its_file() {
 }
 
 #[test]
+fn create_test_makes_a_java_test_named_for_the_path_it_gets() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    let mut s = project_with(&root, &[("x.py", "def x(): pass\n"), ("pom.xml", "<project/>"), ("src/main/java/shop/Cart.java", "package shop;\n\nclass Cart {}\n"), ("src/main/java/shop/Tax.java", "package shop;\n\nclass Tax {}\n")], "x.py");
+    let open = |s: &mut Session, rel: &str| {
+        let path = root.join(rel);
+        s.dispatch(Command::Open(path.clone()));
+        settle(s, |s| s.state().current_source().is_some_and(|d| d.source() == path));
+    };
+    open(&mut s, "src/main/java/shop/Cart.java");
+    let (path, text) = s.create_test_proposal().unwrap();
+    assert_eq!(path, "src/test/java/shop/CartTest.java");
+    assert_eq!(s.create_test_refusal("src/test/java/shop/CartIT.java").as_deref(), Some("A Java test's name is …Test.java, …Tests.java, …TestCase.java or Test….java"));
+    s.dispatch(Command::CreateTest);
+    assert_eq!(std::fs::read_to_string(root.join(&path)).unwrap(), text);
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join(&path)) && s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("void test() {\n        "), "{:?}", before_caret(&s));
+    // Java wants a file's class to have its name and its package that of its folder.
+    open(&mut s, "src/main/java/shop/Tax.java");
+    s.dispatch(Command::CreateTestAt { path: "src/test/java/shop/tax/TaxTests.java".into() });
+    let made = std::fs::read_to_string(root.join("src/test/java/shop/tax/TaxTests.java")).unwrap();
+    assert!(made.starts_with("package shop.tax;\n") && made.contains("\nclass TaxTests {\n"), "{made}");
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source().ends_with("TaxTests.java")) && s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("void test() {\n        "), "{:?}", before_caret(&s));
+}
+
+#[test]
 fn go_to_test_opens_the_first_of_equally_good_tests_and_names_the_others() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("proj");

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Extent, Status, Tap};
+use super::{Extent, GoTap, Status};
 use crate::run_config::go::{for_this_machine, test_functions};
 
 /// Before a line of Go's own, wherever it stands in one.
@@ -34,7 +34,7 @@ pub(crate) const UNFINISHED: &str = "It did not finish";
 
 /// Reads a run of `go test`, or of a test program under a debugger.
 pub(crate) struct GoText {
-    tap: Tap,
+    tap: GoTap,
     /// The module's folder as the system names it: a trace may say that one.
     real: PathBuf,
     out: File,
@@ -160,7 +160,7 @@ impl Said {
 }
 
 impl GoText {
-    pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
+    pub(crate) fn new(tap: &GoTap) -> std::io::Result<Self> {
         let out = File::options().create(true).append(true).open(&tap.file)?;
         let real = tap.home.canonicalize().unwrap_or_else(|_| tap.home.clone());
         Ok(Self {
@@ -547,11 +547,11 @@ mod tests {
         d
     }
 
-    fn tap(root: &Path, module: &str, package: Option<&str>) -> Tap {
-        Tap { file: root.join("report.jsonl"), cwd: root.to_path_buf(), home: root.to_path_buf(), module: module.into(), package: package.map(|p| root.join(p)) }
+    fn tap(root: &Path, module: &str, package: Option<&str>) -> GoTap {
+        GoTap { file: root.join("report.jsonl"), cwd: root.to_path_buf(), home: root.to_path_buf(), module: module.into(), package: package.map(|p| root.join(p)) }
     }
 
-    fn examples(tap: &Tap, malformed: u64) -> Vec<Example> {
+    fn examples(tap: &GoTap, malformed: u64) -> Vec<Example> {
         let mut reader = Reader::new(tap.file.clone());
         let events = reader.poll().unwrap();
         assert_eq!(reader.malformed(), malformed);
@@ -804,7 +804,7 @@ mod tests {
     fn a_run_from_a_folder_of_the_module_finds_its_places() {
         let d = module();
         // The compiler names files from the run's folder, a trace by their whole paths.
-        let tap = Tap { cwd: d.path().join("store"), ..tap(d.path(), "example.com/m", None) };
+        let tap = GoTap { cwd: d.path().join("store"), ..tap(d.path(), "example.com/m", None) };
         let mut reader = GoText::new(&tap).unwrap();
         let trace = format!("\x16=== RUN   TestB\npanic: boom\n\ngoroutine 8 [running]:\nexample.com/m/lib.work(...)\n\t{0}/lib/lib.go:9 +0x1\n\x16FAIL\texample.com/m/store\t0.1s\n# example.com/m/store\n./cart.go:3:1: syntax error\nFAIL\texample.com/m/store [build failed]\n", d.path().display());
         reader.read(trace.as_bytes()).unwrap();
@@ -860,7 +860,7 @@ mod tests {
         assert!(found[1].message.as_ref().is_some_and(|m| m.starts_with("long\ny") && m.len() <= MESSAGE));
 
         // Several packages: what more tests than wait for their package's name did is said to be missing.
-        let tap = Tap { package: None, file: d.path().join("several.jsonl"), ..tap };
+        let tap = GoTap { package: None, file: d.path().join("several.jsonl"), ..tap };
         let mut reader = GoText::new(&tap).unwrap();
         for i in 0..WAITING + 5 { reader.read(format!("\x16--- PASS: TestA/{i} (0.00s)\n").as_bytes()).unwrap() }
         reader.read(b"\x16ok  \texample.com/m/store\t1s\n\x16=== RUN   TestB\n\x16--- PASS: TestB (0.00s)\n\x16ok  \texample.com/m/store\t1s\n").unwrap();

@@ -40,9 +40,9 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found 
     let mut list: Vec<(&str, Configuration)> = Vec::new();
     for (group, has, folders) in seen {
         if has { found.groups.push(group.name) }
-        list.extend((group.offers)(root).into_iter().map(|c| (group.name, c)));
+        list.extend((group.offers)(root, root).into_iter().map(|c| (group.name, c)));
         for (_, dir) in folders.into_iter().take(SUBPROJECTS) {
-            for c in (group.offers)(&root.join(dir)) {
+            for c in (group.offers)(&root.join(dir), root) {
                 // A program called what its folder is called: once is enough, unless that name is taken.
                 let own = dir.rsplit('/').next() == Some(c.name.as_str()) && !list.iter().any(|(g, other)| *g == group.name && other.name == dir);
                 let name = if own { dir.to_owned() } else { format!("{dir}: {}", c.name) };

@@ -1,15 +1,16 @@
 //! Projects of different languages: what Lenz says in one of a single language, and how two languages run side by side.
 
 use super::*;
-use super::{go_debug::{self, Delve}, go_tests::open_go, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, test_runs::provider_env};
+use super::{go_debug::{self, Delve}, go_tests::open_go, java_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, test_runs::provider_env};
 use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCommand, DebugTab, DialogButton, DialogCommand, On, RunScope}};
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 3] = [
+const WORDS: [(&str, &[&str]); 4] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
+    ("Java", &["Java", "java", "JDT", "JDK", "Maven", "mvn", "pom.xml", "Gradle", "gradle", "JUnit", "Spring"]),
 ];
 
 /// All that Lenz says on the way through a project.
@@ -90,7 +91,7 @@ impl Said {
 }
 
 #[test]
-fn a_go_project_says_nothing_of_ruby_or_python() {
+fn a_go_project_says_nothing_of_the_others() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
     let mut s = go_debug::debug_project(&root, &[("api/broken/broken_test.go", "package broken\n\nfunc TestIt(t *testing.T) {}\n"), ("api/README.md", "# API\n")]);
@@ -113,7 +114,7 @@ fn a_go_project_says_nothing_of_ruby_or_python() {
 }
 
 #[test]
-fn a_python_project_says_nothing_of_ruby_or_go() {
+fn a_python_project_says_nothing_of_the_others() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
     let mut s = python_debug::debug_project(&root, &[("api/README.md", "# API\n")]);
@@ -143,7 +144,7 @@ fn a_python_project_says_nothing_of_ruby_or_go() {
 }
 
 #[test]
-fn a_ruby_project_says_nothing_of_go_or_python() {
+fn a_ruby_project_says_nothing_of_the_others() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
     std::fs::create_dir_all(root.join("spec")).unwrap();
@@ -161,6 +162,95 @@ fn a_ruby_project_says_nothing_of_go_or_python() {
     provider_env(&mut s, &root, "ruby-lsp", json!({"PATH": root.join("none")}));
     for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); }
     all.only(&s, "Ruby", "debug gem");
+}
+
+#[test]
+fn a_java_project_says_nothing_of_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (mut s, api, _) = java_debug::debug_project(&root, &[("api/README.md", "# API\n")]);
+    // The project's own file of another language.
+    std::fs::remove_file(root.join("x.rb")).unwrap();
+    s.rescan();
+    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    let page = root.join("api/app/src/main/java/web/Page.java");
+    let mut all = Said::project(&mut s, &root.join("api/README.md"), [&page, &root.join("api/core/src/test/java/shop/CartTest.java")]);
+    s.dispatch(Command::Launch { name: "Web".into(), debug: true });
+    all.window(&mut s);
+    let java = api.opens(&root, 0, 40001);
+    java.comes(&mut s);
+    all.window(&mut s);
+    java.stops(1, &page, 5);
+    wait(&mut s, "the stop", |s| at(s, &page, 5));
+    all.window(&mut s);
+    java.ends();
+    std::fs::remove_file(root.join("wait")).unwrap();
+    wait(&mut s, "its end", go_debug::over);
+    all.window(&mut s);
+    // What is refused: no debugger, no Java.
+    java_debug::java_debug_set(&mut s, &root, json!(null));
+    s.dispatch(Command::Launch { name: "Web".into(), debug: true });
+    all.0.push(said(&s).to_owned());
+    let none = root.join("none");
+    provider_env(&mut s, &root, "jdtls", json!({"PATH": none, "HOME": none, "JAVA_HOME": ""}));
+    for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::Launch { name: "Jobs".into(), debug }); s.dispatch(Command::RunTests(RunScope::File)); }
+    all.only(&s, "Java", "JDT LS");
+}
+
+#[test]
+fn a_spring_app_and_a_go_service_side_by_side() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    go_debug::dlv(&root);
+    go_debug::tool(&root.join("tools/go"), "exit 1");
+    let run = "[[configuration]]\nname = \"Stock\"\nkind = \"go\"\ncwd = \"stock\"\npackage = \"./cmd/stock\"\n\n[[configuration]]\nname = \"Web\"\nkind = \"maven\"\ncwd = \"api/app\"\ngoals = [\"spring-boot:run\"]\n\n[[configuration]]\nname = \"Both\"\nkind = \"compound\"\nconfigurations = [\"Web\", \"Stock\"]\n";
+    let app = "package web;\n\n@SpringBootApplication\npublic class Shop {\n    public static void main(String[] args) {\n        SpringApplication.run(Shop.class, args);\n    }\n}\n";
+    let (mut s, api, _) = java_debug::debug_project(&root, &[(crate::run_config::FILE, run), ("api/app/pom.xml", "<project><artifactId>spring-boot-starter-web</artifactId></project>"), ("api/app/src/main/java/web/Shop.java", app), ("stock/go.mod", "module example.com/stock\n"), ("stock/cmd/stock/main.go", "package main\n\nfunc main() {\n\tprintln(1)\n}\n")]);
+    provider_env(&mut s, &root, "gopls", json!({"PATH": format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default())}));
+    wait(&mut s, "the programs", |s| s.state().runs.has("stock"));
+    let (page, main) = (root.join("api/app/src/main/java/web/Page.java"), root.join("stock/cmd/stock/main.go"));
+    let listed: Vec<String> = choices(&mut s, Scope::Configurations).into_iter().map(|r| r.label).collect();
+    for name in ["Stock", "Web", "Both", "stock", "api/app: Spring Boot: Shop"] { assert!(listed.iter().any(|l| l == name), "{name}: {listed:?}") }
+    s.dispatch(Command::CloseSearchEverywhere);
+    for (file, line) in [(&page, 4), (&main, 3)] {
+        open_go(&mut s, file);
+        s.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+    }
+
+    // One command starts both, and one stops both.
+    s.dispatch(Command::Launch { name: "Both".into(), debug: false });
+    wait(&mut s, "both", |s| run_tabs(s).len() == 2);
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2 && !s.terminal_awaiting(t.0)));
+
+    // Debugged, each has its own debugger with its own breakpoints.
+    s.dispatch(Command::Launch { name: "Both".into(), debug: true });
+    assert!(said(&s).starts_with("debugging Web · debugging Stock (Go "), "{}", said(&s));
+    let java = api.opens(&root, 0, 40001);
+    let socket = |s: &Session| s.state().terminal().tabs().iter().filter_map(|t| t.program()).find_map(|p| p.args.iter().find_map(|a| a.to_str()?.strip_prefix("--listen=unix:").map(PathBuf::from)));
+    wait(&mut s, "Delve's start", |s| socket(s).is_some());
+    let delve = Delve::at(socket(&s).unwrap());
+    java.comes(&mut s);
+    let running = |s: &Session| s.state().debug_sessions().iter().filter(|r| r.title.starts_with("Running")).count();
+    wait(&mut s, "both run", |s| running(s) == 2);
+    java.stops(1, &page, 5);
+    wait(&mut s, "Java's stop", |s| at(s, &page, 5));
+    delve.says("stopped", json!({"reason": "breakpoint", "threadId": 1, "file": main, "line": 4}));
+    wait(&mut s, "both paused", |s| s.state().debug_sessions().iter().all(|r| r.title.starts_with("Paused")));
+    let sent: Vec<_> = java.asked("setBreakpoints").iter().map(|a| a["source"]["path"].as_str().unwrap().to_owned()).collect();
+    assert_eq!((sent, delve.breakpoint_files(&root)), (vec![page.to_string_lossy().into_owned()], vec!["stock/cmd/stock/main.go".to_owned()]));
+
+    // The picker shows each where it is, and Stop on the compound ends both.
+    let ids: Vec<(String, u64)> = s.state().debug_sessions().into_iter().map(|r| (r.label, r.id)).collect();
+    assert_eq!(ids.len(), 2);
+    for (label, id) in &ids {
+        s.dispatch(Command::Debug(DebugCommand::ShowSession(*id)));
+        let (file, line) = if label.contains("Stock") { (&main, 4) } else { (&page, 5) };
+        wait(&mut s, label, |s| at(s, file, line));
+    }
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2) && s.state().debug_sessions().iter().all(|r| r.running.is_none()));
+    assert!(!delve.left());
 }
 
 #[test]

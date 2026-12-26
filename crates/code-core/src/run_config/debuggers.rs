@@ -54,6 +54,11 @@ pub enum Way {
         /// What helps against what it said (last) before it went without asking for a tab, when Lenz knows.
         missing: fn(&Plan, &str) -> Option<String>,
     },
+    /// The language's server holds the debugger. Once that is ready, the program starts and connects to it by itself.
+    LanguageServer {
+        /// Makes the plan's program connect to this port of the computer.
+        under: fn(&mut Plan, u16),
+    },
 }
 
 /// An adapter's start for a plan: by the plan's program, in its folder.
@@ -93,7 +98,6 @@ pub fn debugged(language: Option<Language>) -> bool {
 pub fn for_file(path: &Path, language: Option<Language>) -> Result<&'static Debugger, &'static str> {
     let language = language.or_else(|| highlight::detect(path, ""));
     all().find(|d| d.speaks(language) || d.template(path)).ok_or(match language {
-        Some(Language::Java) => "Lenz has no debugger for Java yet",
         Some(Language::Rust) => "Lenz has no debugger for Rust yet",
         Some(Language::JavaScript) => "Lenz has no debugger for JavaScript yet",
         Some(Language::TypeScript | Language::Tsx) => "Lenz has no debugger for TypeScript yet",
@@ -169,7 +173,7 @@ pub(super) fn under_server(d: &Debugger, plan: Plan, root: &Path, socket: &Path)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{Found, go, python, ruby, COMMAND, find};
+    use super::super::{Found, go, java, python, ruby, COMMAND, find};
 
     #[test]
     fn a_file_belongs_to_the_debugger_of_its_language_or_says_why_to_none() {
@@ -178,7 +182,8 @@ mod tests {
         assert_eq!(for_file(Path::new("bin/worker"), Some(Language::Ruby)).map(|d| d.adapter.id), Ok("rdbg"), "read as Ruby by its first line");
         for p in ["main.go", "store/cart_test.go"] { assert_eq!(named(p), Ok("go"), "{p}") }
         assert_eq!(named("a.py"), Ok("debugpy"));
-        for (p, language) in [("A.java", "Java"), ("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
+        assert_eq!(named("A.java"), Ok("java"));
+        for (p, language) in [("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
             assert_eq!(named(p), Err(&*format!("Lenz has no debugger for {language} yet")), "{p}");
         }
         for p in ["README.md", "notes.txt", "bin/worker"] { assert_eq!(named(p), Err("Lenz has no debugger for this kind of file"), "{p}") }
@@ -191,7 +196,8 @@ mod tests {
         assert!(go::DLV.takes(Path::new("main.go")));
         for p in ["app/x.rb", "bin/worker", "show.html.erb", "go.mod"] { assert!(!go::DLV.takes(Path::new(p)), "{p}") }
         assert!(python::DEBUGPY.takes(Path::new("main.py")) && !python::DEBUGPY.takes(Path::new("bin/worker")));
-        assert_eq!(unused(Path::new("Main.java")), Some("Lenz has no debugger for Java yet"));
+        assert!(java::JAVA_DEBUG.takes(Path::new("Main.java")) && !java::JAVA_DEBUG.takes(Path::new("pom.xml")));
+        assert_eq!(unused(Path::new("main.rs")), Some("Lenz has no debugger for Rust yet"));
     }
 
     #[test]

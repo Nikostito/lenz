@@ -4821,8 +4821,10 @@ impl ReaderView {
                     self.dispatch(Command::ToggleCall(i), cx);
                 }
                 Some(Row::Hit(i)) => {
+                    let acts = self.session.state().debug_hit_acts(i);
                     self.dispatch(Command::SelectResult(i), cx);
-                    if ev.click_count >= 2 {
+                    // The second press of a double click does not undo the first.
+                    if if acts { ev.click_count == 1 } else { ev.click_count >= 2 } {
                         self.dispatch(Command::OpenResult(i), cx);
                     }
                 }

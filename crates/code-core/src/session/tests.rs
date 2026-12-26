@@ -29,6 +29,8 @@ mod save_as;
 mod archive;
 mod preferences;
 mod keymap;
+mod java_debug;
+mod java_tests;
 mod json;
 mod projects;
 mod yaml_erb;

@@ -233,6 +233,107 @@ fn gui_the_python_form_is_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
     assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("script"), c.text("module"))).collect::<Vec<_>>(), [("Seed", Some("seed.py"), None), ("Shop", None, Some("shop"))]);
 }
 
+/// A Maven project with a file of its own, open.
+fn java_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("shop");
+    std::fs::create_dir_all(root.join("src/main/java/shop")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+    std::fs::write(root.join("src/main/java/shop/Main.java"), "package shop;\n\nclass Main {\n    int serve(int count) {\n        return items.get(count); // size\n    }\n}\n").unwrap();
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, scanned);
+    f.view.update(cx, |v, cx| v.open(root.join("src/main/java/shop/Main.java"), cx));
+    settle(cx, &f, active_is("Main.java"));
+    (f, root)
+}
+
+#[gpui::test]
+fn gui_waiting_threads_are_seen_and_chosen(cx: &mut TestAppContext) {
+    use code_core::session::DebugTool;
+    let (f, root) = java_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(700.0)));
+    let path = root.join("src/main/java/shop/Main.java");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 5); cx.notify(); });
+    draw(&mut v);
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 4 && text == "items = ArrayList@63 size=1  count = 2"), "{inline:?}");
+    let rows = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().expect("the second column").rows);
+    let types: Vec<_> = rows.iter().filter_map(|(_, _, row, _)| match row {
+        code_core::session::PaneRow::Variable { name, kind: Some(kind), value, .. } => Some((name.clone(), code_core::session::debug_text::shown_type(Some(kind), value).map(|t| t.into_owned()))),
+        _ => None,
+    }).collect();
+    assert_eq!(types, [("count".into(), None), ("items".into(), None), ("size".into(), Some("long".into()))]);
+    let resume = f.view.read_with(&v, |r, _| r.results_buttons().into_iter().find(|(_, id, _)| *id == DebugTool::Resume.command()).unwrap().0.center());
+    v.simulate_mouse_move(resume, None, Modifiers::default());
+    let tip = f.view.read_with(&v, |r, _| r.button_tip(resume)).unwrap();
+    assert!(tip.starts_with("Resume Program") && tip.ends_with(" · 1 more thread is stopped"), "{tip}");
+    // A click opens the list; each thread the program is stopped in says so, and a click shows its frames.
+    let labels = |v: &mut VisualTestContext| f.view.update(v, |r, _| r.panel_contents(30, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>());
+    assert_eq!(labels(&mut v)[0], "Thread http-1   ▸ 1 more stopped · 3 threads: choose another");
+    let row = |v: &mut VisualTestContext, i: usize| f.view.read_with(v, |r, _| point(px(60.0), px(r.panel_list_y + (i as f32 + 0.5) * r.panel_row_h())));
+    let first = row(&mut v, 0);
+    v.simulate_click(first, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(labels(&mut v)[..3], ["Thread http-1   ▾ 1 more stopped · 3 threads", "    http-2   stopped here", "    Cleaner"]);
+    let second = row(&mut v, 1);
+    v.simulate_click(second, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(labels(&mut v)[0], "Thread http-2   ▸ 1 more stopped · 3 threads: choose another");
+    for (w, h) in [(300.0, 200.0), (120.0, 90.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+}
+
+#[gpui::test]
+fn gui_the_java_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
+    use code_core::session::{DialogButton, DialogCommand};
+    let (f, root) = java_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(900.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let error = |v: &mut VisualTestContext| layout(v).fields.iter().find_map(|s| s.view.error);
+    let ok = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().disabled(DialogButton::Ok).map(|w| w.to_string()));
+    // The four are under one heading; each asks for what it needs, and says why it cannot be used without.
+    let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
+    let java = choices.iter().position(|c| c.heading == Some("Java")).expect("its heading");
+    assert_eq!(choices[java..].iter().take(4).map(|c| c.label()).collect::<Vec<_>>(), ["Java application", "Maven", "Gradle", "JUnit"]);
+    assert!(choices.get(java + 4).is_none_or(|c| c.heading.is_some()));
+    for (i, (name, what, value)) in [("Shop", "main_class", "shop.Main"), ("Web", "goals", "spring-boot:run"), ("Jobs", "tasks", "run"), ("Cart", "test", "shop.CartTest")].into_iter().enumerate() {
+        v.simulate_keystrokes("ctrl-n");
+        draw(&mut v);
+        let label = choices[java + i].label();
+        for _ in 0..40 {
+            if layout(&mut v).menu.unwrap().rows.iter().any(|(b, _, c)| c.label() == label && layout(&mut v).menu.unwrap().bounds.contains(&b.center())) { break }
+            v.simulate_keystrokes("down");
+            draw(&mut v);
+        }
+        let row = layout(&mut v).menu.unwrap().rows.iter().find(|(.., c)| c.label() == label).unwrap().0.center();
+        v.simulate_click(row, Modifiers::default());
+        draw(&mut v);
+        type_text(&mut v, name);
+        let needed = what != "test";
+        assert_eq!((error(&mut v).is_some(), ok(&mut v).is_some()), (needed, needed), "{label}: {:?}", error(&mut v));
+        // The narrowest window still shows the field, by keys and by the mouse.
+        v.simulate_resize(size(px(400.0), px(300.0)));
+        draw(&mut v);
+        v.simulate_keystrokes("tab");
+        v.simulate_resize(size(px(1100.0), px(900.0)));
+        draw(&mut v);
+        let field = layout(&mut v).fields.iter().find(|s| s.view.id == what).unwrap().field.center();
+        v.simulate_click(field, Modifiers::default());
+        type_text(&mut v, value);
+        draw(&mut v);
+        assert_eq!((error(&mut v), ok(&mut v)), (None, None), "{label}");
+    }
+    let button = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
+    v.simulate_click(button, Modifiers::default());
+    let list = code_core::run_config::read(&root).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("main_class").or(c.text("test")).map(str::to_owned).unwrap_or_else(|| [c.list("tasks"), c.list("goals")].concat().join(" ")))).collect::<Vec<_>>(),
+        [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
+}
+
 #[cfg(target_os = "linux")]
 #[gpui::test]
 fn gui_a_debugged_program_shows_as_starting_before_its_tab_is_there(cx: &mut TestAppContext) {
@@ -1157,6 +1258,8 @@ fn gui_a_compounds_programs_are_ticked_in_the_dialog(cx: &mut TestAppContext) {
     let ticked = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().members().into_iter().filter(|m| m.ticked).map(|m| m.label).collect::<Vec<_>>());
     let focus = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| match r.modal { Some(Modal::RunDialog { focus, .. }) => focus, _ => panic!("closed") });
     v.simulate_keystrokes("ctrl-n");
+    // The last of the menu, which scrolls to it.
+    for _ in 1..f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices().len()) { v.simulate_keystrokes("down"); }
     let menu = layout(&mut v).menu.unwrap();
     let at = menu.rows.iter().position(|(.., c)| c.kind == &COMPOUND).expect("a Compound row");
     assert_eq!((menu.rows[at - 1].2.kind, menu.rows[at - 1].2.heading, menu.rows[at].2.heading), (&COMMAND, Some("Other"), None), "under Other");

@@ -5,7 +5,7 @@
 use super::*;
 use crate::run_config::{self, COMPOUND, Configuration, Contents, Origin};
 use crate::terminal::{self, Panel};
-use run_debug::{DebugHover, Reach};
+use run_debug::{DebugHover, Reach, Site};
 
 /// The reuse key of a configuration's Run tab starts so; its folder and name follow.
 const REUSE: &str = "lenz-run";
@@ -92,7 +92,7 @@ pub(super) struct Launched {
     pub(super) of: Option<(PathBuf, String)>,
     /// None for a program Lenz attached to.
     pub(super) again: Option<Again>,
-    /// The program's terminal tab; none for a program Lenz attached to, nor before a debugger's adapter asks for it.
+    /// The program's terminal tab; none for a program Lenz attached to, nor before a debugger is ready for it.
     pub(super) terminal: Option<terminal::Id>,
     pub(super) generation: u64,
     pub(super) label: String,
@@ -572,15 +572,16 @@ impl Session {
             with => with.ok().filter(|_| debug),
         };
         let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
-        let mut plan = run_config::plan(&c, &root, &env)?;
+        let mut plan = run_config::plan(&c, &root, &env, &self.index_cache_dir)?;
         self.launches.next += 1;
         let id = self.launches.next;
         let key = tab_key(&root, &c.name);
         let own = plan.env.clone();
-        let debugger = match with { Some(with) => Some((with, self.reach(with, id, &mut plan, &root, own, &key)?)), None => None };
+        let at = plan.cwd.clone();
+        let debugger = match with { Some(with) => Some((with, self.reach(with, id, &mut plan, Site { root: &root, own, key: &key, at: &at })?)), None => None };
         let (tab, mut effect) = match &debugger {
-            Some((_, Reach::Adapter { .. })) => (None, Effect::default()),
-            _ => { let (tab, effect) = self.run_plan(&plan, &key, true)?; (Some(tab), effect) }
+            None | Some((_, Reach::Socket(..))) => { let (tab, effect) = self.run_plan(&plan, &key, true)?; (Some(tab), effect) }
+            Some(_) => (None, Effect::default()),
         };
         let label = plan.label.clone();
         let said = match &plan.from {
@@ -726,8 +727,9 @@ impl Session {
         let terminal = p.terminal;
         if let Some(d) = self.state.session_mut(id) {
             let attached = d.debugger.attached();
-            // An adapter that has not asked for the tab yet has no program to end: it goes itself.
-            if d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
+            // An adapter that has not asked for the tab yet has no program to end: it goes itself. A language server's debugger
+            // only lets go of the program: the tab's end is the program's.
+            if !d.by_server() && d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
                 // A program Lenz attached to goes on: Stop detaches from it.
                 d.debugger.disconnect(!attached);
                 d.debugger.note(if attached { "Detaching…" } else { "Stopping the program…" });
@@ -768,15 +770,21 @@ impl Session {
         let again = if p.restart && open { p.again.clone() } else { None };
         let (tests, tab) = (p.tests, p.terminal.is_some());
         self.forget_socket(id);
+        self.state.semantics.close_debugger(id);
+        let mut ended = std::borrow::Cow::Borrowed(ended);
         if let Some(d) = self.state.session_mut(id) {
-            d.cancel.store(true, Ordering::Relaxed);
+            let stopped = d.cancel.swap(true, Ordering::Relaxed);
+            // Its build failed, or ran no program of its own.
+            if tab && !stopped && d.by_server() && *d.debugger.status() == debug_core::Status::Starting {
+                ended.to_mut().push_str(" · No Java program of this run came to the debugger");
+            }
             // An adapter goes with its connection.
             d.connection = None;
             d.debugger.closed();
-            d.debugger.note(ended);
+            d.debugger.note(&ended);
         }
-        if tests && !tab { self.tests_without_tab(ended); }
-        if !tests && again.is_none() { self.state.messages.push(ended.to_owned()) }
+        if tests && !tab { self.tests_without_tab(&ended); }
+        if !tests && again.is_none() { self.state.messages.push(ended.into_owned()) }
         self.refresh_debug_view();
         let Some(again) = again else { return Effect { repaint: true, ..Effect::default() } };
         // Started again with its compound: Rerun still means the compound.

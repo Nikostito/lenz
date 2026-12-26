@@ -15,12 +15,53 @@ use serde::Deserialize;
 use crate::test_results::Extent;
 
 pub(crate) mod go;
+pub(crate) mod java;
 #[cfg(test)]
 mod pytest;
 
-/// A test run whose own text says its results: the terminal's thread turns it into the lines of `file` ([`go::GoText`]).
+pub use java::{JavaResults, JavaTap};
+
+/// A test run whose results Lenz reads itself, on the terminal's thread, and turns into the lines of the run's report.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tap {
+pub enum Tap {
+    Go(GoTap),
+    Java(JavaTap),
+}
+
+/// What reads them.
+pub(crate) enum Tapped {
+    Go(Box<go::GoText>),
+    Java(Box<java::JavaText>),
+}
+
+impl Tapped {
+    pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
+        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)) })
+    }
+
+    /// The next of what the program printed. An error is the report's: nothing more can be written there.
+    pub(crate) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) } }
+    }
+
+    /// When to [`Self::look`] next, from now, if at all.
+    pub(crate) fn due(&self) -> Option<std::time::Duration> {
+        match self { Self::Go(_) => None, Self::Java(text) => text.due() }
+    }
+
+    pub(crate) fn look(&mut self) -> std::io::Result<bool> {
+        match self { Self::Go(_) => Ok(false), Self::Java(text) => text.look() }
+    }
+
+    /// The program ended.
+    pub(crate) fn end(&mut self) -> std::io::Result<()> {
+        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop) }
+    }
+}
+
+/// A run whose own text says its results ([`go::GoText`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoTap {
     pub file: PathBuf,
     /// The folder the run starts in.
     pub cwd: PathBuf,

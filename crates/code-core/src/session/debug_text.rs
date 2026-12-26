@@ -64,10 +64,12 @@ pub fn shown_type<'a>(kind: Option<&'a str>, value: &str) -> Option<Cow<'a, str>
     let in_path = |c: char| c.is_alphanumeric() || "_.-~%+/".contains(c);
     let kind = if kind.contains('/') { Cow::Owned(kind.split_inclusive(|c| !in_path(c)).map(|name| name.rsplit_once('/').map_or(name, |(_, last)| last)).collect()) } else { Cow::Borrowed(kind) };
     let said = match &*kind {
-        "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" | "str" | "float" | "NoneType" => true,
+        "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" | "str" | "float" | "NoneType" | "boolean" | "double" => true,
         "Array" | "list" => value.starts_with('['),
         "Hash" | "dict" => value.starts_with('{'),
         "tuple" => value.starts_with('('),
+        // Java writes an array's length in its type: `int[2]@66`.
+        _ if kind.split_once("[]").is_some_and(|(of, _)| value.strip_prefix(of).is_some_and(|rest| rest.starts_with('[') && !rest.starts_with("[]"))) => true,
         // Python's own words for an object name its module too: `<shop.cart.Cart object at 0x7f00>`.
         _ if value.starts_with('<') && value.split(' ').next().and_then(|name| name.rsplit(['.', '<']).next()) == Some(&*kind) => true,
         _ => value.strip_prefix("#<").unwrap_or(value).strip_prefix(&*kind).is_some_and(|v| !v.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
@@ -81,7 +83,7 @@ pub(super) fn is_number(value: &str) -> bool { value.parse::<f64>().is_ok() }
 /// The colour the editor gives a literal like `value`, or none (an object, a list).
 pub fn value_color(value: &str, p: &Palette) -> Option<u32> {
     match value {
-        "nil" | "true" | "false" | "None" | "True" | "False" => Some(p.syntax.keyword),
+        "nil" | "null" | "true" | "false" | "None" | "True" | "False" => Some(p.syntax.keyword),
         _ if value.starts_with(['"', '\'', ':']) => Some(p.syntax.string),
         _ if is_number(value) => Some(p.syntax.number),
         _ => None,
@@ -90,11 +92,12 @@ pub fn value_color(value: &str, p: &Palette) -> Option<u32> {
 
 /// A thread's name as it reads: the gem names one without a name by its place (`#1 /srv/shop/bin/shop.rb:8:in
 /// '<main>'`), of which the main thread reads `#1 main` and another `#3 worker.rb:12`. Delve names a goroutine by what
-/// it runs (`* [Go 1] main.greet (Thread 812)`): `Go 1 main.greet`.
+/// it runs (`* [Go 1] main.greet (Thread 812)`): `Go 1 main.greet`. java-debug writes `Thread [main]`.
 pub fn thread_label(name: &str) -> String {
     if let Some((number, runs)) = name.trim_start_matches("* ").strip_prefix('[').and_then(|n| n.split_once("] ")) {
         return format!("{number} {}", runs.split(" (Thread ").next().unwrap_or(runs));
     }
+    if let Some(name) = name.strip_prefix("Thread [").and_then(|n| n.strip_suffix(']')) { return name.to_owned() }
     let (number, place) = match name.split_once(' ') { Some((n, rest)) if n.starts_with('#') => (Some(n), rest), _ => (None, name) };
     if !place.starts_with('/') { return name.to_owned() }
     let place = if place.contains("<main>") { "main" } else {
@@ -153,6 +156,16 @@ mod tests {
     }
 
     #[test]
+    fn a_java_type_shows_only_where_the_value_does_not_say_it() {
+        for (kind, value) in [("int", "5"), ("boolean", "true"), ("double", "1.500000"), ("String", "\"tea\""), ("null", "null"), ("Cart", "Cart@9"), ("Integer", "Integer@57 \"5\""), ("CartTest$Row", "CartTest$Row@54 \"Row[id=1]\""), ("ArrayList", "ArrayList@63 size=1"), ("int[]", "int[2]@66"), ("String[][]", "String[1][]@67")] {
+            assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}");
+        }
+        for (kind, value) in [("char", "x"), ("long", "5"), ("Cart", "CartLine@9"), ("int[]", "intx[2]@66")] { assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind), "{value}") }
+        let p = &lenz_content::theme::builtin_entries()[0].palette;
+        assert_eq!(value_color("null", p), Some(p.syntax.keyword));
+    }
+
+    #[test]
     fn python_values_are_shown_as_sent() {
         assert_eq!(plain_value("{'a': 'x  y'}", false), "{'a': 'x  y'}");
         assert_eq!(plain_value("<shop.cart.Cart object at 0x7fc397adde80>", false), "<shop.cart.Cart object at 0x7fc397adde80>");
@@ -191,6 +204,7 @@ mod tests {
         assert_eq!(thread_label("#1 /srv/shop/bin/shop.rb:8:in '<main>'"), "#1 main");
         assert_eq!(thread_label("#3 /srv/shop/lib/worker.rb:12:in 'Shop#run'"), "#3 worker.rb:12");
         assert_eq!((thread_label("#4 mailer"), thread_label("main")), ("#4 mailer".into(), "main".into()));
+        assert_eq!(thread_label("Thread [http-nio-8080-exec-1]"), "http-nio-8080-exec-1");
     }
 
     #[test]

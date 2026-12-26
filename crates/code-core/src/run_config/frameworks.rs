@@ -23,7 +23,7 @@ pub struct Framework {
     pub fields: &'static [Field],
     /// The command `c` starts as a row shows it, without `c`'s arguments.
     pub line: fn(c: &Configuration) -> String,
-    /// The command `c` starts at `place`, without `c`'s arguments and variables, which every kind takes alike.
+    /// The command `c` starts at `place`, without `c`'s variables, which every kind takes alike.
     pub plan: fn(c: &Configuration, place: &Place) -> Result<Plan, String>,
     /// How its tests are found, run from the editor and read, for a test framework.
     pub tests: Option<&'static Tests>,
@@ -46,6 +46,10 @@ pub struct Own {
     pub shown: String,
 }
 
+/// What a configuration runs, as [`Tests::covers`] has it: a path, whether the folders in it are meant too, and the test it
+/// names there.
+pub type Covered = (String, bool, Option<String>);
+
 /// A test framework's side of running tests from the editor.
 pub struct Tests {
     /// Whether a file, by its path, holds this framework's tests.
@@ -60,9 +64,8 @@ pub struct Tests {
     pub named: fn(&str) -> Option<Selector>,
     /// The command that runs these tests from their project's folder, in its language's environment.
     pub plan: fn(&[Target], &Path, &Env) -> Result<Plan, String>,
-    /// The file or folder, from its own folder, whose tests a configuration runs, and whether those of the folders in it
-    /// run too; `None` when that is not said by a path.
-    pub covers: fn(&Configuration) -> Option<(String, bool)>,
+    /// The file or folder, from its own folder, whose tests a configuration runs; `None` when that is not said by a path.
+    pub covers: fn(&Configuration) -> Option<Covered>,
     /// What may stand between a group's name and its tests' in a result's name.
     pub apart: &'static [char],
     /// A result names its test as the file does; else the test on the result's line is the one, whatever it is called.
@@ -182,11 +185,13 @@ pub(super) const fn args(label: &'static str) -> Field {
     Field::new("args", label, "as in a shell: -p 4000 --name 'my app'", Input::Args, Part::What)
 }
 
-/// Where a configuration runs: the opened folder, the configuration's own, and what its language gives there.
+/// Where a configuration runs: the opened folder, the configuration's own, what its language gives there, and where Lenz keeps
+/// files of its own.
 pub struct Place {
     pub root: PathBuf,
     pub cwd: PathBuf,
     pub env: Env,
+    pub cache: PathBuf,
 }
 
 /// The frameworks of one language, under its name in the list of them, and how its projects are found.
@@ -202,8 +207,8 @@ pub struct Group {
     pub test_path: fn(&str) -> bool,
     /// What Create Test makes for a file of this language that is no test.
     pub new_test: Option<&'static NewTests>,
-    /// What the project in a folder offers without a file of configurations.
-    pub offers: fn(&Path) -> Vec<Configuration>,
+    /// What the project in a folder, inside the opened one, offers without a file of configurations.
+    pub offers: fn(&Path, &Path) -> Vec<Configuration>,
     /// The configuration that runs a file (Run Current File), or why it does not run by itself; `None` for a file that is
     /// not this language's.
     pub open_file: fn(&OpenFile) -> Option<Result<Configuration, &'static str>>,
@@ -219,6 +224,8 @@ pub struct NewTests {
     pub named: fn(&str) -> bool,
     pub refusal: &'static str,
     pub propose: fn(&Source) -> Option<NewTest>,
+    /// What of a proposed test follows from its path, once that path is another.
+    pub placed: Option<fn(NewTest) -> NewTest>,
 }
 
 /// The file a test is made for: its path and its project's files from the opened folder `root`, and the start of its text.
@@ -274,7 +281,7 @@ impl Group {
     }
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {
@@ -330,7 +337,7 @@ static OTHER: Group = Group {
     file: |_| false,
     test_path: |_| false,
     new_test: None,
-    offers: |_| Vec::new(),
+    offers: |_, _| Vec::new(),
     open_file: |_| None,
     tool: None,
     debugger: None,

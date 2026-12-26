@@ -1164,6 +1164,9 @@ pub struct ProviderSettings {
     /// Node.js used only for Pyright; leaves the original executable and environment intact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PathBuf>,
+    /// Microsoft's java-debug, a jar that Eclipse JDT LS runs to debug Java programs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debugger: Option<PathBuf>,
     /// Arguments instead of the provider's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,

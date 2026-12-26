@@ -10,6 +10,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Ruby](#ruby) | Rails server and console, Rake, Ruby scripts, RSpec, Minitest | [RSpec, Minitest](testing.md) | the `debug` gem |
 | [Go](#go) | Programs (`go run`), tests (`go test`) | [`go test`](testing.md#go) | Delve |
 | [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
+| [Java](#java) | Main classes and Spring Boot applications, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -17,8 +18,9 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 ## Run Configurations
 
 **Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
-Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's
-programs and tests, a Django project's server), and the list ends with the open file, when Lenz can run its kind (also **Run Current File** / **Debug Current File**).
+Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's programs
+and tests, a Django project's server, a Spring Boot application), and the list ends with the open file, when Lenz can
+run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
 configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run** and
@@ -55,10 +57,10 @@ Alt+O (the file).
 ### Several projects in one folder
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
-`Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt`
-or the like for Python), in the project's file list, so ignored folders are left out. What one in
-a subfolder offers carries the folder's name, `backend: Rails server`, and runs from there;
-at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
+`Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt` or
+the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java), in the project's file list, so ignored
+folders are left out. What one in a subfolder offers carries the folder's name, `backend: Rails server`, and runs from
+there; at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
 
 ### Compound
@@ -113,6 +115,10 @@ configurations = ["API", "web"]
 | `python` | `script` or `module`, `python_args` |
 | `django` | `host`, `port`, `python_args` |
 | `pytest` | `path`, `test`, `python_args` |
+| `java` | `main_class`, `vm_args` |
+| `maven` | `goals` |
+| `gradle` | `tasks` |
+| `junit` | `test` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -124,7 +130,8 @@ save, delete or import in the dialog.
 ### Where a program runs
 
 The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
-settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`). Each configuration has its own tab, which its next run takes again.
+settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; [Java's](#java) is
+your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -181,9 +188,9 @@ message gets no such breakpoint: it shows as not set and says why. **Enable / Di
 in place without sending it. **Show Debugger** lists every breakpoint (with no debug session too); Enter on one opens
 its line.
 
-**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one
-[leaves the project's code](#debugpy) in Python. Go has no such choice: it always stops at a [panic that ends the
-program](#delve).
+**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one [leaves the
+project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java. Go has no such choice: it always
+stops at a [panic that ends the program](#delve).
 
 ## Debugging
 
@@ -197,17 +204,17 @@ it instead. The program starts in the **Run**
 panel, apart from your own terminals; Lenz connects and the program runs until a breakpoint. Then:
 
 - the editor opens the stopped line, its whole width tinted with the accent (a breakpoint's line faintly red), and the
-  **Debug window** opens at the bottom, laid out as RubyMine's debugger: one window, its parts in tabs instead of
-  panels stacked on each other. Its heading says what happened in plain
-  words and where: *Paused at a breakpoint · PostsController#index · posts_controller.rb:10* (or *Paused after a
-  step*, *Paused on an exception: …*, *Running*, *Ended (exit code 0)*), after a dot in the desktop app that says the
-  same by its colour. On the left the thread shown (Enter or a
-  click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method first and
-  its place dimmed after it (a library's name before its file: `actionpack · rendering.rb:199`, `chi · mux.go:71`, `django · base.py:199`),
-  frames outside the project dimmed whole (Enter or a click on one shows its variables and opens its line), and beside
-  them the variables. A row of tabs under the heading switches the window: **Threads & Variables** (the frames and the
-  variables), **Console**, **Breakpoints** and **Output**, the program's own terminal (the Rails log, and the place
-  to type into a Rails console) (Alt+1…Alt+4, or a click). Console, Breakpoints and Output take the whole window;
+  **Debug window** opens at the bottom, laid out as RubyMine's debugger: one window, its parts in tabs instead of panels
+  stacked on each other. Its heading says what happened in plain words and where: *Paused at a breakpoint ·
+  PostsController#index · posts_controller.rb:10* (or *Paused after a step*, *Paused on an exception: …*, *Running*,
+  *Ended (exit code 0)*), after a dot in the desktop app that says the same by its colour. On the left the thread shown
+  (Enter or a click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method
+  first and its place dimmed after it (a library's name before its file: `actionpack · rendering.rb:199`,
+  `chi · mux.go:71`, `django · base.py:199`, `spring-web-6.2.7 · X.java:12`), frames outside the project dimmed whole
+  (Enter or a click on one shows its variables and opens its line), and beside them the variables. A row of tabs under
+  the heading switches the window: **Threads & Variables** (the frames and the variables), **Console**, **Breakpoints**
+  and **Output**, the program's own terminal (the Rails log, and the place to type into a Rails console) (Alt+1…Alt+4,
+  or a click). Console, Breakpoints and Output take the whole window;
 - at the top of the variables, the **evaluate line**: type an expression and Enter evaluates it in the selected frame,
   its answer the first row, a tree to open (`= user #<User id: 3>`); Shift+Enter (Alt+Enter in a terminal) adds it as a
   watch instead. Below it the watches (◉), each a tree to open too, then the frame's scopes (locals, with their
@@ -234,8 +241,9 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
 - resting the pointer on a variable shows its value and type in a popup, also with Documentation on Hover off, and
   **Quick Documentation** (Ctrl+Q in the desktop app, the command menu in a terminal) does the same at the caret.
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
-  method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view:
-  a Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it, a Python one as its `repr`;
+  method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view: a
+  Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it, a
+  Python one as its `repr`, a Java one as its `toString`;
 - the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
   and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
   **Watch…**; **View Breakpoints** and **Mute Breakpoints**. Resting the pointer on one names it and its key, or why it
@@ -495,3 +503,88 @@ the command line of yours, but not its environment variables. Do not put a passw
 Environment variables.
 
 Tested: debugpy 1.8 with Python 3.8 and 3.11 to 3.14 on Linux.
+
+## Java
+
+A folder with a `pom.xml`, `build.gradle(.kts)` or `settings.gradle(.kts)` offers **JUnit** for all the tests of the
+build, and each module with a class marked `@SpringBootApplication` that class (`Spring Boot: ShopApplication`). A
+**Java application** has a Main class (its full name, or a `.java` file), Program arguments, Environment variables, JVM
+arguments and a Working directory; **Maven** has Goals and Maven arguments, **Gradle** has Tasks and Gradle arguments,
+and **JUnit** has a Test (`shop.CartTest`, `shop.CartTest#total`, several with commas, every one when empty) and Build
+arguments, which go to Maven or Gradle:
+
+```toml
+[[configuration]]
+name = "Shop"
+kind = "java"
+cwd = "backend/app"              # the module's folder
+main_class = "shop.Main"         # or a file: "scripts/Import.java"
+vm_args = ["-Xmx1g"]
+
+[[configuration]]
+name = "Web"
+kind = "maven"
+cwd = "backend"
+goals = ["spring-boot:run"]      # for Gradle: kind = "gradle", tasks = ["bootRun"]
+
+[[configuration]]
+name = "Cart tests"
+kind = "junit"
+cwd = "backend"
+test = "shop.CartTest"
+```
+
+**Run Current File** runs a class of a build by its name, and any other file by itself (`java Hello.java`). A test class
+has [its own buttons](testing.md#java).
+
+The project's own Maven or Gradle does all the building, before every run: Lenz uses the wrapper (`mvnw`, `gradlew`)
+where there is one, else `mvn` or `gradle` on the `PATH`. Programs run with your own Java, as in a terminal:
+`JAVA_HOME`, else `java` on the `PATH`, each from the configuration's variables first. The Java that Eclipse JDT LS runs
+on can be another one: its newest versions need a newer Java than many projects.
+
+- A module is built together with the modules it needs. The program runs in the working directory of the form, also with
+  Maven.
+- Gradle gets a script of Lenz's on its command line, and its configuration cache is off for these runs. Gradle's
+  background process stays after a run, as after one in a terminal.
+- Nothing is written into the project but what its build writes.
+
+### java-debug
+
+Debugging uses Microsoft's [java-debug](https://github.com/microsoft/java-debug) inside [Eclipse JDT
+LS](providers.md#eclipse-jdt-ls-java), Java's language server. **Install Language Server…** (F2 in a Java file)
+downloads it once, 3 MB from Maven Central, checks that it is the known file, and starts JDT LS again with it. Running
+and testing need neither.
+
+Open a Java file of the project first, so that JDT LS starts; until it is ready, Debug says what is missing. The first
+Debug after that takes some seconds longer than the next.
+
+- **A stop holds one thread**, and the others run on: while one request of a web server waits at a breakpoint, the
+  others are answered. The thread's row says how many more are stopped, and its list which; Resume lets the shown one
+  go and shows the next that waits. **Pause** holds them all. A step waits for ever where another stopped thread has
+  what it needs: the panel says that one is stopped, and Pause shows it.
+- **Stop** ends a program that is stopped, at a breakpoint or by Pause, where it is, without its shutdown hooks. One
+  that runs ends as in a terminal.
+- **Stop on Exceptions** stops at an exception that nothing catches. A failing test does not stop, since JUnit catches
+  its exception: set a breakpoint in the test. What Spring Boot's developer tools throw to start again does not stop
+  either.
+- **Step Into** goes into libraries, but not into Java's own classes.
+- **Frames of libraries**, and of Java itself, open their source, read-only, or what JDT LS reads from the class file
+  where they come without sources. They take no breakpoints yet: step in, or set one in the project's code.
+- **Evaluate** takes Java, `x = 1` changes a variable, and breakpoint conditions are Java too: one that cannot be
+  evaluated stops, and the console says why. An object shows what its `toString` says, which runs at each stop; a
+  `double` shows six digits.
+- A **Spring Boot** application is debugged as its class, or through `spring-boot:run` and `bootRun`. With
+  `jvmArguments` in the `pom.xml`, `spring-boot:run` ignores the debugger: debug the class instead.
+- **Tests** are debugged in one process, also when the build starts several. Each module has a process of its own, and a
+  `pom.xml` can set its own forks: then the first is debugged, and the others run without the debugger.
+- Not yet: attaching to a running Java program, changing code while it is debugged, choosing a JDK in the form, Ant and
+  Bazel, and debugging Kotlin.
+
+java-debug's own way to start a session opens a port to the whole network, without a password. Lenz does not use it: a
+small plugin of Lenz's inside JDT LS talks to Lenz over a socket that only you can open. One port remains, on this
+computer only (`127.0.0.1`), for the debugged program to connect to. Another user who connects there controls nothing;
+one who passes for the program before it comes makes the session fail. If Lenz ends before the program starts and
+another user has taken that port by then, the program connects to them, and they control it.
+
+Tested: java-debug 0.53.1 in JDT LS 1.64, Maven 3.10, Gradle 8.5 and 9.2, and Spring Boot 3.5, with programs on Java 21,
+on Linux.

@@ -107,10 +107,24 @@ pub enum ConnectError {
     Failed(String),
 }
 
+/// A socket of Lenz's that a debugger connects to ([`Connection::accept`]).
+#[cfg(unix)]
+pub type Listener = std::os::unix::net::UnixListener;
+#[cfg(not(unix))]
+pub enum Listener {}
+
+/// Listens at `path`.
+pub fn listen(path: &Path) -> Result<Listener, ConnectError> {
+    #[cfg(unix)]
+    return Listener::bind(path).map_err(|e| ConnectError::Failed(e.to_string()));
+    #[cfg(not(unix))]
+    { let _ = path; Err(ConnectError::Failed("Debugging is currently supported on Linux and macOS".into())) }
+}
+
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TimedOut => f.write_str("the debugger did not open its socket in time"),
+            Self::TimedOut => f.write_str("the debugger did not answer in time"),
             Self::Cancelled => f.write_str("stopped before the debugger connected"),
             Self::Failed(e) => f.write_str(e),
         }
@@ -135,6 +149,32 @@ impl Connection {
             if Instant::now() >= deadline { return Err(ConnectError::TimedOut) }
             std::thread::sleep(Duration::from_millis(20));
         };
+        Self::over(stream, deliver)
+    }
+
+    /// As [`Self::connect`], for a debugger that connects to `listener`.
+    #[cfg(unix)]
+    pub fn accept(listener: Listener, timeout: Duration, cancel: &AtomicBool, deliver: impl Fn(Incoming) + Send + 'static) -> Result<Self, ConnectError> {
+        let failed = |e: std::io::Error| ConnectError::Failed(e.to_string());
+        let deadline = Instant::now() + timeout;
+        listener.set_nonblocking(true).map_err(failed)?;
+        let stream = loop {
+            if cancel.load(Ordering::Relaxed) { return Err(ConnectError::Cancelled) }
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(failed(e)),
+            }
+            if Instant::now() >= deadline { return Err(ConnectError::TimedOut) }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // macOS gives it the listener's mode.
+        stream.set_nonblocking(false).map_err(failed)?;
+        Self::over(stream, deliver)
+    }
+
+    #[cfg(unix)]
+    fn over(stream: Stream, deliver: impl Fn(Incoming) + Send + 'static) -> Result<Self, ConnectError> {
         let failed = |e: std::io::Error| ConnectError::Failed(e.to_string());
         let dropped = read(stream.try_clone().map_err(failed)?, deliver, String::new).map_err(failed)?;
         Ok(Self { writer: Mutex::new(Writer::Socket(stream)), dropped })
@@ -144,6 +184,11 @@ impl Connection {
     #[cfg(not(unix))]
     pub fn connect(_path: &Path, _timeout: Duration, _cancel: &AtomicBool, _deliver: impl Fn(Incoming) + Send + 'static) -> Result<Self, ConnectError> {
         Err(ConnectError::Failed("Debugging is currently supported on Linux and macOS".into()))
+    }
+
+    #[cfg(not(unix))]
+    pub fn accept(listener: Listener, _timeout: Duration, _cancel: &AtomicBool, _deliver: impl Fn(Incoming) + Send + 'static) -> Result<Self, ConnectError> {
+        match listener {}
     }
 
     /// Start `command`, an adapter that speaks over its input and output, and read from it; `deliver` as in
@@ -184,6 +229,17 @@ impl Connection {
             Writer::Socket(s) => wire::write_message(s, message),
             Writer::Adapter { input, .. } => wire::write_message(input, message),
         }
+    }
+
+    /// Tell a debugger that connected to Lenz that this is the end, and wait until it let go of its program, a second at most.
+    pub fn end(&self) {
+        #[cfg(unix)]
+        if let Writer::Socket(s) = &*self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        // The reader has the other one until its end.
+        while Arc::strong_count(&self.dropped) > 1 && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(1)) }
     }
 
     /// How many events the reader dropped (see [`DROPPED_EVENTS`]).
@@ -247,6 +303,52 @@ mod tests {
         let r = Connection::connect(&dir.path().join("none.sock"), Duration::from_secs(30), &cancel, |_| {});
         assert_eq!(r.err(), Some(ConnectError::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Lenz quits: Java's debugger must have ended its program first, but one that does not answer keeps nobody.
+    #[test]
+    fn the_end_waits_for_the_debugger_a_second_at_most() {
+        for answers in [true, false] {
+            let (mut debugger, lenz) = Stream::pair().unwrap();
+            let c = Connection::over(lenz, |_| {}).unwrap();
+            let (tx, rx) = mpsc::channel::<Instant>();
+            let ends = std::thread::spawn(move || {
+                assert_eq!(std::io::Read::read(&mut debugger, &mut [0; 8]).unwrap(), 0, "it is told");
+                if answers { std::thread::sleep(Duration::from_millis(60)) } else { std::thread::sleep(Duration::from_millis(1500)) }
+                let _ = tx.send(Instant::now());
+            });
+            c.end();
+            assert_eq!(rx.try_recv().is_ok(), answers);
+            ends.join().unwrap();
+        }
+    }
+
+    /// Java's debugger connects to Lenz: accepted, given up and not come.
+    #[test]
+    fn a_debugger_connects_to_lenz() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s");
+        let listener = || { let _ = std::fs::remove_file(&path); UnixListener::bind(&path).unwrap() };
+        let cancel = AtomicBool::new(false);
+        let (tx, rx) = mpsc::channel();
+        let waiting = listener();
+        let to = path.clone();
+        let debugger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let mut s = Stream::connect(to).unwrap();
+            // Longer than one poll after it connected: reading waits.
+            std::thread::sleep(Duration::from_millis(60));
+            wire::write_message(&mut s, &json!({"seq": 1, "type": "event", "event": "initialized"})).unwrap();
+            let Read::Message(request) = wire::read_message(&mut BufReader::new(s), &mut 0) else { panic!("no request") };
+            request
+        });
+        let c = Connection::accept(waiting, Duration::from_secs(5), &cancel, move |m| { let _ = tx.send(m); }).unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Incoming::Message(v) if v["event"] == "initialized"));
+        c.send(&json!({"seq": 1, "command": "initialize"})).unwrap();
+        assert_eq!(debugger.join().unwrap()["command"], "initialize");
+        assert_eq!(Connection::accept(listener(), Duration::from_millis(80), &cancel, |_| {}).err(), Some(ConnectError::TimedOut));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(Connection::accept(listener(), Duration::from_secs(30), &cancel, |_| {}).err(), Some(ConnectError::Cancelled));
     }
 
     /// A stand-in adapter that runs `script`, and what is delivered from it.

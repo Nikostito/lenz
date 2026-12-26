@@ -74,19 +74,19 @@ pub(super) fn paint_list_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
     };
     let name_x = x + 28.0 * k;
     match row {
-        DebugListRow::Threads { name, count, open } => {
+        DebugListRow::Threads { name, detail, open } => {
+            let more = !detail.is_empty();
             let (bx, bw) = (x + 8.0 * k, (w - 16.0 * k).max(0.0));
             let field = p.ink(p.bg);
-            if *count > 1 { lenz_gpui::popup::field(window, bx, hy, bw, hh, if selected == Some(true) { p.accent } else { p.border }, p.bg) }
+            if more { lenz_gpui::popup::field(window, bx, hy, bw, hh, if selected == Some(true) { p.accent } else { p.border }, p.bg) }
             let mut end = bx + bw - 10.0 * k;
-            if *count > 1 {
+            if more {
                 ui.icon(window, cx, end - 14.0 * k, hy, hh, if *open { glyphs::CHEVRON_UP } else { glyphs::CHEVRON_DOWN }, 14.0 * k, field.secondary);
                 end -= 22.0 * k;
-                let threads = format!("{count} threads");
-                let tw = ui.width(&threads, small, false);
-                if bw > tw + 140.0 * k { ui.text(window, cx, end - tw, hy, hh, &threads, small, false, field.secondary); end -= tw + 12.0 * k; }
+                let tw = ui.width(detail, small, false);
+                if bw > tw + 140.0 * k { ui.text(window, cx, end - tw, hy, hh, detail, small, false, field.secondary); end -= tw + 12.0 * k; }
             }
-            let from = bx + if *count > 1 { 10.0 * k } else { 2.0 * k };
+            let from = bx + if more { 10.0 * k } else { 2.0 * k };
             let label = ui.fit("Thread", size, false, end - from);
             ui.text(window, cx, from, hy, hh, &label, size, false, field.secondary);
             let at = from + ui.width(&label, size, false) + 6.0 * k;

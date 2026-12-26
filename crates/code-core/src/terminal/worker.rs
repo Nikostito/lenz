@@ -58,7 +58,7 @@ impl Process {
 /// finding and signalling the processes of its session, and waiting on the descriptors.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    use crate::test_report::go::GoText;
+    use crate::test_report::Tapped;
     use super::super::{encode_key, encode_paste, model::{Mods, Model}, quote_paths};
     use super::*;
     use alacritty_terminal::term::TermMode;
@@ -231,14 +231,14 @@ mod unix {
                 command.env(key, value);
             }
             // Without its report the program runs as it would; the run says that nothing was reported.
-            let tap = program.tap.as_ref().and_then(|t| GoText::new(t).ok());
+            let tap = program.tap.as_ref().and_then(|t| Tapped::new(t).ok());
             Self::start(id, generation, command, tap, tx, colors)
         }
         fn start(
             id: Id,
             generation: u64,
             command: CommandBuilder,
-            tap: Option<GoText>,
+            tap: Option<Tapped>,
             tx: async_channel::Sender<session::Completion>,
             colors: crate::terminal::Colors,
         ) -> Result<Self, String> {
@@ -604,7 +604,7 @@ mod unix {
         mut fd: FileDescriptor,
         master: Box<dyn MasterPty + Send>,
         mut child: OwnedChild,
-        mut tap: Option<GoText>,
+        mut tap: Option<Tapped>,
         colors: crate::terminal::Colors,
     ) {
         let mut model = Model::new(colors);
@@ -727,6 +727,8 @@ mod unix {
                     }
                 }
             }
+            // A build's results are in files, looked for a moment after it printed something; the next frame tells of them.
+            tap.take_if(|t| t.due().is_some_and(|d| d.is_zero()) && match t.look() { Ok(new) => { dirty |= new; false } Err(_) => true });
             if dirty && last_frame.elapsed() >= FRAME_INTERVAL {
                 shared.modes.store(model.modes(), Ordering::Release);
                 shared.publish(Some(model.frame()), running, &status, None, None);
@@ -740,7 +742,7 @@ mod unix {
                 } else {
                     FRAME_INTERVAL
                 }
-            });
+            }).into_iter().chain(tap.as_ref().and_then(Tapped::due)).min();
             let pty = (running && read_open).then_some((&fd, !writes.is_empty()));
             let ready = match os::wait(&wake, pty, running.then_some(&child.exit), timeout) {
                 Ok(ready) => ready,
@@ -1318,7 +1320,7 @@ mod tests {
         for round in 0..10 {
             for (with, times) in samples.iter_mut().enumerate() {
                 let report = root.join(format!("report-{round}"));
-                let tap = (with == 1).then(|| crate::test_report::Tap { file: report.clone(), cwd: root.into(), home: root.into(), module: "a".into(), package: None });
+                let tap = (with == 1).then(|| crate::test_report::Tap::Go(crate::test_report::GoTap { file: report.clone(), cwd: root.into(), home: root.into(), module: "a".into(), package: None }));
                 let start = Instant::now();
                 let process = Process::run(Id(401), round, &Program { tap, ..program(root, "/bin/cat", &["text"], &[]) }, tx.clone(), (0xffffff, 0).into()).unwrap();
                 while process.take().exit.is_none() { assert!(start.elapsed() < Duration::from_secs(30)); std::thread::sleep(Duration::from_millis(1)) }
@@ -1522,7 +1524,7 @@ mod tests {
             format!("{} {}", v["name"].as_str().unwrap(), v["status"].as_str().unwrap())
         }).collect::<Vec<_>>();
         let tapped = |file: &str, script: &str| {
-            let tap = crate::test_report::Tap { file: root.join(file), cwd: root.into(), home: root.into(), module: "a".into(), package: Some(root.into()) };
+            let tap = crate::test_report::Tap::Go(crate::test_report::GoTap { file: root.join(file), cwd: root.into(), home: root.into(), module: "a".into(), package: Some(root.into()) });
             Program { tap: Some(tap), ..program(root, "/bin/sh", &["-c", script], &[]) }
         };
         let (tx, _rx) = async_channel::unbounded();
@@ -1542,8 +1544,8 @@ mod tests {
         // A report that cannot be written leaves the program as it is.
         let run = tapped("no/folder", "printf 'still\\026--- PASS: TestA (0.00s)\\n shown'");
         let process = Process::run(Id(22), 3, &run, tx, (0xffffff, 0).into()).unwrap();
-        let update = wait_for(&process, |u| u.exit.is_some());
-        assert!(screen(&update).contains("shown") && update.exit.unwrap().success());
+        let update = wait_for(&process, |u| u.exit.is_some() && screen(u).contains("shown"));
+        assert!(update.exit.unwrap().success());
     }
 
     #[test]

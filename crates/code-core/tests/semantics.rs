@@ -2042,6 +2042,41 @@ fn definition_on_this_parses_when_the_tab_holds_no_parse() {
     assert!(!messages(&f.log).iter().any(|m| m["method"] == "textDocument/definition"), "the server is not asked about `this`");
 }
 
+/// With `debugger` set, JDT LS gets java-debug and Lenz's own plugin after the user's bundles, and a configuration
+/// folder of its own, named for both jars; without it, it starts as before.
+#[test]
+fn jdt_ls_starts_with_the_debugger_only_when_it_is_set() {
+    let started = |settings: Value| {
+        let mut f = fixture_as("jdtls", &[("FAKE_LSP_JDT", "1")], &[("pom.xml", "<project/>\n"), ("src/A.java", "class A {}\n")], settings, std::sync::Arc::new(Instant::now));
+        f.s.dispatch(Command::OpenRoot(f.root.clone()));
+        f.open("src/A.java");
+        f.settle(|s| s.state().provider().is_some_and(|v| v.status == Status::Ready));
+        let all = messages(&f.log);
+        let args: Vec<String> = serde_json::from_value(all.iter().find(|m| m.get("args").is_some()).unwrap()["args"].clone()).unwrap();
+        (args, all.into_iter().find(|m| m["method"] == "initialize").unwrap()["params"]["initializationOptions"]["bundles"].clone(), f)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let jar = dir.path().join("java-debug.jar");
+    let own = serde_json::json!({ "bundles": ["/mine.jar"] });
+    let (args, bundles, _f) = started(serde_json::json!({ "settings": own, "debugger": jar }));
+    assert_eq!((args.len(), &bundles), (3, &own["bundles"]), "a jar that is not there changes nothing: {args:?}");
+    let mut folders = Vec::new();
+    for bytes in ["one", "two"] {
+        std::fs::write(&jar, bytes).unwrap();
+        let (args, bundles, f) = started(serde_json::json!({ "settings": own, "debugger": jar }));
+        let plugin = f.root.with_file_name("cache").join("jdtls/lenz-java-debug.jar");
+        assert_eq!(bundles, serde_json::json!(["/mine.jar", jar, plugin]));
+        assert_eq!(std::fs::read(&plugin).unwrap(), std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/java-debug/lenz-java-debug.jar")).unwrap());
+        assert_eq!((&args[1], &args[3]), (&"-data".to_owned(), &"-configuration".to_owned()), "{args:?}");
+        assert!(args[4].contains("/cache/jdtls/debug-") && Path::new(&args[4]).is_dir(), "{args:?}");
+        folders.push(args[4].rsplit('/').next().unwrap().to_owned());
+    }
+    assert_ne!(folders[0], folders[1], "another jar of the same name gets a folder of its own");
+    // The user's own configuration folder stays.
+    let (args, _, _f) = started(serde_json::json!({ "debugger": jar, "args": ["-configuration", "/mine"] }));
+    assert_eq!(args.iter().filter(|a| *a == "-configuration").count(), 1, "{args:?}");
+}
+
 /// The class `this` names is found with no server holding the text: in a folder never trusted, JDT LS does not start.
 #[test]
 fn definition_on_this_needs_no_server() {

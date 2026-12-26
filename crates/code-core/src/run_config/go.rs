@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
-use crate::{semantics::provider::{find_executable, path_in}, test_report::Tap, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
+use crate::{semantics::provider::{find_executable, path_in}, test_report::{GoTap, Tap}, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
 use lenz_content::highlight::{Language, go_test_prefix};
 use serde_json::json;
 
@@ -24,7 +24,7 @@ pub static GROUP: Group = Group {
     debugger: Some(&DLV),
 };
 
-static NEW_TESTS: NewTests = NewTests { named: |path| path.ends_with(TEST_FILE), refusal: "A Go test's name ends with _test.go", propose: new_test };
+static NEW_TESTS: NewTests = NewTests { named: |path| path.ends_with(TEST_FILE), refusal: "A Go test's name ends with _test.go", propose: new_test, placed: None };
 
 /// A test function in a file beside the source, of the same package.
 fn new_test(source: &Source) -> Option<NewTest> {
@@ -65,7 +65,7 @@ pub static DLV: Debugger = Debugger {
         update: "update it (go install github.com/go-delve/delve/cmd/dlv@latest)",
         threads: "it is running",
         terminal: false,
-        no_errors: None,
+        no_errors: None, one_thread: false, exit_code: true,
     },
     languages: &[Language::Go],
     templates: &[],
@@ -154,7 +154,7 @@ pub static GO: Framework = Framework {
         let mut args: Vec<OsString> = vec!["run".into()];
         args.extend(c.list("build_args").iter().map(Into::into));
         args.push(c.text("package").unwrap_or_default().into());
-        let build = Build { test: false, package: c.text("package").map(str::to_owned), flags: c.list("build_args").to_vec(), args: Vec::new() };
+        let build = Build { test: false, package: c.text("package").map(str::to_owned), flags: c.list("build_args").to_vec(), args: c.args.iter().map(OsString::from).collect() };
         Ok(placed(Plan { build: Some(build), ..place.starts(c, go(c, place)?.into(), args) }))
     },
     tests: None,
@@ -184,6 +184,7 @@ pub static GO_TEST: Framework = Framework {
         args.push(package(c).into());
         // What follows goes to the tests, not to `go`.
         if !c.args.is_empty() { args.push("-args".into()) }
+        build.args.extend(c.args.iter().map(OsString::from));
         Ok(placed(Plan { build: Some(build), ..place.starts(c, go(c, place)?.into(), args) }))
     },
     tests: Some(&GO_TESTS),
@@ -211,18 +212,18 @@ static GO_TESTS: Tests = Tests {
         let package = package(c);
         let (path, inside) = package.strip_suffix("/...").map_or((package, false), |p| (p, true));
         // Any other is a package by its name, which may be anywhere.
-        (path == "." || path == ".." || path.starts_with("./") || path.starts_with("../")).then(|| (path.to_owned(), inside))
+        (path == "." || path == ".." || path.starts_with("./") || path.starts_with("../")).then(|| (path.to_owned(), inside, c.text("test").map(str::to_owned)))
     },
     apart: &['/'],
     exact: true,
     report: |plan, report| {
-        plan.tap = Some(tap(plan, report));
+        plan.tap = Some(Tap::Go(tap(plan, report)));
         Ok(())
     },
 };
 
 /// How the text of `plan`'s run becomes its report.
-fn tap(plan: &Plan, report: &Report) -> Tap {
+fn tap(plan: &Plan, report: &Report) -> GoTap {
     let home = plan.cwd.ancestors().find(|d| d.join("go.mod").is_file()).unwrap_or(&plan.cwd);
     // The packages come last, before what goes to the tests.
     let own: Vec<_> = plan.args.iter().take_while(|a| *a != "-args").map(|a| a.to_string_lossy()).collect();
@@ -234,7 +235,7 @@ fn tap(plan: &Plan, report: &Report) -> Tap {
         if rest.is_empty() { Some(normal(home)) } else { rest.strip_prefix('/').map(|rest| normal(&home.join(rest))) }
     };
     let package = match own.as_slice() { [.., before, last] if folder(before).is_none() => folder(last), _ => None };
-    Tap { file: report.file.clone(), cwd: plan.cwd.clone(), home: home.to_path_buf(), module, package }
+    GoTap { file: report.file.clone(), cwd: plan.cwd.clone(), home: home.to_path_buf(), module, package }
 }
 
 const TEST_FILE: &str = "_test.go";
@@ -278,7 +279,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     }
     args.extend(packages.into_iter().map(OsString::from));
     let label = format!("{}: {what}", first.framework.label);
-    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), own: 0 }))
+    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), own: 0, jvm: None }))
 }
 
 /// Whether Go builds the file at `path` on this machine, by the system and the processor its name ends with
@@ -332,7 +333,7 @@ fn on_path(path: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
 }
 
 /// What a module offers: the program beside its `go.mod`, those in its `cmd` folder, and all its tests.
-fn offers(dir: &Path) -> Vec<Configuration> {
+fn offers(dir: &Path, _: &Path) -> Vec<Configuration> {
     if !dir.join("go.mod").is_file() { return Vec::new() }
     let found = |name: &str, kind, package: &str| Configuration { origin: Origin::Detected, ..Configuration::new(name, kind).with("package", Value::Text(package.to_owned())) };
     let mut list = Vec::new();
@@ -482,25 +483,25 @@ mod tests {
         std::fs::create_dir_all(d.path().join("api")).unwrap();
         let entry = "name = \"x\"\ncwd = \"api\"\nargs = [\"--port\", \"80 80\"]\nenv = { A = \"b\" }\nbuild_args = [\"-race\", \"-tags=e2e\"]\n";
         let run = parse(&format!("[[configuration]]\nkind = \"go\"\npackage = \"./cmd/api\"\n{entry}")).unwrap().configurations.remove(0);
-        let p = plan(&run, d.path(), &env).unwrap();
+        let p = plan(&run, d.path(), &env, Path::new("")).unwrap();
         assert_eq!((p.program.clone(), p.cwd.clone()), (d.path().join("tools/bin/go").into(), d.path().join("api")));
         assert_eq!(strings(&p.args), ["run", "-race", "-tags=e2e", "./cmd/api", "--port", "80 80"]);
         assert!(p.env.contains(&("A".into(), "b".into())));
         assert_eq!(p.from, Some(format!("Go from providers.gopls: {}", d.path().join("tools/bin/go").display())));
         assert_eq!(run.detail(), "go run -race -tags=e2e ./cmd/api --port '80 80'");
         let test = parse(&format!("[[configuration]]\nkind = \"go-test\"\npackage = \"./store\"\ntest = \"TestTotal|TestTax\"\n{entry}")).unwrap().configurations.remove(0);
-        assert_eq!(strings(&plan(&test, d.path(), &env).unwrap().args), ["test", "-v=test2json", "-race", "-tags=e2e", "-run", "TestTotal|TestTax", "./store", "-args", "--port", "80 80"]);
+        assert_eq!(strings(&plan(&test, d.path(), &env, Path::new("")).unwrap().args), ["test", "-v=test2json", "-race", "-tags=e2e", "-run", "TestTotal|TestTax", "./store", "-args", "--port", "80 80"]);
         assert_eq!(test.detail(), "go test -race -tags=e2e -run 'TestTotal|TestTax' ./store -args --port '80 80'");
         let all = Configuration::new("all", &GO_TEST);
-        assert_eq!((strings(&plan(&all, d.path(), &env).unwrap().args), all.detail()), (vec!["test".to_owned(), "-v=test2json".into(), "./...".into()], "go test ./...".to_owned()));
+        assert_eq!((strings(&plan(&all, d.path(), &env, Path::new("")).unwrap().args), all.detail()), (vec!["test".to_owned(), "-v=test2json".into(), "./...".into()], "go test ./...".to_owned()));
         assert_eq!(parse("[[configuration]]\nname = \"x\"\nkind = \"go\"\n").unwrap().broken.remove(0).why, "A Go program needs its package");
         // Its own PATH finds it first.
         put(d.path(), "own/go", "#!/bin/sh\n");
         let own = Configuration { env: vec![("PATH".into(), d.path().join("own").to_string_lossy().into_owned())], ..all.clone() };
-        let p = plan(&own, d.path(), &env).unwrap();
+        let p = plan(&own, d.path(), &env, Path::new("")).unwrap();
         assert_eq!((p.program, p.from), (d.path().join("own/go").into(), None));
         let none = path(d.path().join("none"));
-        assert_eq!(plan(&all, d.path(), &none).unwrap_err(), "Go is not on PATH. Install it, or set PATH in the environment of providers.gopls");
+        assert_eq!(plan(&all, d.path(), &none, Path::new("")).unwrap_err(), "Go is not on PATH. Install it, or set PATH in the environment of providers.gopls");
     }
 
     #[test]
@@ -540,7 +541,7 @@ mod tests {
         let tests = [Target { file: link.join("a_test.go"), line: None, framework: &GO_TEST, selector: Some(Selector::Package), lines: Vec::new() }];
         for root in [&real, &link] {
             let program = Configuration::new("x", &GO).with("package", Value::Text(".".into()));
-            for plan in [plan(&program, root, &env), plan(&Configuration::new("x", &GO_TEST), root, &env), (GO_TESTS.plan)(&tests, root, &env)].map(Result::unwrap) {
+            for plan in [plan(&program, root, &env, Path::new("")), plan(&Configuration::new("x", &GO_TEST), root, &env, Path::new("")), (GO_TESTS.plan)(&tests, root, &env)].map(Result::unwrap) {
                 let said = |plan: &Plan| plan.env.iter().rev().find(|(k, _)| k == "PWD").map(|(_, v)| PathBuf::from(v));
                 assert_eq!((plan.cwd.as_path(), said(&plan)), (root.as_path(), Some(real.clone())));
             }
@@ -573,10 +574,10 @@ mod tests {
         std::fs::create_dir_all(d.path().join("api/store")).unwrap();
         let of = |cwd: &str, package: &str, more: &str| {
             let c = parse(&format!("[[configuration]]\nname = \"x\"\nkind = \"go-test\"\ncwd = \"{cwd}\"\npackage = \"{package}\"\n{more}")).unwrap().configurations.remove(0);
-            let mut p = plan(&c, d.path(), &env).unwrap();
+            let mut p = plan(&c, d.path(), &env, Path::new("")).unwrap();
             let before = p.clone();
             (GO_TESTS.report)(&mut p, &Report { cache: d.path().join("cache"), file: "/run/report.jsonl".into() }).unwrap();
-            let tap = p.tap.take().unwrap();
+            let Some(Tap::Go(tap)) = p.tap.take() else { panic!() };
             assert_eq!(p, before, "the command stays as it is");
             assert_eq!((tap.file, tap.cwd, tap.home, tap.module.as_str()), (PathBuf::from("/run/report.jsonl"), d.path().join(cwd), d.path().join("api"), "example.com/api"));
             tap.package.map(|p| p.strip_prefix(d.path()).unwrap().to_string_lossy().into_owned())
@@ -590,7 +591,7 @@ mod tests {
         assert!(!d.path().join("cache").exists(), "nothing of Ruby's is needed");
         let mut two = (GO_TESTS.plan)(&["a", "b"].map(|p| Target::whole(d.path().join(format!("api/{p}/x_test.go")), &GO_TEST)), &d.path().join("api"), &env).unwrap();
         (GO_TESTS.report)(&mut two, &Report { cache: "/c".into(), file: "/r".into() }).unwrap();
-        assert_eq!(two.tap.unwrap().package, None);
+        assert!(matches!(two.tap, Some(Tap::Go(GoTap { package: None, .. }))));
     }
 
     #[test]
@@ -651,7 +652,7 @@ mod tests {
         let none = root.join("none").to_string_lossy().into_owned();
         let mut env = with_go(root);
         let socket = Path::new("/run/1.sock");
-        let under = |c: &Configuration, env: &Env| under_server(&DLV, plan(c, root, env).unwrap(), root, socket);
+        let under = |c: &Configuration, env: &Env| under_server(&DLV, plan(c, root, env, Path::new("")).unwrap(), root, socket);
         let list = |v: &[&str]| Value::List(v.iter().map(|a| (*a).to_owned()).collect());
         let flags = ["-ldflags", "-X main.v=it's 1"];
         let api = Configuration { args: vec!["-p".into(), "80".into()], ..Configuration::new("Api", &GO).with("package", Value::Text("./cmd/api".into())).with("build_args", list(&flags)) };

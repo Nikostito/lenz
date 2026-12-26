@@ -222,6 +222,7 @@ Node and npm must already be installed; the dialog explains missing prerequisite
 | HTML, CSS | `vscode-langservers-extracted@4.10.0` / Node and npm |
 | Ruby | `ruby-lsp` 0.26.11 / Ruby and RubyGems |
 | Go | `golang.org/x/tools/gopls@v0.24.0` / a compatible Go toolchain |
+| Java | Microsoft's java-debug 0.53.1 for an installed JDT LS / `curl` |
 
 Each provider installs below `servers/<provider-id>/` beside `providers.json`, outside
 projects. npm runs with the selected Node explicitly, with lifecycle scripts disabled
@@ -230,7 +231,8 @@ installs into a private gem home with the selected Ruby on PATH. Go uses private
 module and build-cache directories, with implicit toolchain downloads disabled. Ruby
 and Go dependencies may compile native code. Neither action uses sudo, installs system
 packages or edits a project manifest. Use your project's intended runtime/toolchain.
-ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Java,
+For Java, Lenz installs only the [debugger](#debugging-java): one file from Maven Central, kept when its SHA-256 is the known one.
+ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Java's server,
 Kotlin and TypeScript 7 retain manual installation guidance; Lenz does not install
 system runtimes. Top-level server versions are pinned; package managers resolve their
 dependencies normally. Network and runtime failures remain visible.
@@ -471,6 +473,20 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Limits | Kotlin files are not part of its index (its usages say they leave out Kotlin callers when the project has Kotlin files); definitions from inside retrieved source are not available; quick fixes and refactorings that create or edit other files are not applied; Organize Imports with ambiguous types (JDT LS then asks the client to choose) is untested. |
 | Measured (release, fixture, 100 samples after 5) | Warm definition to target shown: median 58.9 ms, p95 61.2 ms (the server's own time; other providers answer in 2–3 ms). Usages listed: median 5.3 ms, p95 7.4 ms. Memory: 2.1–2.2 GiB (`-Xms1G` and its heap). |
 | Platforms | Linux verified through the session and GPUI's test platform (Ctrl-click into retrieved JDK source; no Xvfb); macOS unverified. |
+
+### Debugging Java
+
+JDT LS also runs the [debugger](debugging.md#java-debug), Microsoft's java-debug. `debugger` under `providers.jdtls` names its jar:
+Install Language Server… writes it there, and a copy you have can be named by hand (version 0.53.1 is tested):
+
+```json
+{ "providers": { "jdtls": { "debugger": "/opt/java-debug/com.microsoft.java.debug.plugin-0.53.1.jar" } } }
+```
+
+With it, Lenz starts JDT LS with java-debug and a small plugin of its own in `bundles`, after those in your
+`settings`, and with a folder of its own for Eclipse's configuration (`-configuration`, 12 MB, beside the workspace
+data) unless your `args` name one: Eclipse adds the plugin only to a java-debug it does not know yet. The command
+`vscode.java.startDebugSession`, which opens a port to the network, is never sent.
 
 ## VS Code HTML and CSS servers (HTML, CSS)
 

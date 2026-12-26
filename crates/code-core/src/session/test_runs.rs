@@ -8,7 +8,7 @@ use crate::test_items::{TabTests, Test, framework};
 use crate::test_report::{self as report, Event};
 use crate::test_results::{Difference, Entry, Extent, Frame, Outcome};
 use crate::test_run::{Selector, Target};
-use run_debug::Reach;
+use run_debug::{Reach, Site};
 use std::collections::{HashMap, VecDeque};
 
 /// The terminal tab test runs reuse; a run's second group and those after it have one each (`lenz-tests:2`).
@@ -499,7 +499,8 @@ impl Session {
     #[allow(clippy::type_complexity)]
     fn start_next_group(&mut self, rest: &mut VecDeque<Planned>, id: u64, debug: Option<&Last>, front: bool) -> Option<(Started, Vec<(PathBuf, Option<String>)>, Effect)> {
         while let Some(group) = rest.pop_front() {
-            match self.start_test_plan(group.plan, group.kind, &group.home, (id, group.part), debug, front) {
+            let at = group.marks.first().map_or_else(|| group.home.clone(), |(file, _)| file.clone());
+            match self.start_test_plan(group.plan, group.kind, &group.home, (id, group.part), debug.map(|last| (last, &*at)), front) {
                 Ok((started, effect)) => return Some((started, group.marks, effect)),
                 Err(why) => { self.run_refused(&why); }
             }
@@ -529,7 +530,7 @@ impl Session {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.run_refused("Open a project folder first") };
         let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
-        let plan = match run_config::plan(&c, &root, &env) {
+        let plan = match run_config::plan(&c, &root, &env, &self.index_cache_dir) {
             Ok(plan) => plan,
             Err(why) => return self.launch_refused(&why),
         };
@@ -539,7 +540,8 @@ impl Session {
         if let Some(tab) = dirty { return self.run_refused(&format!("Save {} first", tab.title())); }
         let (id, kind) = (self.test_runs.next_id(), c.kind);
         let last = Last::Configuration(Box::new(c));
-        match self.start_test_plan(plan, kind, &root, (id, 1), debug.then_some(&last), true) {
+        let at = marks.first().map_or_else(|| plan.cwd.clone(), |(file, _)| file.clone());
+        match self.start_test_plan(plan, kind, &root, (id, 1), debug.then_some((&last, &*at)), true) {
             Ok((started, effect)) => {
                 self.run_started(Run::new(id, started, 1, Default::default()), marks, last);
                 effect
@@ -560,18 +562,19 @@ impl Session {
     /// those in the folder it names, or without a path all those in its own folder.
     fn covered(&self, c: &Configuration, root: &Path) -> Vec<(PathBuf, Option<String>)> {
         let Some(project) = self.state.project.as_ref() else { return Vec::new() };
-        let Some((path, inside)) = c.kind.tests.and_then(|t| (t.covers)(c)) else { return Vec::new() };
+        let Some((path, inside, test)) = c.kind.tests.and_then(|t| (t.covers)(c)) else { return Vec::new() };
         let Some(rel) = project.relative(&run_config::normal(&root.join(c.cwd.as_deref().unwrap_or_default()).join(path))) else { return Vec::new() };
         let folder = if rel.is_empty() { String::new() } else { format!("{rel}/") };
         let held = |p: &str| p.strip_prefix(&folder).is_some_and(|name| inside || !name.contains('/'));
         project.paths().iter().filter(|p| ***p == *rel || held(p) && swept_framework(p) == Some(c.kind))
-            .map(|p| (root.join(&**p), c.text("test").map(str::to_owned))).collect()
+            .map(|p| (root.join(&**p), test.clone())).collect()
     }
 
     /// Starts `plan`, group `part` of run `id` with `kind`'s tests, in that group's terminal tab: with its results read,
-    /// under the debugger when `debug` says what Rerun debugs again (`root`: how far up its bundle is looked for).
+    /// under the debugger when `debug` says what Rerun debugs again and a file of its tests (`root`: how far up its bundle
+    /// is looked for).
     /// `front`: its tab is shown.
-    fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, root: &Path, (id, part): (u64, usize), debug: Option<&Last>, front: bool) -> Result<(Started, Effect), String> {
+    fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, root: &Path, (id, part): (u64, usize), debug: Option<(&Last, &Path)>, front: bool) -> Result<(Started, Effect), String> {
         let tests = kind.tests.ok_or(NO_RUNNER)?;
         let own = plan.env.clone();
         let (report, note) = match self.test_report_file(id, part).and_then(|report| (tests.report)(&mut plan, &report).map(|()| report)) {
@@ -580,14 +583,14 @@ impl Session {
         };
         let key = if part == 1 { REUSE.to_owned() } else { format!("{REUSE}:{part}") };
         // Debugged, it is the same command under the debugger, and the reporter is told so.
-        let debugging = if let Some(last) = debug {
+        let debugging = if let Some((last, at)) = debug {
             plan.env.push(("LENZ_TEST_DEBUG".into(), "1".into()));
-            let (with, id, reach) = self.reach_tests(kind, &mut plan, root, own, &key)?;
+            let (with, id, reach) = self.reach_tests(kind, &mut plan, Site { root, own, key: &key, at })?;
             Some((with, id, reach, last))
         } else { None };
         let (tab, mut effect) = match &debugging {
-            Some((_, _, Reach::Adapter { .. }, _)) => (None, Effect::default()),
-            _ => { let (tab, effect) = self.run_plan(&plan, &key, front)?; (Some(tab), effect) }
+            None | Some((_, _, Reach::Socket(..), _)) => { let (tab, effect) = self.run_plan(&plan, &key, front)?; (Some(tab), effect) }
+            Some(_) => (None, Effect::default()),
         };
         if let Some((with, id, reach, last)) = debugging { self.debug_test_started(with, id, tab, plan.label.clone(), reach, last); }
         self.state.messages.push(match &plan.from {

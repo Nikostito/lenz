@@ -1,14 +1,56 @@
-//! Managed server recipes using an existing Ruby or Go toolchain.
+//! Managed server recipes using an existing Ruby or Go toolchain, and the download of Java's debugger.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Toolchain { Node, Ruby, Go }
+pub(super) enum Toolchain { Node, Ruby, Go, Download }
 
 const RUBY_VERSION: &str = "0.26.11";
 const GOPLS_VERSION: &str = "v0.24.0";
+/// Microsoft's java-debug on Maven Central, and the SHA-256 of that very file.
+const JAVA_DEBUG: &str = "https://repo1.maven.org/maven2/com/microsoft/java/com.microsoft.java.debug.plugin/0.53.1/com.microsoft.java.debug.plugin-0.53.1.jar";
+const JAVA_DEBUG_SHA256: &str = "4f4778d452a6a0665536f43ce4e32403a24be6593336b80dc85a322912859e24";
+
+/// java-debug for an installed JDT LS. `None` without one: how to install that comes first.
+fn java_debug(provider: &'static Provider, settings: &Settings, home: &Path) -> Option<Preview> {
+    let launch = settings.launch(provider);
+    let inherited = std::env::var_os("PATH");
+    let path = launch.path().or(inherited.as_deref());
+    find_executable(&launch.executable, path)?;
+    let directory = home.join("java-debug");
+    let jar = directory.join(JAVA_DEBUG.rsplit('/').next()?);
+    let curl = find_executable(Path::new("curl"), path);
+    let custom = settings.providers.get(provider.id).and_then(|p| p.debugger.as_ref()).is_some_and(|p| *p != jar);
+    let disabled = if !cfg!(unix) { Some("Managed installation currently requires Unix. Download the file yourself and name it as `debugger` for jdtls in providers.json.".into()) }
+        else if custom { Some("A debugger of your own is configured. Remove `debugger` for jdtls from providers.json before using managed installation.".into()) }
+        else if curl.is_none() { Some("Install curl first, then reopen Install Language Server.".into()) }
+        else { None };
+    let args: Vec<String> = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--output"].map(str::to_owned).into_iter()
+        .chain([part(&jar).display().to_string(), JAVA_DEBUG.into()]).collect();
+    let command = std::iter::once(curl.as_ref().map_or_else(|| "curl".into(), |p| quote(&p.display().to_string()))).chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ");
+    let command = format!("{command}\nDestination: {}\nSHA-256: {JAVA_DEBUG_SHA256}\n\nMicrosoft's java-debug (3 MB) debugs Java programs and tests inside Eclipse JDT LS. Running and testing do not need it. No sudo or project manifest changes.", directory.display());
+    let plan = curl.map(|curl| Plan { provider: provider.id, runtime: curl.clone(), manager: curl, args, env: launch.env, directory, executable: jar, package: "java-debug", toolchain: Toolchain::Download });
+    Some(Preview { name: "java-debug", command, disabled, plan })
+}
+
+/// Where a download is until it is checked.
+fn part(file: &Path) -> PathBuf { file.with_extension("part") }
+
+fn download(plan: &Plan, cancel: &AtomicBool, output: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let part = part(&plan.executable);
+    output("Downloading…\n");
+    let checked = process(&plan.manager, &plan.args, &plan.env, &plan.directory, cancel, Duration::from_secs(15 * 60), output).and_then(|()| {
+        output("Checking the file…\n");
+        let bytes = std::fs::read(&part).map_err(|e| format!("Cannot read the download: {e}"))?;
+        if crate::index_cache::digest(&bytes) != JAVA_DEBUG_SHA256 { return Err("What came is not the file Lenz expects (its SHA-256 differs)".into()); }
+        std::fs::rename(&part, &plan.executable).map_err(|e| format!("Cannot keep the download: {e}"))
+    });
+    if checked.is_err() { let _ = std::fs::remove_file(&part); }
+    checked
+}
 
 pub(super) fn preview(provider: &'static Provider, settings: &Settings, home: &Path) -> Option<Preview> {
     let (toolchain, runtime_name, manager_name, package) = match provider.id {
+        "jdtls" => return java_debug(provider, settings, home),
         "ruby-lsp" => (Toolchain::Ruby, "ruby", "gem", "ruby-lsp@0.26.11"),
         "gopls" => (Toolchain::Go, "go", "go", "gopls@v0.24.0"),
         _ => return None,
@@ -29,7 +71,7 @@ pub(super) fn preview(provider: &'static Provider, settings: &Settings, home: &P
     let args = match toolchain {
         Toolchain::Ruby => vec!["install".into(), "ruby-lsp".into(), "--norc".into(), "--version".into(), RUBY_VERSION.into(), "--install-dir".into(), directory.join("gems").display().to_string(), "--bindir".into(), directory.join("bin").display().to_string(), "--no-document".into(), "--env-shebang".into()],
         Toolchain::Go => vec!["install".into(), format!("golang.org/x/tools/gopls@{GOPLS_VERSION}")],
-        Toolchain::Node => return None,
+        Toolchain::Node | Toolchain::Download => return None,
     };
     let mut command = std::iter::once(manager.as_ref().map_or_else(|| manager_name.into(), |p| quote(&p.display().to_string())))
         .chain(args.iter().map(|a| quote(a))).collect::<Vec<_>>().join(" ");
@@ -58,14 +100,15 @@ pub(super) fn preview(provider: &'static Provider, settings: &Settings, home: &P
                 for (key, value) in [("GOBIN", directory.join("bin")), ("GOMODCACHE", directory.join("modules")), ("GOCACHE", directory.join("cache"))] { set(key, value.display().to_string()); }
                 set("GOWORK", "off".into()); set("GOTOOLCHAIN", "local".into()); set("GOFLAGS", String::new());
             }
-            Toolchain::Node => {}
+            Toolchain::Node | Toolchain::Download => {}
         }
         Plan { provider: provider.id, manager, args, env, directory, executable, runtime, package, toolchain }
     });
-    Some(Preview { command, disabled, plan })
+    Some(Preview { name: provider.id, command, disabled, plan })
 }
 
 pub(super) fn run(plan: &Plan, cancel: &AtomicBool, output: &mut dyn FnMut(&str)) -> Result<(), String> {
+    if plan.toolchain == Toolchain::Download { return download(plan, cancel, output); }
     output("Checking the selected runtime…\n");
     let version_arg = if plan.toolchain == Toolchain::Go { "version" } else { "--version" };
     let mut version = String::new();
@@ -97,7 +140,7 @@ pub(super) fn run(plan: &Plan, cancel: &AtomicBool, output: &mut dyn FnMut(&str)
             process(&executable, &["version".into()], &plan.env, &plan.directory, cancel, Duration::from_secs(10), &mut |chunk| found.push_str(chunk))?;
             if !found.lines().any(|line| line.split_whitespace().collect::<Vec<_>>() == ["golang.org/x/tools/gopls", GOPLS_VERSION]) { return Err("Installed gopls version failed validation".into()); }
         }
-        Toolchain::Node => return Err("Incorrect installer toolchain".into()),
+        Toolchain::Node | Toolchain::Download => return Err("Incorrect installer toolchain".into()),
     }
     Ok(())
 }

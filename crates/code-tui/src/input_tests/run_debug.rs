@@ -214,6 +214,93 @@ fn the_python_form_is_filled_by_mouse_and_by_keys() {
     assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("script"), c.text("module"))).collect::<Vec<_>>(), [("Seed", Some("seed.py"), None), ("Shop", None, Some("shop"))]);
 }
 
+/// A Maven project with a file of its own, open.
+fn java_project(dir: &Path) -> (App, std::path::PathBuf) {
+    std::fs::create_dir_all(dir.join("src/main/java/shop")).unwrap();
+    std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+    let path = dir.canonicalize().unwrap().join("src/main/java/shop/Main.java");
+    std::fs::write(&path, "package shop;\n\nclass Main {\n    int serve(int count) {\n        return items.get(count); // size\n    }\n}\n").unwrap();
+    let mut a = app(dir);
+    a.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path) && !a.session.state().hidden(CommandId::DebugConfiguration));
+    (a, path)
+}
+
+#[test]
+fn waiting_threads_are_seen_and_chosen() {
+    use code_core::session::DebugTool;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = java_project(dir.path());
+    a.session.debug_stop_for_tests(&path, 5);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("// size  items = ArrayList@63 size=1  count = 2"), "beside the line, the names the frame has: {screen}");
+    assert!(screen.contains("size = {long} 2") && !screen.contains("{ArrayList}") && !screen.contains("{int}"), "a type only where the value does not say it: {screen}");
+    // The pointer over Resume says that there is another.
+    let resume = a.layout.controls.iter().find(|(id, _)| *id == DebugTool::Resume.command()).unwrap().1;
+    a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: resume.x + 1, row: resume.y, modifiers: KeyModifiers::NONE }));
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Resume Program (F9)") && screen.contains(" · 1 more thread is"), "{screen}");
+    // The list by the mouse: each thread the program is stopped in says so.
+    let row = |a: &App, i: u16| { let r = a.layout.debug_list.unwrap_or(a.layout.results); (r.x + 8, r.y + i) };
+    let (x, y) = row(&a, 0);
+    click(&mut a, x, y);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Thread http-1   ▾ 1 more stopped · 3 threads") && screen.contains("http-2   stopped here") && !screen.contains("Cleaner   stopped"), "{screen}");
+    let (x, y) = row(&a, 1);
+    click(&mut a, x, y);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Thread http-2   ▸ 1 more stopped · 3 threads"), "{screen}");
+    // And by the keys.
+    a.focus = crate::app::Focus::Results;
+    a.debug_focus = crate::debug_panel::DebugFocus::List;
+    key(&mut a, KeyCode::Home, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Thread http-1   ▸ 1 more stopped · 3 threads"), "{screen}");
+    for (w, h) in [(40, 12), (12, 5), (1, 1)] { draw_screen(&mut a, w, h); }
+}
+
+#[test]
+fn the_java_forms_are_filled_by_mouse_and_by_keys() {
+    use code_core::session::DialogButton;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = java_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    let dialog = |a: &App| { let d = a.session.state().run_dialog().unwrap(); (d.fields().iter().find_map(|f| f.error), d.disabled(DialogButton::Ok).is_some()) };
+    // The four are under one heading; each asks for what it needs, and says why it cannot be used without.
+    let choices = a.session.state().run_dialog().unwrap().choices();
+    let java = choices.iter().position(|c| c.heading == Some("Java")).expect("its heading");
+    assert_eq!(choices[java..].iter().take(4).map(|c| c.label()).collect::<Vec<_>>(), ["Java application", "Maven", "Gradle", "JUnit"]);
+    for (i, (name, label, value)) in [("Shop", "Main class ", "shop.Main"), ("Web", "Goals ", "spring-boot:run"), ("Jobs", "Tasks ", "run"), ("Cart", "Test ", "shop.CartTest")].into_iter().enumerate() {
+        key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+        for _ in 0..java + i { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+        let screen = draw_screen(&mut a, 60, 20);
+        assert!(screen.contains(&choices[java + i].label()), "in view in a narrow terminal: {screen}");
+        key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        a.handle(Event::Paste(name.into()));
+        let needed = i != 3;
+        assert_eq!((dialog(&a).0.is_some(), dialog(&a).1), (needed, needed), "{name}: {:?}", dialog(&a));
+        if let (Some(why), _) = dialog(&a) { let screen = draw_screen(&mut a, 120, 40); assert!(screen.contains(why), "{screen}"); }
+        // The field by the mouse, or by the keys.
+        if i % 2 == 0 {
+            let buf = buffer(&mut a, 120, 40);
+            let (x, y) = (0..40u16).find_map(|y| { let line: String = (0..120).map(|x| buf[(x, y)].symbol()).collect(); line.find(label).map(|i| (line[..i].chars().count() as u16, y)) }).expect("its label");
+            click(&mut a, x + 30, y);
+        } else {
+            let at = a.session.state().run_dialog().unwrap().fields().iter().position(|f| f.label == label.trim()).unwrap();
+            for _ in 0..at { key(&mut a, KeyCode::Tab, KeyModifiers::NONE); }
+        }
+        a.handle(Event::Paste(value.into()));
+        assert_eq!(dialog(&a), (None, false), "{name}");
+    }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let list = code_core::run_config::read(dir.path()).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("main_class").or(c.text("test")).map(str::to_owned).unwrap_or_else(|| [c.list("tasks"), c.list("goals")].concat().join(" ")))).collect::<Vec<_>>(),
+        [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_debugged_program_shows_as_starting_before_its_tab_is_there() {

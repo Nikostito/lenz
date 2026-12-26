@@ -857,6 +857,7 @@ impl Session {
     }
 
     fn stop_terminal_process(&mut self, id: Id, generation: u64) {
+        drop(self.take_server_debuggers(Some(id)));
         if let Some((_, cancel)) = self.terminals.starting.get(&id) {
             cancel.store(true, Ordering::Release);
         }
@@ -929,6 +930,8 @@ impl Session {
         }
     }
     pub(super) fn terminal_release_all(&mut self) {
+        // The servers go too: they must have let go first.
+        for debugger in self.take_server_debuggers(None) { debugger.end() }
         for (_, cancel) in self.terminals.starting.values() {
             cancel.store(true, Ordering::Release);
         }

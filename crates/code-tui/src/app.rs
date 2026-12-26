@@ -3437,6 +3437,7 @@ impl App {
         match row {
             Row::Dir { dir, .. } => self.dispatch(Command::ToggleResultGroup(Group::Dir(dir))),
             Row::File { path, .. } => self.dispatch(Command::ToggleResultGroup(Group::File(path))),
+            Row::Hit(index) if self.session.state().debug_hit_acts(index) => self.dispatch(Command::OpenResult(index)),
             Row::Hit(index) if open => {
                 self.dispatch(Command::OpenResult(index));
                 self.focus = Focus::Text;

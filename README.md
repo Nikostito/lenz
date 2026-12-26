@@ -81,8 +81,8 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   F2 offers [project-scoped LSP settings](docs/code/providers.md#project-language-server-settings),
   including a reversible Ruby tooling-gem exclusion toggle and a reset to inherited settings.
 - **Run and debug** from [Run Configurations](docs/code/debugging.md): any command, and the programs and tests of
-  Ruby, Go and Python, for each project in the opened folder (a Rails app's server and console, a Go module's programs
-  and a Django project's server are found by themselves). All three debug with breakpoints with conditions, logpoints and hit counts, stepping, threads, the call stack, variables,
+  Ruby, Go, Python and Java (Maven and Gradle), for each project in the opened folder (a Rails app's server and console, a Go module's programs,
+  a Django project's server and a Spring Boot application are found by themselves). All four debug with breakpoints with conditions, logpoints and hit counts, stepping, threads, the call stack, variables,
   watches, evaluation, and values on hover and beside the lines, for Ruby also when attaching to a server started
   elsewhere (`bin/dev`), in both the desktop and the terminal editor.
 - **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.

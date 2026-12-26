@@ -147,12 +147,17 @@ impl Session {
     /// a new test file inside the project.
     pub(super) fn create_test_at(&mut self, target: &str) -> Effect {
         let refuse = |s: &mut Self, why: String| { s.state.messages.push(format!("Create Test: {why}")); repaint_effect() };
-        let (text, caret) = match self.proposed_test() {
-            Ok(new) => (new.text, new.caret),
+        let mut new = match self.proposed_test() {
+            Ok(new) => new,
             Err(why) => return refuse(self, why),
         };
         if let Some(why) = self.create_test_refusal(target) { return refuse(self, format!("{why}. Nothing was created.")); }
         let target = target.trim().trim_start_matches("./");
+        if new.path != target {
+            new.path = target.to_owned();
+            if let Some(placed) = run_config::new_tests(target).and_then(|t| t.placed) { new = placed(new) }
+        }
+        let NewTest { text, caret, .. } = new;
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };
         let target: Arc<str> = target.into();
         let path = root.join(&*target);

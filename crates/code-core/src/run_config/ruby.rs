@@ -19,9 +19,9 @@ pub static GROUP: Group = Group {
     manifests: &["Gemfile", "gems.rb", "bin/rails"],
     file: |path| path.ends_with(".rb"),
     test_path: |path| path.ends_with(".rb") && test_scaffold::is_test_path(path),
-    new_test: Some(&NewTests { named: |path| path.ends_with(".rb"), refusal: "A Ruby test's name ends with .rb", propose: new_test }),
+    new_test: Some(&NewTests { named: |path| path.ends_with(".rb"), refusal: "A Ruby test's name ends with .rb", propose: new_test, placed: None }),
     // A Rails app's server and console.
-    offers: |dir| {
+    offers: |dir, _| {
         if !crate::preferences::runnable(&dir.join("bin/rails")) { return Vec::new() }
         [&RAILS_SERVER, &RAILS_CONSOLE].map(|kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) }).into()
     },
@@ -58,7 +58,7 @@ pub static RDBG: Debugger = Debugger {
         update: "update it (gem \"debug\")",
         threads: "the debug gem reads a thread's stack only while it is paused in Ruby code, not while it waits in a blocking call (a queue, IO, sleep); debug 1.9 and older read only the thread that stopped",
         terminal: false,
-        no_errors: None,
+        no_errors: None, one_thread: false, exit_code: true,
     },
     languages: &[Language::Ruby],
     templates: &["erb", "haml", "slim", "jbuilder", "builder", "arb", "rabl"],
@@ -150,7 +150,7 @@ pub(crate) static RSPEC_TESTS: Tests = Tests {
     covers: |c| {
         let mut path = c.text("path").unwrap_or_default();
         while let Some((file, line)) = path.rsplit_once(':') && line.parse::<u32>().is_ok() { path = file; }
-        Some((path.to_owned(), true))
+        Some((path.to_owned(), true, c.text("test").map(str::to_owned)))
     },
     apart: &[' ', '#', ':', '.'],
     exact: false,

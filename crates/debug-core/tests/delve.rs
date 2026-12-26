@@ -14,7 +14,7 @@ use debug_core::{Adapter, Answer, Connection, ConsoleKind, Debugger, Incoming, P
 use serde_json::json;
 
 static DLV: Adapter = Adapter {
-    id: "go", begin: "attach", attach: || json!({"mode": "remote"}), lingers: true, name: "Delve", update: "update it", threads: "it is running", terminal: false, no_errors: None,
+    id: "go", begin: "attach", attach: || json!({"mode": "remote"}), lingers: true, name: "Delve", update: "update it", threads: "it is running", terminal: false, no_errors: None, one_thread: false, exit_code: true,
     launch: |p| {
         let mut args = json!({"mode": "remote", "hideSystemGoroutines": true});
         if p.opened != p.real { args["substitutePath"] = json!([{"from": p.opened, "to": p.real}]) }

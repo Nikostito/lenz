@@ -2,7 +2,6 @@
 
 use std::{
     ffi::OsString,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -19,7 +18,7 @@ pub static GROUP: Group = Group {
     test_path: |path| test_file(path) || path == "conftest.py" || path.ends_with("/conftest.py") || path.ends_with(".py") && path.split('/').rev().skip(1).any(|f| TEST_FOLDERS.contains(&f)),
     offers,
     open_file,
-    new_test: Some(&NewTests { named: collected, refusal: "A Python test's name is test_….py or …_test.py", propose: new_test }),
+    new_test: Some(&NewTests { named: collected, refusal: "A Python test's name is test_….py or …_test.py", propose: new_test, placed: None }),
     tool: Some(Tool { program: "python3", provider: "pyright", own: Some(crate::semantics::python::interpreter) }),
     debugger: Some(&DEBUGPY),
 };
@@ -45,7 +44,7 @@ pub static DEBUGPY: Debugger = Debugger {
         threads: "it is running",
         terminal: true,
         // How programs, tests and tasks end that did not fail.
-        no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]),
+        no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true,
     },
     languages: &[Language::Python],
     templates: &[],
@@ -242,7 +241,7 @@ static TESTS: Tests = Tests {
     select: |_, test| Some(if test.is_group() { Selector::Class(test.item.name.clone()) } else { Selector::Method(test.item.name.clone()) }),
     named: |name| Some(Selector::Method(name.to_owned())),
     plan: test_plan,
-    covers: |c| Some((c.text("path").unwrap_or(".").to_owned(), true)),
+    covers: |c| Some((c.text("path").unwrap_or(".").to_owned(), true, c.text("test").map(str::to_owned))),
     // A test's cases (`test_prices[one]`), and what is in a class.
     apart: &['[', ':'],
     exact: true,
@@ -287,7 +286,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     let (program, from) = interpreter(env, None)?;
     let args = ["-m".to_owned(), "pytest".to_owned()].into_iter().chain(ids).map(OsString::from).collect();
     let label = format!("{}: {what}", first.framework.label);
-    Ok(Plan { cwd: home.to_path_buf(), program: program.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: Some(from), tap: None, build: None, own: 0 })
+    Ok(Plan { cwd: home.to_path_buf(), program: program.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: Some(from), tap: None, build: None, own: 0, jvm: None })
 }
 
 /// The tests `c` runs: one of a file by its name there, else those whose names match.
@@ -326,7 +325,7 @@ fn interpreter(env: &Env, path: Option<&std::ffi::OsStr>) -> Result<(PathBuf, St
 }
 
 /// What a project offers: Django's server, and its tests when it has pytest's settings or files.
-fn offers(dir: &Path) -> Vec<Configuration> {
+fn offers(dir: &Path, _: &Path) -> Vec<Configuration> {
     let found = |kind: super::Kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) };
     let django = head(&dir.join("manage.py")).is_some_and(|text| text.contains("django"));
     django.then_some(&DJANGO).into_iter().chain(uses_pytest(dir).then_some(&PYTEST)).map(found).collect()
@@ -344,12 +343,8 @@ fn uses_pytest(dir: &Path) -> bool {
 
 const TEST_FOLDERS: [&str; 2] = ["tests", "test"];
 
-/// The start of the text file at `path`: enough to find a section or a name in.
-fn head(path: &Path) -> Option<String> {
-    let mut text = Vec::new();
-    std::fs::File::open(path).ok()?.take(64 << 10).read_to_end(&mut text).ok()?;
-    Some(String::from_utf8_lossy(&text).into_owned())
-}
+/// The start of a file: enough to find a section or a name in.
+fn head(path: &Path) -> Option<String> { super::head(path, 64 << 10) }
 
 /// A file runs as a script, and a package's `__main__.py` as its package. One that holds tests runs only when it says how.
 fn open_file(file: &OpenFile) -> Option<Result<Configuration, &'static str>> {
@@ -426,7 +421,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         for file in ["api/manage.py", "api/scripts/seed.py"] { put(d.path(), file, "") }
         let at = |kind: &str, fields: &str| parse(&format!("[[configuration]]\nname = \"x\"\nkind = \"{kind}\"\ncwd = \"api\"\n{fields}")).unwrap().configurations.remove(0);
-        let run = |c: &Configuration| { let p = plan(c, d.path(), &own("/v/bin/python")).unwrap(); assert_eq!((p.program.to_str(), p.cwd), (Some("/v/bin/python"), d.path().join("api"))); (strings(&p.args), p.own, c.detail()) };
+        let run = |c: &Configuration| { let p = plan(c, d.path(), &own("/v/bin/python"), Path::new("")).unwrap(); assert_eq!((p.program.to_str(), p.cwd), (Some("/v/bin/python"), d.path().join("api"))); (strings(&p.args), p.own, c.detail()) };
         let ran = |args: &[&str], own: usize, detail: &str| (args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(), own, detail.to_owned());
         let all = "args = [\"--size\", \"2 0\"]\nenv = { A = \"b\" }\npython_args = [\"-X\", \"dev\"]\n";
         assert_eq!(run(&at("python", &format!("script = \"scripts/seed.py\"\n{all}"))), ran(&["-X", "dev", "scripts/seed.py", "--size", "2 0"], 2, "python -X dev scripts/seed.py --size '2 0'"));
@@ -438,7 +433,7 @@ mod tests {
         assert_eq!(run(&at("pytest", "")), ran(&["-m", "pytest"], 0, "python -m pytest"));
         assert_eq!(run(&at("pytest", &format!("path = \"tests/test_cart.py\"\ntest = \"TestCart::test_total\"\n{all}"))).0, ["-X", "dev", "-m", "pytest", "tests/test_cart.py::TestCart::test_total", "--size", "2 0"]);
         assert_eq!(run(&at("pytest", "path = \"tests\"\ntest = \"total and not tax\"\n")), ran(&["-m", "pytest", "tests", "-k", "total and not tax"], 0, "python -m pytest tests -k 'total and not tax'"));
-        let refused = |c: Configuration| plan(&c, d.path(), &own("/v/bin/python")).unwrap_err();
+        let refused = |c: Configuration| plan(&c, d.path(), &own("/v/bin/python"), Path::new("")).unwrap_err();
         assert_eq!(refused(at("python", "script = \"gone.py\"\n")), "“x”: gone.py does not exist");
         assert_eq!(refused(Configuration { cwd: None, ..at("django", "") }), format!("“x” needs a manage.py in {}", d.path().display()));
         for c in [at("python", &format!("module = \"m\"\n{all}")), at("django", &format!("host = \"h\"\nport = 1\n{all}")), at("pytest", &format!("path = \"p\"\ntest = \"t\"\n{all}"))] {
@@ -471,7 +466,7 @@ mod tests {
         let tools = root.join("tools").to_string_lossy().into_owned();
         let app = Configuration { cwd: Some("api".into()), ..Configuration::new("x", &PYTHON).with("script", Value::Text("app.py".into())) };
         let run = |c: &Configuration, settings: &Settings| {
-            let p = plan(c, root, &env(c.kind, &Default::default(), settings, root, &c.folder(root))).unwrap();
+            let p = plan(c, root, &env(c.kind, &Default::default(), settings, root, &c.folder(root)), Path::new("")).unwrap();
             let last = |name: &str| p.env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.to_string_lossy().into_owned());
             (PathBuf::from(&p.program).strip_prefix(root).unwrap().to_string_lossy().into_owned(), p.from.clone().unwrap(), last("PATH"), last("VIRTUAL_ENV"))
         };
@@ -505,7 +500,7 @@ mod tests {
         put(root, "pyproject.toml", "[tool.pyright]\nvenvPath = \".\"\nvenv = \"gone\"\n");
         let tools = root.join("tools").to_string_lossy().into_owned();
         let app = Configuration::new("x", &PYTHON).with("script", Value::Text("app.py".into()));
-        let refused = |settings: &Settings| plan(&app, root, &env(app.kind, &Default::default(), settings, root, root)).unwrap_err();
+        let refused = |settings: &Settings| plan(&app, root, &env(app.kind, &Default::default(), settings, root, root), Path::new("")).unwrap_err();
         let plain = settings(&[("PATH", &tools)], serde_json::Value::Null);
         let gone = root.join("gone");
         assert_eq!(refused(&plain), format!("The configured Python environment {} does not exist (venv \"gone\" with venvPath \".\" in {}). Create it (for example `python3 -m venv {}`) or correct the setting", gone.display(), root.join("pyproject.toml").display(), gone.display()));
@@ -522,10 +517,10 @@ mod tests {
         put(root, "pyproject.toml", "[tool.pyright]\nvenvPath = \".\"\nvenv = \"gone\"\n");
         let command = Configuration::new("C", &super::super::COMMAND).with("program", Value::Text("true".into()));
         let given = |settings: &Settings| env(command.kind, &find(root, ["app.py"]), settings, root, root);
-        assert!(plan(&command, root, &given(&plain)).is_ok());
+        assert!(plan(&command, root, &given(&plain), Path::new("")).is_ok());
         put(root, "pyproject.toml", "");
         venv(root, ".venv");
-        let p = plan(&command, root, &given(&plain)).unwrap();
+        let p = plan(&command, root, &given(&plain), Path::new("")).unwrap();
         assert!(p.env.contains(&("VIRTUAL_ENV".into(), root.join(".venv").into())) && p.from == Some("Python: .venv/bin/python".into()), "{p:?}");
     }
 
@@ -556,7 +551,7 @@ mod tests {
         let python = root.join(".venv/bin/python").to_string_lossy().into_owned();
         let under = |c: Configuration| {
             let c = Configuration { cwd: Some("api".into()), env: vec![("TOKEN".into(), "secret".into())], ..c };
-            asked(&plan(&c, root, &env(c.kind, &Default::default(), &Default::default(), root, &c.folder(root))).unwrap())
+            asked(&plan(&c, root, &env(c.kind, &Default::default(), &Default::default(), root, &c.folder(root)), Path::new("")).unwrap())
         };
         let text = |t: &str| Value::Text(t.into());
         let dev = Value::List(vec!["-X".into(), "dev".into()]);
@@ -590,7 +585,7 @@ mod tests {
         let tools = root.join("tools").to_string_lossy().into_owned();
         let missing = |said: &str| {
             let app = Configuration::new("x", &PYTHON).with("script", Value::Text("app.py".into()));
-            let plan = plan(&app, root, &env(app.kind, &Default::default(), &settings(&[("PATH", &tools)], serde_json::Value::Null), root, root)).unwrap();
+            let plan = plan(&app, root, &env(app.kind, &Default::default(), &settings(&[("PATH", &tools)], serde_json::Value::Null), root, root), Path::new("")).unwrap();
             let super::super::Way::Adapter { missing, .. } = &DEBUGPY.way else { panic!("an adapter") };
             missing(&plan, said)
         };

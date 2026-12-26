@@ -144,7 +144,7 @@ pub struct DebugSession {
     evaluating: std::collections::VecDeque<String>,
     /// Its debugger was told to end the program.
     pub(super) stopping: bool,
-    /// What the program's tab, of this key, starts with once the adapter asks for it.
+    /// What the program's tab, of this key, starts with once the adapter asks for it or the language's server is ready.
     awaited: Option<Box<(crate::test_run::Plan, String)>>,
 }
 
@@ -154,7 +154,28 @@ pub(super) enum Reach {
     Socket(PathBuf, std::time::Duration),
     /// Lenz starts its adapter, tells it of the program, and opens the tab of this plan and key when it asks.
     Adapter { command: Box<std::process::Command>, launch: serde_json::Value, tab: Box<(crate::test_run::Plan, String)> },
+    /// The language's server connects to this socket of Lenz's, then says where the program of this plan and key comes.
+    LanguageServer { listener: debug_core::connection::Listener, tab: Box<(crate::test_run::Plan, String)> },
 }
+
+/// Gives the debugger's messages on, and what waits for the connection that brings them.
+type Deliver = Box<dyn Fn(Incoming) + Send>;
+type Connect = Box<dyn FnOnce(&AtomicBool, Deliver) -> Result<Connection, debug_core::connection::ConnectError> + Send>;
+
+/// Where a program to debug belongs.
+pub(super) struct Site<'a> {
+    /// The opened folder.
+    pub(super) root: &'a Path,
+    /// Its variables without those of Lenz's reporter.
+    pub(super) own: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// Its tab's key.
+    pub(super) key: &'a str,
+    /// A file or folder of its project.
+    pub(super) at: &'a Path,
+}
+
+/// How long a language's server may take to begin with a debugger.
+const SERVER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl DebugSession {
     fn new(id: u64, label: String, with: &'static run_config::Debugger, debugger: Debugger) -> Self {
@@ -164,12 +185,20 @@ impl DebugSession {
         }
     }
 
+    /// Whether the language's server debugs it, which lets go of a program and cannot end it.
+    pub(super) fn by_server(&self) -> bool { matches!(self.with.way, Way::LanguageServer { .. }) }
+
     pub(super) fn ended(&self) -> bool {
         *self.debugger.status() == debug_core::Status::Ended
     }
 
     fn paused(&self) -> bool {
         *self.debugger.status() == debug_core::Status::Stopped
+    }
+
+    /// Whether the language's server has yet to say where the program comes: its debugger is told nothing before.
+    fn unready(&self) -> bool {
+        self.awaited.is_some() && self.by_server()
     }
 }
 
@@ -338,11 +367,25 @@ pub(crate) enum DebugRow {
     Breakpoint(usize),
 }
 
+/// That `n` threads wait behind the stop shown, or behind a step.
+pub(super) fn more_stopped(n: usize) -> String {
+    if n == 1 { "1 more thread is stopped".into() } else { format!("{n} more threads are stopped") }
+}
+
+/// How many threads a program with more than one has, and in how many it waits behind the stop shown: `1 more stopped · 3 threads`.
+fn threads_in(g: &Debugger) -> String {
+    match (g.threads().len(), g.waiting().len()) {
+        (0 | 1, _) => String::new(),
+        (n, 0) => format!("{n} threads"),
+        (n, more) => format!("{more} more stopped · {n} threads"),
+    }
+}
+
 /// A row of the debug view's list for a frontend that draws its parts itself; others draw the row's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugListRow {
-    /// The thread shown, how many there are, and whether the others are listed below it.
-    Threads { name: String, count: usize, open: bool },
+    /// The thread shown, what there is of others (empty: none), and whether they are listed below it.
+    Threads { name: String, detail: String, open: bool },
     /// Another thread, and whether the program stopped in it.
     Thread { name: String, stopped: bool },
     /// A method on the stack and where it is; the selected one; one outside the project.
@@ -606,7 +649,7 @@ impl State {
         let root = self.project.as_ref().map(|p| p.root());
         let (title, place) = match g.status() {
             debug_core::Status::Starting => ("Starting…".to_owned(), None),
-            debug_core::Status::Running => ("Running".to_owned(), None),
+            debug_core::Status::Running => ("Running".to_owned(), Some(g.waiting().len()).filter(|&n| n > 0).map(|n| format!("{}: Pause shows {}", more_stopped(n), if n == 1 { "it" } else { "them" }))),
             debug_core::Status::Ended => (match g.exit_code() { Some(c) => format!("Ended (exit code {c})"), None => "Ended".to_owned() }, None),
             debug_core::Status::Stopped => {
                 let why = match g.stop().map(|s| s.reason.as_str()) {
@@ -641,13 +684,19 @@ impl State {
             DebugRow::Heading => DebugListRow::Note(text()),
             DebugRow::Breakpoint(_) => DebugListRow::Breakpoint,
             DebugRow::MoreFrames => DebugListRow::MoreFrames(g?.more_frames()),
-            DebugRow::ThreadChooser => DebugListRow::Threads { name: thread(g?.selected_thread()?), count: g?.threads().len(), open: r.debug_rows.iter().any(|r| matches!(r, DebugRow::Thread(_))) },
-            DebugRow::Thread(id) => DebugListRow::Thread { name: thread(*id), stopped: g?.stop().is_some_and(|s| s.thread == *id) },
+            DebugRow::ThreadChooser => DebugListRow::Threads { name: thread(g?.selected_thread()?), detail: threads_in(g?), open: r.debug_rows.iter().any(|r| matches!(r, DebugRow::Thread(_))) },
+            DebugRow::Thread(id) => DebugListRow::Thread { name: thread(*id), stopped: g?.stopped_in(*id) },
             DebugRow::Frame(n) => {
                 let f = g?.frames().get(*n)?;
                 DebugListRow::Frame { name: f.name.clone(), place: frame_place(f.path.as_deref(), f.line, self.project.as_ref().map(|p| p.root()), self.debug()?.with.library), current: *n == g?.selected_index(), library: self.debug_hit_dim(hit) }
             }
         })
+    }
+
+    /// Whether one click on results row `hit` acts, and the keys stay in the list: the debug view's list of threads, each
+    /// of them, and the frames not read yet.
+    pub fn debug_hit_acts(&self, hit: usize) -> bool {
+        self.results.as_ref().filter(|r| r.kind == ResultsKind::Debug).and_then(|r| r.debug_rows.get(hit)).is_some_and(|r| matches!(r, DebugRow::ThreadChooser | DebugRow::Thread(_) | DebugRow::MoreFrames))
     }
 
     /// Whether results row `hit` of the debug view is a frame outside the project (Rails', a gem's), drawn dimmed.
@@ -829,6 +878,7 @@ impl Session {
         let t = match self.state.active() {
             None => return Some("No file is open"),
             Some(t) if t.untitled() => return Some(UNTITLED_NO_FILE),
+            Some(t) if t.retrieved().is_some() => return Some("A library's source takes no breakpoints yet"),
             Some(t) => t,
         };
         let there = self.state.breakpoints.has(&t.source) && line.or_else(|| self.caret_line(t)).is_some_and(|l| self.state.breakpoints.at(&t.source, l).is_some());
@@ -960,9 +1010,9 @@ impl Session {
         if exit.success() || d.debugger.exit_code().is_some() { exit.code = d.debugger.exit_code().filter(|_| !d.stopping).map(|c| c as i32) }
     }
 
-    /// Put `plan`, which runs in the tab of `key`, under `with` for debug session `id`, in the opened folder `root`: how its
-    /// debugger is reached. `own`: its variables without those of Lenz's reporter.
-    pub(super) fn reach(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, root: &Path, own: Vec<(std::ffi::OsString, std::ffi::OsString)>, key: &str) -> Result<Reach, String> {
+    /// Put `plan` under `with` for debug session `id`: how its debugger is reached.
+    pub(super) fn reach(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, site: Site) -> Result<Reach, String> {
+        let Site { root, own, key, at } = site;
         match with.way {
             Way::Server { wait, start } => {
                 let socket = self.socket_path(id)?;
@@ -976,13 +1026,25 @@ impl Session {
                 command.args(begin.args).envs(own).current_dir(&plan.cwd);
                 Ok(Reach::Adapter { command: Box::new(command), launch: begin.launch, tab: Box::new((plan.clone(), key.to_owned())) })
             }
+            Way::LanguageServer { .. } => {
+                let socket = self.socket_path(id)?;
+                let listener = debug_core::connection::listen(&socket).map_err(|e| e.to_string())?;
+                if let Err(why) = self.state.semantics.open_debugger(at, &socket, id) {
+                    self.forget_socket(id);
+                    return Err(why.to_owned());
+                }
+                // Its label says so before its port is known.
+                let tab = Box::new((plan.clone(), key.to_owned()));
+                plan.label = format!("Debug {}", plan.label);
+                Ok(Reach::LanguageServer { listener, tab })
+            }
         }
     }
 
     /// Start a debug session for the program just started, or about to be: the debugger state, its breakpoints, the
     /// debug view, and the connection off the UI thread.
     pub(super) fn start_debugger(&mut self, with: &'static run_config::Debugger, id: u64, label: String, mut reach: Reach) {
-        let launch = match &mut reach { Reach::Adapter { launch, .. } => launch.take(), Reach::Socket(..) => serde_json::Value::Null };
+        let launch = match &mut reach { Reach::Adapter { launch, .. } => launch.take(), _ => serde_json::Value::Null };
         self.start_debugger_with(with, Debugger::new(&with.adapter, &self.debug_paths(), launch), id, label, reach)
     }
 
@@ -1003,30 +1065,33 @@ impl Session {
         debugger.note(&format!("Waiting for the debugger of {label}…"));
         let mut session = DebugSession::new(id, label, with, debugger);
         session.program = program;
-        let (command, socket) = match reach {
-            Reach::Socket(socket, wait) => (None, Some((socket, wait))),
-            Reach::Adapter { command, tab, .. } => { session.awaited = Some(tab); (Some(*command), None) }
-        };
         let cancel = session.cancel.clone();
-        self.state.debug.retain(|d| !d.ended());
+        let connect: Connect = match reach {
+            Reach::Socket(socket, wait) => Box::new(move |cancel, deliver| Connection::connect(&socket, wait, cancel, deliver)),
+            Reach::Adapter { command, tab, .. } => { session.awaited = Some(tab); Box::new(move |_, deliver| Connection::spawn(*command, deliver)) }
+            Reach::LanguageServer { listener, tab } => { session.awaited = Some(tab); Box::new(move |cancel, deliver| Connection::accept(listener, SERVER_WAIT, cancel, deliver)) }
+        };
+        // The first of a build's test processes may be over while those after it still come.
+        self.state.debug.retain(|d| !d.ended() || d.by_server() && d.connection.is_some());
         self.state.debug.push(session);
         self.show_session(id);
         self.send_breakpoints(Some(id), &self.state.breakpoints.sources());
         let tx = self.tx.clone();
         let spawned = std::thread::Builder::new().name("debug-connect".into()).spawn(move || {
             let deliver = { let tx = tx.clone(); move |m: Incoming| { let _ = tx.send_blocking(Completion::Debug { id, message: m }); } };
-            let connection = match (command, socket) {
-                (Some(command), _) => Connection::spawn(command, deliver),
-                (None, Some((socket, wait))) => Connection::connect(&socket, wait, &cancel, deliver),
-                (None, None) => return,
-            };
-            let result = connection.map(Arc::new).map_err(|e| e.to_string());
+            let result = connect(&cancel, Box::new(deliver)).map(Arc::new).map_err(|e| e.to_string());
             let _ = tx.send_blocking(Completion::DebugConnected { id, result });
         });
         if let Err(e) = spawned {
             self.debug_ended_with(id, &format!("The debugger could not start: {e}"));
         }
         self.show_debug_view();
+    }
+
+    /// Take the debuggers in the languages' servers from the program of `tab`, or from all. Without them a program that is
+    /// held at a stop ends there, where the end of its tab would let it run on, and one that runs ends with its tab.
+    pub(super) fn take_server_debuggers(&mut self, tab: Option<crate::terminal::Id>) -> Vec<Arc<Connection>> {
+        self.state.debug.iter_mut().filter(|d| d.by_server() && (tab.is_none() || d.program.map(|(id, _)| id) == tab)).filter_map(|d| d.connection.take()).collect()
     }
 
     /// The Debug window shows session `id` from now on; what was asked for the one before is dropped.
@@ -1077,11 +1142,11 @@ impl Session {
 
     /// For the test runner: put `plan`, `kind`'s, under its debugger ([`Self::reach`]); its debug session starts once the
     /// run started.
-    pub(super) fn reach_tests(&mut self, kind: run_config::Kind, plan: &mut crate::test_run::Plan, root: &Path, own: Vec<(std::ffi::OsString, std::ffi::OsString)>, key: &str) -> Result<(&'static run_config::Debugger, u64, Reach), String> {
+    pub(super) fn reach_tests(&mut self, kind: run_config::Kind, plan: &mut crate::test_run::Plan, site: Site) -> Result<(&'static run_config::Debugger, u64, Reach), String> {
         let with = run_config::for_kind(kind, &self.state.found)?;
         self.launches.next += 1;
         let id = self.launches.next;
-        Ok((with, id, self.reach(with, id, plan, root, own, key)?))
+        Ok((with, id, self.reach(with, id, plan, site)?))
     }
 
     pub(super) fn debug_test_started(&mut self, with: &'static run_config::Debugger, id: u64, tab: Option<(crate::terminal::Id, u64)>, label: String, reach: Reach, last: &test_runs::Last) {
@@ -1099,14 +1164,14 @@ impl Session {
     /// Send what the debuggers asked for; one that is not connected yet gets it once it is.
     pub(super) fn flush_debugger(&mut self) {
         for d in &mut self.state.debug {
-            let Some(c) = &d.connection else { continue };
+            let Some(c) = d.connection.as_ref().filter(|_| !d.unready()) else { continue };
             for m in d.debugger.take_outbox() {
                 if c.send(&m).is_err() { break }
             }
         }
     }
 
-    /// Whether program `id` is one whose tab its debugger's adapter has not asked for yet.
+    /// Whether program `id` is one whose tab its debugger's adapter has not asked for yet, or whose server is not ready.
     fn awaits_tab(&self, id: u64) -> bool {
         self.launches.program(id).is_some_and(|p| !p.over && p.terminal.is_none()) && self.state.debug.iter().any(|d| d.id == id && !d.debugger.attached())
     }
@@ -1132,7 +1197,26 @@ impl Session {
         let mut args = run.args.into_iter();
         let (Some((mut plan, key)), Some(program)) = (d.awaited.take().map(|a| *a), args.next()) else { return Effect::default() };
         (plan.program, plan.args) = (program, args.collect());
-        match self.run_plan(&plan, &key, front) {
+        self.open_tab(id, &plan, &key, front)
+    }
+
+    /// The language's server opened the debugger of session `id`, or says why not: the program's tab opens.
+    pub(super) fn debugger_opened(&mut self, id: u64, answer: Result<serde_json::Value, String>) -> Effect {
+        let front = self.state.debug_shown == Some(id) && self.state.debug_window_shown();
+        let Some(d) = self.state.session_mut(id).filter(|d| !d.ended()) else { return Effect::default() };
+        let (Way::LanguageServer { under }, Some((mut plan, key))) = (&d.with.way, d.awaited.take().map(|a| *a)) else { return Effect::default() };
+        let opened = match crate::semantics::java_debug::port(answer) { Ok(opened) => opened, Err(why) => return self.program_over(id, true, &why) };
+        under(&mut plan, opened.port);
+        let mut program = serde_json::json!({"hostName": "127.0.0.1", "port": opened.port});
+        if !opened.project.is_empty() { program["projectName"] = opened.project.into() }
+        d.debugger.set_launch(program);
+        self.flush_debugger();
+        self.open_tab(id, &plan, &key, front)
+    }
+
+    /// Runs `plan`, session `id`'s, in the tab of `key`, which comes to the `front`.
+    fn open_tab(&mut self, id: u64, plan: &crate::test_run::Plan, key: &str, front: bool) -> Effect {
+        match self.run_plan(plan, key, front) {
             Ok((tab, effect)) => {
                 if let Some(d) = self.state.session_mut(id) {
                     d.program = Some(tab);
@@ -1162,7 +1246,7 @@ impl Session {
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
         match result {
             // Stopped before that: the adapter goes with its connection.
-            Ok(_) if d.with.adapter.terminal && d.ended() => {}
+            Ok(_) if !matches!(d.with.way, Way::Server { .. }) && d.ended() => {}
             Ok(c) => {
                 d.connection = Some(c);
                 d.debugger.note("Connected");
@@ -1250,7 +1334,11 @@ impl Session {
         if busy {
             if new {
                 let label = d.label.clone();
-                let place = f.path.as_deref().map_or_else(String::new, |p| format!(" at {}:{}", self.project_relative(p), f.line));
+                let library = d.with.library;
+                let place = f.path.as_deref().map_or_else(String::new, |p| match super::is_virtual(p) {
+                    true => format!(" at {}", frame_place(Some(p), f.line, None, library)),
+                    false => format!(" at {}:{}", self.project_relative(p), f.line),
+                });
                 self.state.messages.push(format!("“{label}” is paused{place}"));
             }
             return;
@@ -1269,8 +1357,29 @@ impl Session {
 
     /// Open `f`'s file at its line; whether it has one.
     fn open_frame(&mut self, f: &debug_core::Frame) -> bool {
-        let Some(path) = f.path.clone().filter(|p| p.is_file()) else { return false };
+        let Some(path) = f.path.clone() else { return false };
+        let held = self.state.tabs.iter().any(|t| t.source == path && t.loaded && t.pane == self.state.focused);
+        if super::is_virtual(&path) && !held { return self.read_library(&path, f.line) }
+        if !held && !path.is_file() { return false }
         let _ = self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line: f.line.max(1), column: None } });
+        true
+    }
+
+    /// Ask the server that debugs the shown program for a library's source, by its address; whether it is asked. It opens
+    /// at `line`, in the tab of the one before.
+    fn read_library(&mut self, address: &Path, line: u32) -> bool {
+        let Some(source) = self.state.debug_shown.zip(address.to_str()).and_then(|(id, uri)| self.state.semantics.debugged_source(id, uri)) else { return false };
+        self.state.semantics.cancel();
+        self.semantic_seq += 1;
+        let request = self.semantic_seq;
+        if let Err(why) = self.state.semantics.retrieve(&source, request) {
+            self.state.asking = None;
+            self.state.messages.push(format!("{}: {why}", Ask::Frame.label()));
+            return false;
+        }
+        let at = serde_json::json!({"line": line.saturating_sub(1), "character": 0});
+        let target = crate::semantics::VirtualTarget { source, range: serde_json::json!({"start": at, "end": at}) };
+        self.state.asking = Some(Asking { request, ask: Ask::Frame, at: None, source: None, project: self.project_generation.load(Ordering::Relaxed), remaining: 1, since: self.state.semantics.now(), retrieving: Some(target), root: None });
         true
     }
 
@@ -1716,18 +1825,17 @@ impl Session {
                 r.provider = Some(format!("{}: {status}", d.label));
                 if let Some(id) = g.selected_thread() {
                     let name = g.threads().iter().find(|t| t.id == id).map_or_else(|| id.to_string(), |t| super::debug_text::thread_label(&t.name));
-                    let n = g.threads().len();
-                    let detail = match (n > 1, threads_open) {
-                        (false, _) => String::new(),
-                        (true, false) => format!("   ▸ {n} threads: choose another"),
-                        (true, true) => format!("   ▾ {n} threads"),
+                    let threads = threads_in(g);
+                    let detail = match (threads.is_empty(), threads_open) {
+                        (true, _) => String::new(),
+                        (false, false) => format!("   ▸ {threads}: choose another"),
+                        (false, true) => format!("   ▾ {threads}"),
                     };
                     let at = push_detail(format!("Thread {name}"), detail, 0, DebugRow::ThreadChooser, &mut push);
                     split.push((count.get() - 1, at));
-                    if threads_open && n > 1 {
-                        let stopped = g.stop().map(|s| s.thread);
+                    if threads_open {
                         for t in g.threads().iter().filter(|t| t.id != id) {
-                            let detail = if Some(t.id) == stopped { "   stopped here".to_owned() } else { String::new() };
+                            let detail = if g.stopped_in(t.id) { "   stopped here".to_owned() } else { String::new() };
                             let at = push_detail(format!("    {}", super::debug_text::thread_label(&t.name)), detail, 0, DebugRow::Thread(t.id), &mut push);
                             split.push((count.get() - 1, at));
                         }
@@ -1745,8 +1853,12 @@ impl Session {
                 }
                 if g.more_frames() > 0 { push(format!("  … {} more frames (Enter loads them)", g.more_frames()), Arc::from(""), 0, DebugRow::MoreFrames) }
                 if g.frames().is_empty() && g.selected_thread().is_none() {
-                    let why = match g.status() { debug_core::Status::Stopped => "Reading the stack…", debug_core::Status::Ended => "The program ended", _ => "Running: frames show at a breakpoint or Pause" };
-                    push(why.into(), Arc::from(""), 0, DebugRow::Heading);
+                    let why = match g.status() {
+                        debug_core::Status::Stopped => "Reading the stack…".to_owned(),
+                        debug_core::Status::Ended => "The program ended".to_owned(),
+                        _ => match g.waiting().len() { 0 => "Running: frames show at a breakpoint or Pause".to_owned(), n => format!("Running: {}, and Pause shows {}", more_stopped(n), if n == 1 { "it" } else { "them" }) },
+                    };
+                    push(why, Arc::from(""), 0, DebugRow::Heading);
                 }
             }
         }
@@ -1841,7 +1953,8 @@ fn of_project(path: &Path, root: &Path) -> bool {
 /// `library` calls it (`actionpack · rendering.rb:199`).
 pub(crate) fn frame_place(path: Option<&Path>, line: u32, root: Option<&Path>, library: fn(&str) -> Option<String>) -> String {
     let Some(p) = path else { return String::new() };
-    let file = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
+    let shown = p.to_string_lossy();
+    let file = if super::is_virtual(p) { crate::semantics::virtual_name(&shown) } else { p.file_name().map_or(shown, |name| name.to_string_lossy()).into_owned() };
     match library(&p.to_string_lossy()).filter(|_| !root.is_some_and(|r| of_project(p, r))) {
         Some(lib) => format!("{lib} · {file}:{line}"),
         None => format!("{file}:{line}"),
@@ -1918,7 +2031,7 @@ impl Session {
         use serde_json::{Value, json};
         // `path`'s own debugger; one that reads any other file is Ruby's.
         let with = run_config::for_file(path, None).unwrap_or(&run_config::ruby::RDBG);
-        let (go, python) = (with.adapter.id == "go", with.adapter.id == "debugpy");
+        let (go, python, java) = (with.adapter.id == "go", with.adapter.id == "debugpy", std::ptr::eq(with, &run_config::java::JAVA_DEBUG));
         let mut d = Debugger::new(&with.adapter, &self.debug_paths(), serde_json::Value::Null);
         for source in self.state.breakpoints.sources() { d.set_breakpoints(&source, self.state.breakpoints.specs(&source)) }
         d.set_muted(self.state.breakpoints_muted);
@@ -1936,6 +2049,11 @@ impl Session {
                     {"name": "items", "value": "['tea  x']", "type": "list", "evaluateName": "items", "variablesReference": 8},
                     {"name": "cart", "value": "<shop.cart.Cart object at 0x7fc397adde80>", "type": "Cart", "evaluateName": "cart", "variablesReference": 9},
                     {"name": "size", "value": "2", "type": "Size", "evaluateName": "size", "variablesReference": 0}]}),
+                "threads" if java => json!({"threads": [{"id": 1, "name": "Thread [http-1]"}, {"id": 2, "name": "Thread [http-2]"}, {"id": 3, "name": "Thread [Cleaner]"}]}),
+                "variables" if java => json!({"variables": [
+                    {"name": "count", "value": "2", "type": "int", "evaluateName": "count", "variablesReference": 0},
+                    {"name": "items", "value": "ArrayList@63 size=1", "type": "ArrayList", "evaluateName": "items", "variablesReference": 8},
+                    {"name": "size", "value": "2", "type": "long", "evaluateName": "size", "variablesReference": 0}]}),
                 "threads" => json!({"threads": [{"id": 1, "name": "#1 main"}]}),
                 "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": path}}], "totalFrames": 1}),
                 "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),
@@ -1955,8 +2073,12 @@ impl Session {
         drain(&mut d);
         d.handle(&json!({"seq": 1, "type": "event", "event": "initialized"}));
         drain(&mut d);
-        d.handle(&json!({"seq": 2, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true}}));
+        d.handle(&json!({"seq": 2, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !java}}));
         drain(&mut d);
+        if java {
+            d.handle(&json!({"seq": 3, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 2, "allThreadsStopped": false}}));
+            drain(&mut d);
+        }
         self.launches.next += 1;
         let id = self.launches.next;
         self.state.debug.push(DebugSession::new(id, label.into(), with, d));

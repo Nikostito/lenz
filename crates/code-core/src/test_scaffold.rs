@@ -1,6 +1,6 @@
 //! Create Test for Ruby: where a file's missing test goes and what it starts with, as Rails' and RSpec's generators
-//! would write it. The caller opens the result as an unsaved draft; nothing here touches the disk. Go's and Python's
-//! are with their frameworks, in [`crate::run_config`].
+//! would write it. The caller opens the result as an unsaved draft; nothing here touches the disk. Go's, Python's
+//! and Java's are with their frameworks, in [`crate::run_config`].
 
 /// What the Ruby project (the folder holding its `Gemfile`) already has, which decides the framework and boilerplate.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

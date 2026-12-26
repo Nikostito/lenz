@@ -11,6 +11,7 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -20,6 +21,7 @@ mod debuggers;
 mod find;
 mod frameworks;
 pub mod go;
+pub mod java;
 pub mod python;
 pub mod ruby;
 pub mod rubymine;
@@ -472,6 +474,13 @@ fn edited(text: &str, replacing: Option<&str>, c: Option<&Configuration>) -> Res
     })
 }
 
+/// The start of the text file at `path`, `most` bytes of it.
+fn head(path: &Path, most: u64) -> Option<String> {
+    let mut text = Vec::new();
+    std::fs::File::open(path).ok()?.take(most).read_to_end(&mut text).ok()?;
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
 /// Replace `path` with `bytes` at once: a reader sees the old file or the new one, never part of it.
 fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
@@ -502,13 +511,11 @@ pub fn template(found: &Found) -> String {
 }
 
 /// The command `c` runs in the opened folder `root`, in the environment `env` its language's provider settings give
-/// (laid under the configuration's own variables).
-pub fn plan(c: &Configuration, root: &Path, env: &Env) -> Result<Plan, String> {
+/// (laid under the configuration's own variables). `cache` is where Lenz keeps files of its own.
+pub fn plan(c: &Configuration, root: &Path, env: &Env, cache: &Path) -> Result<Plan, String> {
     let cwd = c.folder(root);
     if !cwd.is_dir() { return Err(format!("“{}”: its folder {} does not exist", c.name, cwd.display())) }
-    let mut plan = (c.kind.plan)(c, &Place { root: root.to_path_buf(), cwd, env: env.clone() })?;
-    plan.args.extend(c.args.iter().map(OsString::from));
-    if let Some(b) = &mut plan.build { b.args.extend(c.args.iter().map(OsString::from)) }
+    let mut plan = (c.kind.plan)(c, &Place { root: root.to_path_buf(), cwd, env: env.clone(), cache: cache.to_path_buf() })?;
     plan.env.extend(c.env.iter().map(|(k, v)| (k.into(), v.into())));
     // The provider's own program, unless the configuration's own `PATH` finds the programs.
     let own = frameworks::group_of(c.kind).filter(|g| g.tool.is_some());
@@ -562,9 +569,10 @@ impl Place {
         normal(&self.cwd.join(path))
     }
 
-    /// `program` with `args`, started here for `c`.
-    fn starts(&self, c: &Configuration, program: OsString, args: Vec<OsString>) -> Plan {
-        Plan { cwd: self.cwd.clone(), program, args, env: self.env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None, own: 0 }
+    /// `program` with `args`, then `c`'s own, started here.
+    fn starts(&self, c: &Configuration, program: OsString, mut args: Vec<OsString>) -> Plan {
+        args.extend(c.args.iter().map(OsString::from));
+        Plan { cwd: self.cwd.clone(), program, args, env: self.env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None, own: 0, jvm: None }
     }
 }
 
@@ -596,7 +604,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "java", "maven", "gradle", "junit", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);
@@ -717,23 +725,23 @@ mod tests {
         let app = rails_app();
         let root = app.path();
         let ruby = Env { vars: vec![("PATH".to_owned(), "/rubies/3.3/bin".to_owned())], own: None };
-        let server = plan(&find(root, []).configurations[0], root, &ruby).unwrap();
+        let server = plan(&find(root, []).configurations[0], root, &ruby, Path::new("")).unwrap();
         assert_eq!((PathBuf::from(&server.program), strings(&server.args)), (root.join("bin/rails"), vec!["server".to_owned()]));
         assert!(server.env.contains(&("DISABLE_SPRING".into(), "1".into())));
         assert_eq!(server.env[0], ("PATH".into(), "/rubies/3.3/bin".into()));
         let rake = Configuration { args: vec!["X=1".into()], env: vec![("A".into(), "b".into())], ..Configuration::new("Seed", &ruby::RAKE).with("task", text("db:seed")) };
-        let p = plan(&rake, root, &Env::default()).unwrap();
+        let p = plan(&rake, root, &Env::default(), Path::new("")).unwrap();
         assert_eq!((p.program.to_string_lossy().into_owned(), strings(&p.args)), ("bundle".into(), vec!["exec".into(), "rake".into(), "db:seed".into(), "X=1".into()]));
         assert_eq!(p.env.last().unwrap(), &("A".into(), "b".into()));
         std::fs::write(root.join("script.rb"), "puts 1\n").unwrap();
-        let script = plan(&open_file(root, &root.join("script.rb"), "").unwrap(), root, &Env::default()).unwrap();
+        let script = plan(&open_file(root, &root.join("script.rb"), "").unwrap(), root, &Env::default(), Path::new("")).unwrap();
         assert_eq!(strings(&script.args), ["exec", "ruby", &root.join("script.rb").to_string_lossy()]);
-        assert!(plan(&open_file(root, &root.join("gone.rb"), "").unwrap(), root, &Env::default()).unwrap_err().contains("does not exist"));
+        assert!(plan(&open_file(root, &root.join("gone.rb"), "").unwrap(), root, &Env::default(), Path::new("")).unwrap_err().contains("does not exist"));
         let mut elsewhere = find(root, []).configurations[0].clone();
         elsewhere.cwd = Some("missing".into());
-        assert!(plan(&elsewhere, root, &Env::default()).is_err());
+        assert!(plan(&elsewhere, root, &Env::default(), Path::new("")).is_err());
         let not_rails = tempfile::tempdir().unwrap();
-        assert!(plan(&find(root, []).configurations[1], not_rails.path(), &Env::default()).unwrap_err().contains("bin/rails"));
+        assert!(plan(&find(root, []).configurations[1], not_rails.path(), &Env::default(), Path::new("")).unwrap_err().contains("bin/rails"));
     }
 
     #[test]
@@ -742,22 +750,22 @@ mod tests {
         let root = app.path();
         let ruby = Env { vars: vec![("RUBYOPT".to_owned(), "-W0".to_owned())], own: None };
         let server = Configuration { args: vec!["--pid".into(), "x.pid".into()], ..Configuration::new("Web", &ruby::RAILS_SERVER).with("host", text("127.0.0.1")).with("port", Value::Number(3443)).with("environment", text("staging")).with("ruby_args", Value::List(vec!["-rprofile".into()])) };
-        let p = plan(&server, root, &ruby).unwrap();
+        let p = plan(&server, root, &ruby, Path::new("")).unwrap();
         assert_eq!(strings(&p.args), ["server", "-b", "127.0.0.1", "-p", "3443", "-e", "staging", "--pid", "x.pid"]);
         assert_eq!(p.env.iter().rev().find(|(k, _)| k == "RUBYOPT").unwrap().1, "-W0 -rprofile");
         assert!(!p.env.iter().any(|(k, _)| k == "RAILS_ENV"), "the server takes -e");
         // What the arguments give themselves is not given twice (RubyMine's SSL binding: `-b 'ssl://…'`).
         let ssl = Configuration { args: vec!["-b".into(), "ssl://app.dev:3443?key=k".into(), "--port=4000".into()], ..server.clone() };
-        let p = plan(&ssl, root, &Env::default()).unwrap();
+        let p = plan(&ssl, root, &Env::default(), Path::new("")).unwrap();
         assert_eq!(strings(&p.args), ["server", "-e", "staging", "-b", "ssl://app.dev:3443?key=k", "--port=4000"]);
         let specs = Configuration::new("Specs", &ruby::RSPEC).with("path", text("spec/models")).with("test", text("is valid")).with("environment", text("test"));
-        let p = plan(&specs, root, &Env::default()).unwrap();
+        let p = plan(&specs, root, &Env::default(), Path::new("")).unwrap();
         assert_eq!((p.program.to_string_lossy().into_owned(), strings(&p.args)), ("bundle".into(), vec!["exec".into(), "rspec".into(), "spec/models".into(), "-e".into(), "is valid".into()]));
         assert!(p.env.contains(&("RAILS_ENV".into(), "test".into())));
         assert!(p.env.contains(&("DISABLE_SPRING".into(), "1".into())), "Spring's server would run them without the reporter or debugger");
         let all = Configuration::new("All", &ruby::MINITEST);
         assert!(all.check().is_ok(), "a test run without a path runs them all");
-        let p = plan(&all.with("path", text("test/models/user_test.rb")).with("test", text("test_valid")), root, &Env::default()).unwrap();
+        let p = plan(&all.with("path", text("test/models/user_test.rb")).with("test", text("test_valid")), root, &Env::default(), Path::new("")).unwrap();
         assert_eq!((PathBuf::from(&p.program), strings(&p.args)), (root.join("bin/rails"), vec!["test".into(), "test/models/user_test.rb".into(), "-n".into(), "test_valid".into()]));
         assert!(p.env.contains(&("DISABLE_SPRING".into(), "1".into())));
         assert_eq!(parse(&server.entry()).unwrap().configurations, [server]);
@@ -778,12 +786,12 @@ mod tests {
     fn a_configurations_paths_and_tools_are_read_from_its_own_folder() {
         let d = tempfile::tempdir().unwrap();
         for (path, run) in [("backend/Gemfile", false), ("backend/bin/rails", true), ("backend/script/x.rb", false), ("backend/bin/work", false), ("backend/engines/pay/spec/a_spec.rb", false), ("backend/config/environments/staging.rb", false), ("shared/y.rb", false)] { put(d.path(), path, run) }
-        let run = |c: &Configuration| plan(c, d.path(), &Env::default()).unwrap();
+        let run = |c: &Configuration| plan(c, d.path(), &Env::default(), Path::new("")).unwrap();
         let at = |c: Configuration, cwd: &str| Configuration { cwd: Some(cwd.into()), ..c };
         let server = at(Configuration::new("S", &ruby::RAILS_SERVER), "backend");
         assert_eq!(run(&server).program, d.path().join("backend/bin/rails"));
         assert_eq!(run(&at(server.clone(), "backend/engines/pay")).program, d.path().join("backend/bin/rails"), "the nearest above");
-        assert_eq!(plan(&at(server, "shared"), d.path(), &Env::default()).unwrap_err(), "“S” needs an executable bin/rails in shared or above it");
+        assert_eq!(plan(&at(server, "shared"), d.path(), &Env::default(), Path::new("")).unwrap_err(), "“S” needs an executable bin/rails in shared or above it");
         let script = at(Configuration::new("X", &ruby::RUBY).with("script", text("script/x.rb")), "backend");
         assert_eq!(strings(&run(&script).args), ["exec", "ruby", &d.path().join("backend/script/x.rb").to_string_lossy()]);
         assert_eq!(strings(&run(&script.clone().with("script", text("../shared/y.rb"))).args), ["exec", "ruby", &d.path().join("shared/y.rb").to_string_lossy()], "as the file is named elsewhere, for breakpoints");
@@ -834,16 +842,16 @@ mod tests {
         put(d.path(), "bin/ruby", true);
         let path = d.path().join("bin").to_string_lossy().into_owned();
         let command = Configuration::new("C", &COMMAND).with("program", text("true"));
-        assert_eq!(plan(&command, d.path(), &Env { vars: vec![("PATH".into(), path.clone())], own: None }).unwrap().from, Some(format!("Ruby from providers.ruby-lsp: {path}/ruby")));
+        assert_eq!(plan(&command, d.path(), &Env { vars: vec![("PATH".into(), path.clone())], own: None }, Path::new("")).unwrap().from, Some(format!("Ruby from providers.ruby-lsp: {path}/ruby")));
         let own = Configuration { env: vec![("PATH".into(), path)], ..command };
-        assert_eq!(plan(&own, d.path(), &Env::default()).unwrap().from, None);
+        assert_eq!(plan(&own, d.path(), &Env::default(), Path::new("")).unwrap().from, None);
     }
 
     #[test]
     fn debug_wraps_the_command_in_the_bundles_rdbg_and_needs_the_gem() {
         let app = rails_app();
         let root = app.path();
-        let server = plan(&find(root, []).configurations[0], root, &Env::default()).unwrap();
+        let server = plan(&find(root, []).configurations[0], root, &Env::default(), Path::new("")).unwrap();
         let d = debuggers::under_server(&ruby::RDBG, server, root, Path::new("/run/lenz/dap.sock")).unwrap();
         assert_eq!(d.program, OsString::from("bundle"));
         assert_eq!(strings(&d.args), ["exec", "rdbg", "--open", "--sock-path=/run/lenz/dap.sock", "-c", "--", &root.join("bin/rails").to_string_lossy(), "server"]);
@@ -856,7 +864,7 @@ mod tests {
         // Outside a bundle, the rdbg on PATH.
         let plain = tempfile::tempdir().unwrap();
         std::fs::write(plain.path().join("a.rb"), "").unwrap();
-        let p = plan(&open_file(plain.path(), &plain.path().join("a.rb"), "").unwrap(), plain.path(), &Env::default()).unwrap();
+        let p = plan(&open_file(plain.path(), &plain.path().join("a.rb"), "").unwrap(), plain.path(), &Env::default(), Path::new("")).unwrap();
         put(plain.path(), "bin/rdbg", true);
         let found = Plan { env: vec![("PATH".into(), plain.path().join("bin").into())], ..p.clone() };
         assert_eq!(debuggers::under_server(&ruby::RDBG, found, plain.path(), Path::new("/s")).unwrap().program, OsString::from("rdbg"));

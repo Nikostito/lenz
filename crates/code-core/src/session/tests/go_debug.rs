@@ -15,10 +15,15 @@ pub(super) fn tool(path: &Path, script: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// The Go project with its program `api: shop`, and a stand-in `dlv` that notes its arguments in `told`, writes what it was
-/// asked to build and waits until [`Delve`] was told to go; it then ends with 0, as the real one does.
-pub(super) fn debug_project(root: &Path, more: &[(&str, &str)]) -> Session {
+/// A stand-in `dlv` in `tools` that notes its arguments in `told`, writes what it was asked to build and waits until
+/// [`Delve`] was told to go; it then ends with 0, as the real one does.
+pub(super) fn dlv(root: &Path) {
     tool(&root.join("tools/dlv"), &format!("for a in \"$@\"; do\n  echo \"$a\" >> '{0}/told'\n  case \"$a\" in --listen=unix:*) sock=${{a#--listen=unix:}} ;; --output=*) echo built > \"${{a#--output=}}\" ;; esac\ndone\n[ ! -e '{0}/out' ] || cat '{0}/out'\nwhile [ ! -e \"$sock.done\" ]; do [ ! -e \"$sock.kill\" ] || kill -9 $$; sleep 0.02; done", root.display()));
+}
+
+/// The Go project with its program `api: shop`, and [`dlv`].
+pub(super) fn debug_project(root: &Path, more: &[(&str, &str)]) -> Session {
+    dlv(root);
     let mut files = vec![("api/cmd/shop/main.go", SHOP)];
     files.extend(more);
     let mut s = go_project(root, &files);
@@ -199,8 +204,8 @@ fn a_session_gets_only_its_debuggers_breakpoints() {
     tool(&root.join("tools/rdbg"), "exec sleep 30");
     let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
     let run = format!("[[configuration]]\nname = \"App\"\nkind = \"command\"\nprogram = \"bin/app\"\nenv = {{ PATH = \"{path}\" }}\n");
-    let mut s = debug_project(&root, &[(crate::run_config::FILE, &run), ("app.rb", "a = 1\nputs a\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n"), ("app.py", "a = 1\nprint(a)\n")]);
-    for (file, line) in [("app.rb", 1), ("bin/worker", 1), ("app.py", 1), ("api/cmd/shop/main.go", 3)] {
+    let mut s = debug_project(&root, &[(crate::run_config::FILE, &run), ("app.rb", "a = 1\nputs a\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n"), ("app.py", "a = 1\nprint(a)\n"), ("Cart.java", "class Cart {\n    int n = 1;\n}\n")]);
+    for (file, line) in [("app.rb", 1), ("bin/worker", 1), ("app.py", 1), ("Cart.java", 1), ("api/cmd/shop/main.go", 3)] {
         open_go(&mut s, &root.join(file));
         let tab = s.state().active().unwrap().id();
         assert!(s.state().has_debug_column(tab) && s.disabled(CommandId::ToggleBreakpoint).is_none(), "{file}");
@@ -334,7 +339,7 @@ fn a_go_programs_values_read_as_go() {
 
     // Its goroutines and frames.
     let rows: Vec<_> = (0..s.state().results().unwrap().hits().len()).filter_map(|i| s.state().debug_list_row(i)).collect();
-    assert!(rows.iter().any(|r| matches!(r, DebugListRow::Threads { name, count: 2, .. } if name == "Go 1 main.main")), "{rows:?}");
+    assert!(rows.iter().any(|r| matches!(r, DebugListRow::Threads { name, detail, .. } if name == "Go 1 main.main" && detail == "2 threads")), "{rows:?}");
     assert!(rows.iter().any(|r| matches!(r, DebugListRow::Frame { place, library: true, .. } if place == "net/http · server.go:3")), "{rows:?}");
 }
 

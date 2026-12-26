@@ -18,6 +18,8 @@ pub const CONSOLE_LIMIT: usize = 2000;
 pub const TEXT_LIMIT: usize = 4096;
 /// Children shown under one node; the rest are counted in a final row.
 pub const CHILD_LIMIT: usize = 500;
+/// Lazy values read at once under one node; the others are read when they are opened.
+const LAZY_LIMIT: usize = 100;
 /// Frames asked for at a stop; more are asked for on request.
 pub const FRAME_PAGE: usize = 64;
 /// The most frames of one stack fetched: past this the stack ends with a note of the rest.
@@ -197,6 +199,7 @@ enum Pending {
     Exceptions,
     ConfigurationDone,
     Threads,
+    ExceptionInfo { generation: u64 },
     StackTrace { generation: u64, start: usize, thread: i64 },
     Scopes { generation: u64, frame: i64 },
     Variables { generation: u64, reference: i64 },
@@ -241,6 +244,8 @@ struct Variable {
     kind: Option<String>,
     reference: i64,
     expression: Option<String>,
+    /// Its whole value is in its only child, which has no name.
+    lazy: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -250,7 +255,8 @@ enum Children {
     Failed(String),
 }
 
-/// What holds a pointer's own children: Delve gives a pointer one child without a name, which is what it points to.
+/// What holds a pointer's or a lazy value's own children: Delve gives a pointer one child without a name, which is what it
+/// points to, and java-debug a lazy value, which is the whole one.
 fn pointed_to(children: &[Variable]) -> Option<i64> {
     match children { [only] if only.name.is_empty() && only.reference > 0 => Some(only.reference), _ => None }
 }
@@ -283,6 +289,12 @@ pub struct Debugger {
     supported_filters: Vec<(String, String)>,
     threads: Vec<Thread>,
     stop: Option<Stop>,
+    /// Stops of other threads, behind the one shown ([`Adapter::one_thread`]): the first is the next.
+    waiting: Vec<Stop>,
+    /// Pause held every thread, and Resume has not let them go.
+    held: bool,
+    /// The thread that a step runs, whose stop is shown before those that wait.
+    stepping: Option<i64>,
     frames: Vec<Frame>,
     total_frames: Option<usize>,
     selected: usize,
@@ -393,6 +405,11 @@ pub struct Adapter {
     /// The exceptions a stop passes by, by the last part of their names, for an adapter whose `text` at a stop is the
     /// exception's name and `description` its message; `None` for one whose `text` says it all.
     pub no_errors: Option<&'static [&'static str]>,
+    /// A stop holds only its own thread, and the others run on (`allThreadsStopped: false`); Pause holds all of them, for
+    /// which it takes a thread 0.
+    pub one_thread: bool,
+    /// The code in `exited` is the program's.
+    pub exit_code: bool,
 }
 
 /// What an adapter asks Lenz to run in a terminal.
@@ -424,7 +441,7 @@ impl Debugger {
             adapter, begin: (adapter.begin, launch),
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
-            supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
+            supported_filters: Vec::new(), threads: Vec::new(), stop: None, waiting: Vec::new(), held: false, stepping: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened_default: false,
             console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false, capabilities: Capabilities::default(), thread: None, unreadable: None,
             quiet: HashMap::new(), quiet_epoch: 0, inspected: HashMap::new(), inspect_seq: 0, inspect_latest: HashMap::new(), indexed: HashMap::new(),
@@ -442,6 +459,11 @@ impl Debugger {
     /// goes on as soon as the configuration is done.
     pub fn attach(adapter: &'static Adapter, paths: &Paths) -> Self {
         Self { attached: true, begin: ("attach", (adapter.attach)()), ..Self::new(adapter, paths, Value::Null) }
+    }
+
+    /// Tells the adapter more of the program, learned since [`Self::new`] and before its first answer.
+    pub fn set_launch(&mut self, more: Value) {
+        if let (Some(launch), Value::Object(more)) = (self.begin.1.as_object_mut(), more) { launch.extend(more) }
     }
 
     /// What the adapter can do with breakpoints, once it answered `initialize`.
@@ -510,6 +532,16 @@ impl Debugger {
 
     pub fn stop(&self) -> Option<&Stop> {
         self.stop.as_ref()
+    }
+
+    /// The stops of other threads behind the one shown, the next of them first: also while a step runs.
+    pub fn waiting(&self) -> &[Stop] {
+        &self.waiting
+    }
+
+    /// Whether the program is stopped in `thread`: at the stop shown, or behind it.
+    pub fn stopped_in(&self, thread: i64) -> bool {
+        self.stop.iter().chain(&self.waiting).any(|s| s.thread == thread)
     }
 
     pub fn exit_code(&self) -> Option<i64> {
@@ -674,9 +706,16 @@ impl Debugger {
     }
 
     /// Show thread `id`'s frames, its top frame's variables and its watches; steps then act on it. Every thread is
-    /// stopped with the one that stopped (`allThreadsStopped`, as the debug gem does).
+    /// stopped with the one that stopped (`allThreadsStopped`, as the debug gem does), or only those that wait.
     pub fn select_thread(&mut self, id: i64) -> bool {
         if self.status != Status::Stopped || self.thread() == Some(id) || !self.threads.iter().any(|t| t.id == id) { return false }
+        if self.adapter.one_thread && !self.held {
+            let Some(at) = self.waiting.iter().position(|s| s.thread == id) else { self.cannot_read(id); return false };
+            let chosen = self.waiting.remove(at);
+            if let Some(shown) = self.stop.take() { self.waiting.insert(0, shown) }
+            self.show(chosen);
+            return true;
+        }
         self.thread = Some(id);
         self.unreadable = None;
         self.frames.clear();
@@ -693,12 +732,42 @@ impl Debugger {
         true
     }
 
-    /// Continue after a stop.
+    fn cannot_read(&mut self, thread: i64) {
+        let name = self.threads.iter().find(|t| t.id == thread).map_or_else(|| thread.to_string(), |t| t.name.clone());
+        self.say(ConsoleKind::Info, &format!("The debugger cannot read thread {name}'s stack now: {}", self.adapter.threads));
+    }
+
+    /// Continue after a stop; the next one that waits is then shown.
     pub fn resume(&mut self) -> bool {
         let Some(thread) = self.thread().filter(|_| self.status == Status::Stopped) else { return false };
+        let thread = if std::mem::take(&mut self.held) { 0 } else { thread };
         self.request("continue", json!({"threadId": thread}), Pending::Control);
-        self.running();
+        if !self.show_next() { self.running() }
         true
+    }
+
+    /// Show the next stop that waits, if one does.
+    fn show_next(&mut self) -> bool {
+        if self.waiting.is_empty() { return false }
+        let next = self.waiting.remove(0);
+        self.show(next);
+        true
+    }
+
+    /// The program stopped at `stop`: ask what is shown of it.
+    fn show(&mut self, stop: Stop) {
+        self.generation += 1;
+        self.clear_stop();
+        self.status = Status::Stopped;
+        self.stepping = None;
+        let (thread, generation) = (stop.thread, self.generation);
+        let unsaid = self.adapter.one_thread && stop.reason == "exception" && stop.description.is_none();
+        self.stop = Some(stop);
+        self.request("threads", json!({}), Pending::Threads);
+        // A pause of every thread names none: one is chosen once they are known.
+        if thread != 0 || !self.held { self.request("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": FRAME_PAGE}), Pending::StackTrace { generation, start: 0, thread }) }
+        if unsaid { self.request("exceptionInfo", json!({"threadId": thread}), Pending::ExceptionInfo { generation }) }
+        self.changed();
     }
 
     pub fn step(&mut self, step: Step) -> bool {
@@ -706,13 +775,15 @@ impl Debugger {
         let command = match step { Step::Over => "next", Step::Into => "stepIn", Step::Out => "stepOut" };
         self.request(command, json!({"threadId": thread}), Pending::Control);
         self.running();
+        self.stepping = self.adapter.one_thread.then_some(thread);
         true
     }
 
-    /// Stop the running program wherever it is.
+    /// Stop the running program wherever it is; threads that wait during a step are stopped already.
     pub fn pause(&mut self) -> bool {
         if self.status != Status::Running { return false }
-        let thread = self.threads.first().map_or(1, |t| t.id);
+        if self.show_next() { return true }
+        let thread = if self.adapter.one_thread { 0 } else { self.threads.first().map_or(1, |t| t.id) };
         self.request("pause", json!({"threadId": thread}), Pending::Control);
         true
     }
@@ -734,6 +805,7 @@ impl Debugger {
     fn ended(&mut self) {
         self.status = Status::Ended;
         self.generation += 1;
+        self.waiting.clear();
         self.clear_stop();
         self.changed();
     }
@@ -794,7 +866,7 @@ impl Debugger {
     pub fn local(&self, name: &str) -> Option<(&str, Option<&str>)> {
         let s = self.scopes.first()?;
         match self.nodes.get(&s.reference) {
-            Some(Children::Loaded(children)) => children.iter().find(|c| c.name == name).map(|c| (c.value.as_str(), c.kind.as_deref())),
+            Some(Children::Loaded(children)) => children.iter().find(|c| c.name == name).map(|c| (self.text(c), c.kind.as_deref())),
             _ => None,
         }
     }
@@ -976,6 +1048,7 @@ impl Debugger {
             None => wanted.push(reference),
             Some(Children::Loaded(children)) => {
                 if let Some(target) = pointed_to(children) { return self.collect_wanted(target, path, wanted) }
+                wanted.extend(children.iter().take(LAZY_LIMIT).filter(|c| c.lazy && !self.nodes.contains_key(&c.reference)).map(|c| c.reference));
                 for c in children.iter().take(CHILD_LIMIT) {
                     path.push(c.name.clone());
                     self.collect_wanted(c.reference, path, wanted);
@@ -986,11 +1059,19 @@ impl Debugger {
         }
     }
 
+    /// `c`'s value: a lazy one's own once it was read.
+    fn text<'a>(&'a self, c: &'a Variable) -> &'a str {
+        match self.nodes.get(&c.reference).filter(|_| c.lazy) {
+            Some(Children::Loaded(own)) if let [only] = own.as_slice() && only.name.is_empty() => &only.value,
+            _ => &c.value,
+        }
+    }
+
     /// The first scope's variables (a frame's locals) as fetched: name and value. Empty until they arrive.
     pub fn locals(&self) -> Vec<(&str, &str)> {
         let Some(s) = self.scopes.first() else { return Vec::new() };
         match self.nodes.get(&s.reference) {
-            Some(Children::Loaded(children)) => children.iter().map(|c| (c.name.as_str(), c.value.as_str())).collect(),
+            Some(Children::Loaded(children)) => children.iter().map(|c| (c.name.as_str(), self.text(c))).collect(),
             _ => Vec::new(),
         }
     }
@@ -1026,7 +1107,7 @@ impl Debugger {
                 for c in children.iter().take(CHILD_LIMIT) {
                     path.push(c.name.clone());
                     let fold = self.fold(c.reference, path);
-                    rows.push(VariableRow { depth, name: c.name.clone(), value: c.value.clone(), kind: c.kind.clone(), fold, key: path.clone(), expression: c.expression.clone() });
+                    rows.push(VariableRow { depth, name: c.name.clone(), value: self.text(c).to_owned(), kind: c.kind.clone(), fold, key: path.clone(), expression: c.expression.clone() });
                     self.push_children(c.reference, path, depth + 1, rows);
                     path.pop();
                 }
@@ -1110,23 +1191,30 @@ impl Debugger {
                 self.threads = body.get("threads").and_then(Value::as_array).map(|a| a.iter().filter_map(|t| {
                     Some(Thread { id: t.get("id")?.as_i64()?, name: string(t, "name").unwrap_or_default() })
                 }).collect()).unwrap_or_default();
+                if self.held && self.thread() == Some(0) && let Some(id) = self.threads.iter().find(|t| t.name.contains("[main]")).or(self.threads.first()).map(|t| t.id) { self.select_thread(id); }
                 self.changed();
+            }
+            Pending::ExceptionInfo { generation } => {
+                // java-debug gives it as Java shows a string.
+                let said = string(&body, "description").map(|d| bounded(d.trim().trim_matches('"'))).filter(|d| !d.is_empty());
+                if generation == self.generation && let (Some(stop), Some(said)) = (&mut self.stop, said) {
+                    stop.description = Some(said);
+                    self.changed();
+                }
             }
             Pending::StackTrace { generation, start, thread } => {
                 // Another stop, another thread chosen since, or a page already here.
                 if generation != self.generation || self.frames.len() != start || self.thread() != Some(thread) { return }
                 if !ok && self.stop.as_ref().is_some_and(|s| s.thread != thread) {
                     self.unreadable = Some(thread);
-                    let name = self.threads.iter().find(|t| t.id == thread).map_or_else(|| thread.to_string(), |t| t.name.clone());
-                    self.say(ConsoleKind::Info, &format!("The debugger cannot read thread {name}'s stack now: {}", self.adapter.threads));
-                    return;
+                    return self.cannot_read(thread);
                 }
                 if !ok { return self.refused("stackTrace", &message) }
                 let frames = body.get("stackFrames").and_then(Value::as_array).cloned().unwrap_or_default();
                 self.frames.extend(frames.iter().filter_map(|f| Some(Frame {
                     id: f.get("id")?.as_i64()?,
                     name: string(f, "name").unwrap_or_default(),
-                    path: f.get("source").and_then(|s| s.get("path")).and_then(Value::as_str).map(PathBuf::from),
+                    path: f.get("source").and_then(|s| s.get("path")).and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
                     line: f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
                     subtle: f.get("presentationHint").and_then(Value::as_str) == Some("subtle"),
                 })));
@@ -1173,10 +1261,12 @@ impl Debugger {
                         kind: string(v, "type").filter(|t| !t.is_empty()),
                         reference: v.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
                         expression: string(v, "evaluateName").filter(|e| !e.is_empty()),
+                        lazy: v.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
                     })).collect()).unwrap_or_default())
                 } else {
                     Children::Failed(message)
                 };
+                if let Children::Loaded(c) = &children && let (Some(own), Some(&n)) = (pointed_to(c), self.indexed.get(&reference)) { self.indexed.insert(own, n); }
                 // Only a node still asked for (a frame change clears them).
                 if let Some(slot) = self.nodes.get_mut(&reference) {
                     *slot = children;
@@ -1284,13 +1374,29 @@ impl Debugger {
                     let message = plain(&string(&body, "description").filter(|d| d != "exception: no description").unwrap_or_default());
                     description = Some(if message.trim().is_empty() { name.to_owned() } else { format!("{name}: {}", message.trim()) });
                 }
-                self.generation += 1;
-                self.clear_stop();
-                self.status = Status::Stopped;
-                self.stop = Some(Stop { thread, reason, description: description.map(|d| bounded(d.trim())) });
-                let generation = self.generation;
-                self.request("threads", json!({}), Pending::Threads);
-                self.request("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": FRAME_PAGE}), Pending::StackTrace { generation, start: 0, thread });
+                let stop = Stop { thread, reason, description: description.map(|d| bounded(d.trim())) };
+                if self.adapter.one_thread && body.get("allThreadsStopped").and_then(Value::as_bool) == Some(true) {
+                    self.held = true;
+                    // Those that waited go on with the others.
+                    self.waiting.clear();
+                }
+                let first = if self.status == Status::Stopped { self.stop.as_ref().map(|s| s.thread) } else { self.stepping };
+                if self.adapter.one_thread && !self.held && first.is_some_and(|first| first != thread) {
+                    self.waiting.retain(|s| s.thread != thread);
+                    self.waiting.push(stop);
+                    self.request("threads", json!({}), Pending::Threads);
+                    return self.changed();
+                }
+                self.show(stop);
+            }
+            // One that ends has no stop to come: not to be waited for, nor shown.
+            "thread" if self.adapter.one_thread && body.get("reason").and_then(Value::as_str) == Some("exited") => {
+                let id = body.get("threadId").and_then(Value::as_i64);
+                self.waiting.retain(|s| Some(s.thread) != id);
+                if self.stepping.is_some() && self.stepping == id {
+                    self.stepping = None;
+                    self.show_next();
+                }
                 self.changed();
             }
             "continued" => {
@@ -1303,6 +1409,8 @@ impl Debugger {
                 let text = text.strip_suffix('\n').unwrap_or(&text);
                 if !text.is_empty() { self.say(ConsoleKind::Output, text) }
             }
+            // java-debug's, for a condition or a message that it cannot evaluate.
+            "usernotification" => self.say(ConsoleKind::Error, &string(&body, "message").unwrap_or_default()),
             "breakpoint" => {
                 let Some(b) = body.get("breakpoint") else { return };
                 let Some(id) = b.get("id").and_then(Value::as_i64) else { return };
@@ -1315,7 +1423,7 @@ impl Debugger {
                 self.changed();
             }
             "exited" => {
-                self.exit_code = body.get("exitCode").and_then(Value::as_i64);
+                self.exit_code = body.get("exitCode").and_then(Value::as_i64).filter(|_| self.adapter.exit_code);
                 self.changed();
             }
             // debugpy's list of the ports it listens on: `internal` ones are for its own processes.

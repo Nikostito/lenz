@@ -30,12 +30,12 @@ impl Session {
         let Some(provider) = self.install_provider() else { return Effect::default() };
         let home = self.state.semantics.settings_file().parent().unwrap_or(Path::new("/dev/null")).join("servers");
         self.install_request += 1;
+        let preview = installer::preview(provider, self.state.semantics.settings(), &home);
         self.state.server_install = Some(installer::Install {
             request: self.install_request, provider: provider.id, source: doc.source().to_owned(), expected: self.state.semantics.settings().clone(),
-            preview: installer::preview(provider, self.state.semantics.settings(), &home),
             running: false, finished: false,
-            message: "Choose Start Installation (S or Enter) to download and set up this server for Lenz. Project files stay unchanged. Progress appears here; C cancels, D opens Server Details, and Escape closes and cancels. The exact command and destination are below. ShellCheck and shfmt are separate optional tools.".into(),
-            output: String::new(), cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            message: format!("Choose Start Installation (S or Enter) to download and set up {} for Lenz. Project files stay unchanged. Progress appears here; C cancels, D opens Server Details, and Escape closes and cancels. The exact command and destination are below.{}", preview.name, if provider.id == "bash-language-server" { " ShellCheck and shfmt are separate optional tools." } else { "" }),
+            preview, output: String::new(), cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         Effect { repaint: true, ..Effect::default() }
     }
@@ -105,7 +105,7 @@ impl Session {
         if let Some(model) = self.state.server_install.as_mut().filter(|m| m.request == request && m.running) {
             model.running = false; model.finished = true;
             model.message = match result {
-                Ok(()) => format!("{provider} installed and validated. Its launch was saved; enabled workspaces will restart."),
+                Ok(()) => format!("{} installed and validated. Its launch was saved; enabled workspaces will restart.", model.preview.name),
                 Err(why) => format!("Installation did not finish: {why}. Choose Install Language Server (S or Enter) to retry. Partial downloads may remain in Lenz's managed directory."),
             };
         }
