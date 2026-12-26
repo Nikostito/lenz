@@ -77,7 +77,7 @@ pub use launches::{On, RunWidget, Running};
 pub mod debug_text;
 mod run_dialog;
 pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, SessionRow, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RunDialog, TreeRow, menu_rows};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RunDialog, TreeRow, first_row, menu_rows};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
@@ -5059,8 +5059,8 @@ impl Session {
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) => match self.state.project.as_ref().and_then(|p| p.relative(&t.source)) {
                     None => Some("Open the file's project folder first"),
-                    Some(rel) if !rel.ends_with(".rb") => Some("Lenz cannot create tests for this kind of file yet"),
-                    Some(rel) if crate::test_scaffold::is_test_path(&rel) => Some("This file is a test"),
+                    Some(rel) if crate::run_config::new_tests(&rel).is_none() => Some("Lenz cannot create tests for this kind of file yet"),
+                    Some(rel) if crate::run_config::test_path(&rel) => Some("This file is a test"),
                     Some(_) => None,
                 },
             },
@@ -8939,6 +8939,7 @@ impl Session {
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
+                self.own_exit(id);
                 effect.repaint |= self.test_run_wake(id).repaint;
                 effect.repaint |= self.launch_wake(id).repaint;
                 effect
@@ -13179,8 +13180,8 @@ impl Session {
             let shell_setting = (lang == Language::Bash).then(|| self.state.syntax_shell_setting()).flatten();
             self.analysis.request(input, crate::analysis::Consumer::Syntax, u64::from(declarations), Priority::Background, move |doc, lease| {
                 let version = doc.version();
-                // Only test files pay for the walk; ordinary Ruby sources get no run controls.
-                let tests = highlight::has_tests(lang) && doc.source().to_str().is_some_and(crate::test_scaffold::is_test_path);
+                // Only test files pay for the walk; ordinary sources get no run controls.
+                let tests = highlight::has_tests(lang) && doc.source().to_str().is_some_and(crate::run_config::test_path);
                 let want = highlight::Want { folds: true, declarations, tests };
                 let (parsed, folds, declarations, tests, problems) = highlight::parse_with(lang, doc.text().clone(), want, lease.cancellation()).map_or((None, None, None, None, None), |s| {
                     let problems = s.errors.filter(|_| diagnostics_work::syntax_supported(&doc, shell_setting.as_deref())).map(|errors| Arc::new(diagnostics_work::syntax_diagnostics(&doc, errors)));

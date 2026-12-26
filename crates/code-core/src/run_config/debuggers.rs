@@ -1,11 +1,14 @@
 //! The debuggers Lenz knows, by language: what each stops in, how it is started and what it is told.
 
-use std::path::Path;
+use std::{ops::Range, path::{Path, PathBuf}, time::Duration};
 
 use lenz_content::highlight::{self, Language};
 
 use super::{COMPOUND, Configuration, Contents, Found, GROUPS, Kind, Origin, frameworks::group_of};
-use crate::test_run::Plan;
+use crate::{session::PaneRow, test_run::Plan};
+
+/// The names a line of a language reads, in order, with their byte ranges.
+pub type Names = fn(&str) -> Vec<(Range<usize>, &str)>;
 
 /// One debugger, a Debug Adapter Protocol server Lenz starts with the program.
 pub struct Debugger {
@@ -14,8 +17,25 @@ pub struct Debugger {
     pub languages: &'static [Language],
     /// Extensions of templates that hold code: they take breakpoints with Toggle Breakpoint.
     pub templates: &'static [&'static str],
-    /// The exception filters Stop on Exceptions turns on.
-    pub exceptions: &'static [&'static str],
+    /// The exception filters Stop on Exceptions turns on, or why it has no say.
+    pub exceptions: Result<&'static [&'static str], &'static str>,
+    /// Those it always has.
+    pub always: &'static [&'static str],
+    /// Runs scripts: a Command's program, and files whose name says no language (`bin/worker`).
+    pub scripts: bool,
+    /// How long its socket may take to appear, while its program runs.
+    pub wait: Duration,
+    pub names: Names,
+    /// Of those, the ones no scope lists: they are asked for one by one.
+    pub asked: fn(&str) -> bool,
+    /// Its language in Markdown.
+    pub fence: &'static str,
+    /// What reads the variable of a row, where the debugger does not say it.
+    pub expression: fn(&[PaneRow], usize) -> Option<String>,
+    /// Its values are shown without object addresses and runs of blanks.
+    pub tidy: bool,
+    /// What a file outside the project belongs to.
+    pub library: fn(&str) -> Option<String>,
     /// What Evaluate says after its own hint.
     pub hint: &'static str,
     /// A plan under it, waiting for Lenz on the socket (last), in the opened folder.
@@ -32,10 +52,10 @@ impl Debugger {
         path.extension().is_some_and(|e| self.templates.iter().any(|t| e == *t))
     }
 
-    /// Whether it is sent the breakpoints of `path`: by its name, unless that says no language (`bin/worker`).
+    /// Whether it is sent the breakpoints of `path`, by its name.
     pub fn takes(&self, path: &Path) -> bool {
         let language = highlight::detect(path, "");
-        language.is_none() || self.speaks(language) || self.template(path)
+        self.scripts && language.is_none() || self.speaks(language) || self.template(path)
     }
 }
 
@@ -52,7 +72,6 @@ pub fn debugged(language: Option<Language>) -> bool {
 pub fn for_file(path: &Path, language: Option<Language>) -> Result<&'static Debugger, &'static str> {
     let language = language.or_else(|| highlight::detect(path, ""));
     all().find(|d| d.speaks(language) || d.template(path)).ok_or(match language {
-        Some(Language::Go) => "Lenz has no debugger for Go yet",
         Some(Language::Python) => "Lenz has no debugger for Python yet",
         Some(Language::Java) => "Lenz has no debugger for Java yet",
         Some(Language::Rust) => "Lenz has no debugger for Rust yet",
@@ -71,8 +90,46 @@ pub fn unused(path: &Path) -> Option<&'static str> {
 pub fn for_kind(kind: Kind, found: &Found) -> Result<&'static Debugger, &'static str> {
     match group_of(kind).filter(|g| !g.manifests.is_empty()) {
         Some(g) => g.debugger.ok_or("Lenz has no debugger for this yet"),
-        None => GROUPS.iter().filter(|g| found.has(g)).find_map(|g| g.debugger).ok_or("Lenz cannot tell what language a command runs, so it cannot debug it here"),
+        None => GROUPS.iter().filter(|g| found.has(g)).find_map(|g| g.debugger.filter(|d| d.scripts)).ok_or("Lenz cannot tell what language a command runs, so it cannot debug it here"),
     }
+}
+
+/// The names `text` reads: not a field or a call on something (`.count`), nor words in strings, which open and close with
+/// one of `quotes`, or after `comment`. Whether each is a variable, the stopped frame says.
+pub(crate) fn plain_names<'a>(text: &'a str, comment: &str, quotes: &str) -> Vec<(Range<usize>, &'a str)> {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut names = Vec::new();
+    let (mut quote, mut before) = (None, ' ');
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' && q != '`' { chars.next(); } else if c == q { quote = None }
+        } else if quotes.contains(c) {
+            quote = Some(c);
+        } else if text.get(at..).is_some_and(|rest| rest.starts_with(comment)) {
+            break;
+        } else if word(c) {
+            let mut end = at + c.len_utf8();
+            while let Some((i, w)) = chars.next_if(|(_, w)| word(*w)) { end = i + w.len_utf8() }
+            if before != '.' && !c.is_numeric() && let Some(name) = text.get(at..end) { names.push((at..end, name)) }
+        }
+        before = c;
+    }
+    names
+}
+
+/// Why Stop on Exceptions changes nothing in this project: none of its debuggers leaves it the choice.
+pub fn always_stops(found: &Found) -> Option<&'static str> {
+    let mut all = GROUPS.iter().filter(|g| found.has(g)).filter_map(|g| g.debugger).peekable();
+    let first = all.peek()?.exceptions.err()?;
+    all.all(|d| d.exceptions.is_err()).then_some(first)
+}
+
+/// Where a debugger that builds the program itself puts it, beside its socket: Lenz deletes both.
+pub fn built(socket: &Path) -> PathBuf {
+    let mut path = socket.as_os_str().to_owned();
+    path.push(".bin");
+    path.into()
 }
 
 /// Why `c` cannot be debugged; `all` holds the configurations a compound lists.
@@ -85,14 +142,15 @@ pub fn undebuggable(c: &Configuration, all: &Contents, found: &Found) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{Found, ruby, COMMAND, find};
+    use super::super::{Found, go, ruby, COMMAND, find};
 
     #[test]
     fn a_file_belongs_to_the_debugger_of_its_language_or_says_why_to_none() {
         let named = |p: &str| for_file(Path::new(p), None).map(|d| d.adapter.id);
         for p in ["a.rb", "Rakefile", "Gemfile", "config.ru", "lib/tasks/x.rake", "app/views/show.html.erb", "app/views/show.html.haml", "show.json.jbuilder", "feed.xml.builder", "show.html.slim", "show.html.arb", "show.json.rabl"] { assert_eq!(named(p), Ok("rdbg"), "{p}") }
         assert_eq!(for_file(Path::new("bin/worker"), Some(Language::Ruby)).map(|d| d.adapter.id), Ok("rdbg"), "read as Ruby by its first line");
-        for (p, language) in [("main.go", "Go"), ("a.py", "Python"), ("A.java", "Java"), ("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
+        for p in ["main.go", "store/cart_test.go"] { assert_eq!(named(p), Ok("go"), "{p}") }
+        for (p, language) in [("a.py", "Python"), ("A.java", "Java"), ("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
             assert_eq!(named(p), Err(&*format!("Lenz has no debugger for {language} yet")), "{p}");
         }
         for p in ["README.md", "notes.txt", "bin/worker"] { assert_eq!(named(p), Err("Lenz has no debugger for this kind of file"), "{p}") }
@@ -102,7 +160,9 @@ mod tests {
     fn a_debugger_takes_the_breakpoints_of_its_files_and_of_those_whose_name_says_nothing() {
         for p in ["app/x.rb", "bin/worker", "show.html.erb"] { assert!(ruby::RDBG.takes(Path::new(p)), "{p}"); assert_eq!(unused(Path::new(p)), None) }
         for p in ["main.go", "README.md"] { assert!(!ruby::RDBG.takes(Path::new(p)), "{p}") }
-        assert_eq!(unused(Path::new("main.go")), Some("Lenz has no debugger for Go yet"));
+        assert!(go::DLV.takes(Path::new("main.go")));
+        for p in ["app/x.rb", "bin/worker", "show.html.erb", "go.mod"] { assert!(!go::DLV.takes(Path::new(p)), "{p}") }
+        assert_eq!(unused(Path::new("main.py")), Some("Lenz has no debugger for Python yet"));
     }
 
     #[test]
@@ -111,6 +171,10 @@ mod tests {
         let why = "Lenz cannot tell what language a command runs, so it cannot debug it here";
         assert_eq!(for_kind(&COMMAND, &Found::default()).map(|d| d.adapter.id), Err(why));
         assert_eq!(for_kind(&COMMAND, &find(d.path(), ["lib/a.rb"])).map(|d| d.adapter.id), Ok("rdbg"));
+        std::fs::write(d.path().join("go.mod"), "module x\n").unwrap();
+        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go"])).map(|d| d.adapter.id), Err(why), "Go runs none");
+        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go", "lib/a.rb"])).map(|d| d.adapter.id), Ok("rdbg"));
+        assert_eq!(for_kind(&go::GO, &Found::default()).map(|d| d.adapter.id), Ok("go"));
         assert_eq!(for_kind(&ruby::RSPEC, &Found::default()).map(|d| d.adapter.id), Ok("rdbg"));
     }
 }

@@ -97,6 +97,55 @@ fn a_narrow_pane_drops_the_column_and_a_plain_text_file_has_none() {
 }
 
 #[test]
+fn a_go_project_says_nothing_of_ruby() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("cmd/shop")).unwrap();
+    std::fs::write(dir.path().join("go.mod"), "module example.com/shop\n").unwrap();
+    let main = dir.path().join("cmd/shop/main.go");
+    std::fs::write(&main, "package main\n\nfunc main() {\n}\n").unwrap();
+    let mut a = app(dir.path());
+    a.dispatch(Command::OpenRetained(main.clone()));
+    settle(&mut a, |a| a.session.state().run_selected().is_some() && a.session.state().current_source().is_some_and(|d| d.source() == main));
+    a.dispatch(Command::ToggleBreakpoint { line: Some(2) });
+    let buf = buffer(&mut a, 120, 40);
+    assert_eq!(column(&a, &buf), [(2, "●".to_owned())]);
+    let mut screens = vec![draw_screen(&mut a, 120, 40)];
+    // The form of what is found here; the menu's first group; the empty Debug window.
+    a.run(CommandId::EditRunConfigurations);
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 120, 40);
+    assert!(screen.contains("In this project") && screen.contains("Go program") && screen.contains("go test"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 120, 40);
+    assert!(screen.contains("Go program configuration") && screen.contains("Package "), "{screen}");
+    screens.push(screen);
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    a.dispatch(Command::Debug(code_core::session::DebugCommand::Show));
+    screens.push(draw_screen(&mut a, 120, 40));
+    for screen in &screens { for word in ["Ruby", "Rails", "RSpec", "Minitest", "gem", "rdbg"] { assert!(!screen.contains(word), "{word}: {screen}") } }
+}
+
+#[test]
+fn a_go_stop_shows_values_and_goroutines_as_go_writes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = ruby_project(dir.path());
+    let path = dir.path().canonicalize().unwrap().join("main.go");
+    std::fs::write(&path, "package main\n\nfunc main() {\n\tprintln(v.name, err) // level\n}\n").unwrap();
+    a.session.debug_stop_for_tests(&path, 4);
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("// level  v = *main.visitor {name: \"Ada  L\"}  err = error nil"), "beside the line, the names the frame has: {screen}");
+    assert!(screen.contains("Thread Go 1 main.main"), "{screen}");
+    assert!(screen.contains("level = {main.Level} 2") && screen.contains("err = error nil"), "a type only where the value does not say it: {screen}");
+    // A nil `error` is a value, not a failure.
+    let buf = buffer(&mut a, 180, 30);
+    let palette = a.session.state().palette().clone();
+    let (x, y) = (0..30u16).find_map(|y| { let line: String = (0..180).map(|x| buf[(x, y)].symbol()).collect(); (!line.contains("println")).then(|| line.find("error nil").map(|i| (line[..i].chars().count() as u16, y))).flatten() }).unwrap();
+    assert_ne!(buf[(x, y)].fg, crate::render::color(palette.error));
+    assert_eq!(buf[(x, y)].fg, crate::render::color(palette.readable_on(palette.fg, palette.bg)));
+}
+
+#[test]
 fn the_debug_view_and_execution_point_show_after_a_stop() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, path) = ruby_project(dir.path());
@@ -293,12 +342,12 @@ fn the_dialog_says_why_lenz_cannot_use_an_entry_and_leaves_it_as_written() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
     let file = dir.path().join(".lenz/run.toml");
-    let before = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"\n";
+    let before = "[[configuration]]\nname = \"API\"\nkind = \"zig\"\npackage = \"./cmd/api\"\n";
     std::fs::write(&file, before).unwrap();
     let (mut a, _) = ruby_project(dir.path());
     a.run(CommandId::EditRunConfigurations);
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(screen.contains("Not understood") && screen.contains("API") && screen.contains("Lenz does not know the kind “go”"), "{screen}");
+    assert!(screen.contains("Not understood") && screen.contains("API") && screen.contains("Lenz does not know the kind “zig”"), "{screen}");
     let footer = a.layout.run_dialog.buttons[0].0.y;
     assert!(a.layout.run_dialog.tools.iter().any(|(r, t)| *t == crate::run_dialog::Tool::File && r.y < footer), "the file opens from beside the reason");
     a.handle(Event::Paste("Mine".into()));
@@ -336,6 +385,56 @@ fn the_add_menu_scrolls_in_a_low_terminal_and_clicks_take_the_row_they_are_on() 
     for _ in 0..choices.len() + 3 { key(&mut a, KeyCode::Down, KeyModifiers::NONE) }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(kind(&a), Some(choices.last().unwrap().kind));
+}
+
+#[test]
+fn the_wheel_scrolls_the_add_menu_and_a_fields_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".lenz")).unwrap();
+    std::fs::write(dir.path().join(".lenz/run.toml"), "[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("config/environments")).unwrap();
+    for i in 0..20 { std::fs::write(dir.path().join(format!("config/environments/e{i:02}.rb")), "").unwrap() }
+    let (mut a, _) = ruby_project(dir.path());
+    let low = |a: &mut App| { draw_screen(a, 60, 14); };
+    let turn = |a: &mut App, r: ratatui::layout::Rect, kind, times: usize| { for _ in 0..times { a.handle(Event::Mouse(MouseEvent { kind, column: r.x + 2, row: r.y + 1, modifiers: KeyModifiers::NONE })); } draw_screen(a, 60, 14); };
+    a.run(CommandId::EditRunConfigurations);
+    for _ in 0..3 { key(&mut a, KeyCode::Tab, KeyModifiers::NONE) }
+    key(&mut a, KeyCode::Down, KeyModifiers::ALT);
+    low(&mut a);
+    // A field's choices: the list goes no further than its end, and the highlighted one stays where it is.
+    let all: Vec<_> = a.session.state().run_dialog().unwrap().picker.as_ref().unwrap().shown().into_iter().map(|o| o.value.clone()).collect();
+    let at = |a: &App| a.session.state().run_dialog().unwrap().picker.as_ref().unwrap().at;
+    let rows = |a: &App| a.layout.run_dialog.picker_rows.iter().map(|(_, i)| *i).collect::<Vec<_>>();
+    let list = a.layout.run_dialog.picker.unwrap();
+    assert!(rows(&a).len() < all.len() && rows(&a)[0] == 0);
+    turn(&mut a, list, MouseEventKind::ScrollDown, 1);
+    assert_eq!((at(&a), rows(&a)[0]), (0, 3));
+    turn(&mut a, list, MouseEventKind::ScrollDown, 40);
+    assert_eq!((at(&a), rows(&a).last().copied()), (0, Some(all.len() - 1)));
+    // A key goes on from the highlighted one, which comes into view.
+    for _ in 0..3 { key(&mut a, KeyCode::PageDown, KeyModifiers::NONE) }
+    low(&mut a);
+    assert!(rows(&a).contains(&at(&a)), "{:?} shows {}", rows(&a), at(&a));
+    turn(&mut a, list, MouseEventKind::ScrollUp, 1);
+    let (row, i) = a.layout.run_dialog.picker_rows[1];
+    click(&mut a, row.x + 1, row.y);
+    assert_eq!(a.session.state().run_dialog().unwrap().value("environment"), all[i]);
+    // The menu of +.
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    low(&mut a);
+    let choices = a.session.state().run_dialog().unwrap().choices();
+    let g = &a.layout.run_dialog;
+    let menu = g.menu;
+    assert!(g.kinds.len() < choices.len() && g.kinds[0].1 == 0);
+    turn(&mut a, menu, MouseEventKind::ScrollDown, 40);
+    let (row, i, choice) = a.layout.run_dialog.kinds.last().unwrap().clone();
+    assert_eq!(i, choices.len() - 1);
+    click(&mut a, row.x + 1, row.y);
+    assert_eq!(a.session.state().run_dialog().unwrap().kind(), Some(choice.kind));
+    // Opened again, it starts at its top.
+    key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+    low(&mut a);
+    assert_eq!(a.layout.run_dialog.kinds[0].1, 0);
 }
 
 #[test]
@@ -666,7 +765,7 @@ fn the_stripe_switches_the_bottom_and_the_debug_window_has_tabs_across_it_with_t
     a.session.debug_stop_for_tests(&path, 2);
     settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path));
     let root = dir.path().to_path_buf();
-    let program = code_core::terminal::Program { program: "/bin/sh".into(), args: vec!["-c".into(), "printf 'Started GET /posts\\n'; exec cat".into()], env: vec![], cwd: root, label: "Debug Rails".into() };
+    let program = code_core::terminal::Program { program: "/bin/sh".into(), args: vec!["-c".into(), "printf 'Started GET /posts\\n'; exec cat".into()], env: vec![], cwd: root, label: "Debug Rails".into(), tap: None };
     a.session.debug_program_for_tests(program);
     settle(&mut a, |a| a.session.state().terminal().view(Panel::Run).active().is_some_and(|t| t.frame().is_some()));
     let screen = draw_screen(&mut a, 120, 34);

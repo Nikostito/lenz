@@ -91,12 +91,12 @@ pub(super) fn draw_pane_row(buf: &mut Buffer, r: Rect, row: &PaneRow, selected: 
     let mut depth = 0;
     let mut spans: Vec<(String, Style)> = Vec::new();
     match row {
-        PaneRow::Variable { depth: d, name, value, kind, fold, source, .. } => {
+        PaneRow::Variable { depth: d, name, value, kind, fold, source, tidy, .. } => {
             depth = *d;
             let indent = "  ".repeat(*d as usize);
             let chevron = match fold { code_core::debug::Fold::Closed => "▸", code_core::debug::Fold::Open => "▾", code_core::debug::Fold::Loading => "…", code_core::debug::Fold::Leaf => " " };
             let lead = match source { VarSource::Evaluated if *d == 0 => "› ", VarSource::Watch(_) if *d == 0 => "◉ ", _ => "" };
-            let error = kind.as_deref() == Some("error");
+            let error = kind.as_deref() == Some(code_core::debug::FAILED);
             spans.push((format!(" {indent}{chevron} {lead}"), style(p.dim, rbg)));
             if value.is_empty() && kind.is_none() {
                 spans.push((name.clone(), style(p.fg, rbg).add_modifier(Modifier::BOLD)));
@@ -105,7 +105,7 @@ pub(super) fn draw_pane_row(buf: &mut Buffer, r: Rect, row: &PaneRow, selected: 
                 spans.push((" = ".into(), style(p.dim, rbg)));
                 use code_core::session::debug_text;
                 if let Some(k) = debug_text::shown_type(kind.as_deref(), value) { spans.push((format!("{{{k}}} "), style(p.dim, rbg))) }
-                spans.push((debug_text::plain_value(value), style(if error { p.readable_on(p.error, rbg) } else { p.readable_on(debug_text::value_color(value, p).unwrap_or(p.fg), rbg) }, rbg)));
+                spans.push((debug_text::plain_value(value, *tidy), style(if error { p.readable_on(p.error, rbg) } else { p.readable_on(debug_text::value_color(value, p).unwrap_or(p.fg), rbg) }, rbg)));
             }
         }
         PaneRow::Console { kind, text } => {

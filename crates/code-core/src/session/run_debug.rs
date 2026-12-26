@@ -18,7 +18,6 @@ use debug_core::{Connection, Debugger, Incoming, Step};
 use std::sync::atomic::AtomicBool;
 
 /// How long Debug waits for the debug gem's socket: `bundle exec` and the gem load before it opens.
-const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Console rows shown in the debug view, newest last.
 const CONSOLE_ROWS: usize = 400;
 /// Lines above the execution point that show the values they name.
@@ -29,53 +28,8 @@ const INLINE_VALUE_CHARS: usize = 40;
 const INLINE_VALUES: usize = 4;
 const INLINE_VALUES_AT_CARET: usize = 8;
 
-/// The names a line of Ruby reads, in order, with their byte ranges: locals and methods (`count`), and `@ivar`,
-/// `@@cvar` and `$global`. Not a method called on something (`.count`), a constant or `Scope::Name`, a symbol
-/// (`:count`), a keyword argument's label (`count:`), words inside strings (but inside `#{…}`) or a comment.
-pub(crate) fn ruby_names(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
-    let mut names = Vec::new();
-    let bytes = text.as_bytes();
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
-    // The open quote, while in a string; whether in a `#{…}` of a double-quoted one.
-    let (mut quote, mut interpolating) = (None::<u8>, false);
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote && !interpolating {
-            if b == b'\\' { i += 2; continue }
-            if b == q { quote = None } else if q == b'"' && b == b'#' && bytes.get(i + 1) == Some(&b'{') { interpolating = true; i += 1 }
-            i += 1;
-            continue;
-        }
-        if interpolating && b == b'}' { interpolating = false; i += 1; continue }
-        if !interpolating && (b == b'"' || b == b'\'') { quote = Some(b); i += 1; continue }
-        if b == b'#' { break }
-        let start = i;
-        let mut j = i;
-        if b == b'$' { j += 1 } else { while j < bytes.len() && bytes[j] == b'@' && j - i < 2 { j += 1 } }
-        let Some(first) = text.get(j..).and_then(|t| t.chars().next()) else { break };
-        if !(first.is_alphabetic() || first == '_') {
-            i = start + text.get(start..).and_then(|t| t.chars().next()).map_or(1, char::len_utf8);
-            continue;
-        }
-        let end = j + text.get(j..).unwrap_or_default().find(|c: char| !ident(c)).unwrap_or(text.len() - j);
-        i = end;
-        let before = text.get(..start).and_then(|t| t.chars().next_back());
-        let after = text.get(end..).unwrap_or_default();
-        let plain = j == start;
-        let called = before.is_some_and(|c| c == '.' || c == ':' || ident(c));
-        let label = plain && after.starts_with(':') && !after.starts_with("::");
-        let constant = plain && first.is_uppercase();
-        let predicate = plain && (after.starts_with('?') || after.starts_with('!')) ;
-        if !(called || label || constant || predicate) {
-            names.push((start..end, text.get(start..end).unwrap_or_default()));
-        }
-    }
-    names
-}
-
 /// A value the debugger read for the documentation popup: the name, its type when known, and the value or why not.
-fn debug_value_markdown(name: &str, kind: Option<&str>, value: Result<&str, &str>) -> String {
+fn debug_value_markdown(name: &str, kind: Option<&str>, value: Result<&str, &str>, language: &str) -> String {
     let heading = match kind.filter(|k| !k.is_empty()) {
         Some(k) => format!("**`{name}`** · {k}"),
         None => format!("**`{name}`**"),
@@ -83,7 +37,7 @@ fn debug_value_markdown(name: &str, kind: Option<&str>, value: Result<&str, &str
     match value {
         Ok(v) => {
             let fence = if v.contains("```") { "````" } else { "```" };
-            format!("{heading}\n\n{fence}ruby\n{v}\n{fence}\n")
+            format!("{heading}\n\n{fence}{language}\n{v}\n{fence}\n")
         }
         Err(why) => format!("{heading}\n\n*{}*\n", why.replace('*', "\\*")),
     }
@@ -257,35 +211,6 @@ impl ToolWindow {
     }
 }
 
-/// The Ruby expression that reads the variable of row `at`: its parents' expression and how a child is reached from
-/// it (`custom_reports[0]["group"]`, `user.instance_variable_get(:@name)`, `name.length` for the gem's `#length`).
-/// None where Ruby cannot name it (a method's return value, a raised exception).
-pub(crate) fn row_expression(rows: &[PaneRow], at: usize) -> Option<String> {
-    let (depth, name, source) = match rows.get(at)? {
-        PaneRow::Variable { depth, name, source, .. } => (*depth, name.as_str(), source),
-        _ => return None,
-    };
-    // A scope's variables (under their scope's heading at depth 0) are named by themselves; an evaluation's or a
-    // watch's top row by its expression.
-    let base = if matches!(source, VarSource::Scope) { 1 } else { 0 };
-    if depth == base {
-        return match name { "return value" | "raised exception" => None, _ => Some(name.to_owned()) };
-    }
-    if depth < base { return None }
-    let parent = rows[..at].iter().rposition(|r| matches!(r, PaneRow::Variable { depth: d, .. } if *d == depth - 1))?;
-    let parent = row_expression(rows, parent)?;
-    let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
-    Some(if name.starts_with('@') {
-        format!("{parent}.instance_variable_get(:{name})")
-    } else if let Some(method) = name.strip_prefix('#').filter(|m| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || c == '_')) {
-        format!("{parent}.{method}")
-    } else if name.parse::<i64>().is_ok() || quoted || name.starts_with(':') {
-        format!("{parent}[{name}]")
-    } else {
-        return None;
-    })
-}
-
 /// The debug toolbar's controls, as RubyMine's, in their order: every one shown, those that cannot run now dimmed.
 /// Each adapter draws its own icon for each, by an exhaustive match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -451,7 +376,8 @@ pub enum VarSource {
 /// A row of the debug view's second column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneRow {
-    Variable { depth: u16, name: String, value: String, kind: Option<String>, fold: debug_core::Fold, key: Vec<String>, source: VarSource },
+    /// `expression` is what the debugger says reads it; `tidy`, how [`debug_text`](super::debug_text) shows its value.
+    Variable { depth: u16, name: String, value: String, kind: Option<String>, fold: debug_core::Fold, key: Vec<String>, source: VarSource, expression: Option<String>, tidy: bool },
     Console { kind: debug_core::ConsoleKind, text: String },
     /// A breakpoint: where, its line's code, and what it does besides stopping (its condition, log, hit count).
     /// Not `used` where no debugger reads its file.
@@ -621,7 +547,7 @@ impl State {
                 let g = &d.debugger;
                 // The gem's `%self` and `%return` read as `self` and `return value`.
                 let shown_name = |n: String| match n.as_str() { "%self" => "self".to_owned(), "%return" => "return value".to_owned(), "%raised" => "raised exception".to_owned(), _ => n };
-                let var = |r: debug_core::VariableRow, source: VarSource| PaneRow::Variable { depth: r.depth, name: shown_name(r.name), value: r.value.replace('\n', " "), kind: r.kind, fold: shown_fold(r.fold, &r.value), key: r.key, source };
+                let var = |r: debug_core::VariableRow, source: VarSource| PaneRow::Variable { depth: r.depth, name: shown_name(r.name), value: r.value.replace('\n', " "), kind: r.kind, fold: shown_fold(r.fold, &r.value), key: r.key, source, expression: r.expression, tidy: d.with.tidy };
                 let mut rows: Vec<PaneRow> = g.inspect_rows(debug_core::Slot::Line).into_iter().map(|r| var(r, VarSource::Evaluated)).collect();
                 for r in g.watch_rows() {
                     let expression = r.key.get(1).cloned().unwrap_or_default();
@@ -650,7 +576,7 @@ impl State {
         let Some(d) = self.debug() else { return vec![PaneRow::Note("Nothing was debugged yet".into())] };
         let rows: Vec<PaneRow> = d.debugger.inspect_rows(debug_core::Slot::Window).into_iter().map(|r| PaneRow::Variable {
             depth: r.depth, name: r.name.lines().next().unwrap_or_default().to_owned() + if r.name.contains('\n') { " …" } else { "" },
-            fold: shown_fold(r.fold, &r.value), value: r.value.replace('\n', " "), kind: r.kind, key: r.key, source: VarSource::Evaluated,
+            fold: shown_fold(r.fold, &r.value), value: r.value.replace('\n', " "), kind: r.kind, key: r.key, source: VarSource::Evaluated, expression: r.expression, tidy: d.with.tidy,
         }).collect();
         if !rows.is_empty() { return rows }
         vec![PaneRow::Note(match d.debugger.status() {
@@ -682,7 +608,7 @@ impl State {
                     Some(other) => format!("Paused ({other})"),
                     None => "Paused".to_owned(),
                 };
-                let place = g.selected_frame().map(|f| format!("{} · {}", f.name, frame_place(f.path.as_deref(), f.line, root)));
+                let place = g.selected_frame().map(|f| format!("{} · {}", f.name, frame_place(f.path.as_deref(), f.line, root, d.with.library)));
                 (why, place)
             }
         };
@@ -709,7 +635,7 @@ impl State {
             DebugRow::Thread(id) => DebugListRow::Thread { name: thread(*id), stopped: g?.stop().is_some_and(|s| s.thread == *id) },
             DebugRow::Frame(n) => {
                 let f = g?.frames().get(*n)?;
-                DebugListRow::Frame { name: f.name.clone(), place: frame_place(f.path.as_deref(), f.line, self.project.as_ref().map(|p| p.root())), current: *n == g?.selected_index(), library: self.debug_hit_dim(hit) }
+                DebugListRow::Frame { name: f.name.clone(), place: frame_place(f.path.as_deref(), f.line, self.project.as_ref().map(|p| p.root()), self.debug()?.with.library), current: *n == g?.selected_index(), library: self.debug_hit_dim(hit) }
             }
         })
     }
@@ -746,18 +672,24 @@ impl State {
         let mut seen: Vec<&str> = Vec::new();
         let mut shown: Vec<String> = Vec::new();
         let limit = if watched { INLINE_VALUES_AT_CARET } else { INLINE_VALUES };
-        for (_, name) in ruby_names(&text) {
+        for (_, name) in (d.with.names)(&text) {
             if shown.len() == limit { break }
-            if seen.contains(&name) { continue }
+            if seen.contains(&name) || name == "self" { continue }
             seen.push(name);
-            let value = if name.starts_with(['@', '$']) {
+            let value = if (d.with.asked)(name) {
                 match d.debugger.peek(name) { debug_core::Peek::Value(v) => v, _ => continue }
             } else {
                 match d.debugger.local(name) { Some((v, _)) => v, None => continue }
             };
-            shown.push(format!("{name} = {}", super::debug_text::brief_value(value, INLINE_VALUE_CHARS)));
+            shown.push(format!("{name} = {}", super::debug_text::brief_value(value, INLINE_VALUE_CHARS, d.with.tidy)));
         }
         (!shown.is_empty()).then(|| shown.join("  "))
+    }
+
+    /// The start of `t`'s text, which says what kind of file it is.
+    pub(super) fn head(&self, t: &Tab) -> std::borrow::Cow<'_, str> {
+        const HEAD: usize = 64 << 10;
+        self.view(t.id).and_then(|v| { let text = v.snapshot(); text.range(0..text.floor_char_boundary(HEAD)) }).unwrap_or_default()
     }
 
     /// The name at `offset` of `tab` whose value the stopped frame shows without running the program's code: a
@@ -773,9 +705,9 @@ impl State {
         let text = snapshot.range(range.clone())?;
         let column = offset.checked_sub(range.start)?;
         let d = self.debug()?;
-        ruby_names(&text).into_iter()
+        (d.with.names)(&text).into_iter()
             .find(|(r, _)| r.start <= column && column <= r.end)
-            .filter(|(_, name)| name.starts_with(['@', '$']) || *name == "self" || d.debugger.local(name).is_some())
+            .filter(|(_, name)| (d.with.asked)(name) || d.debugger.local(name).is_some())
             .map(|(r, name)| (range.start + r.start..range.start + r.end, name.to_owned()))
     }
 
@@ -802,8 +734,8 @@ impl State {
                 if let Some(h) = b.hit_condition.as_deref().and_then(|h| crate::breakpoints::hit_count_meaning(h).ok()) {
                     what = format!("{what} ({})", h.to_lowercase());
                 }
-                // The debugger's own reason when it gave one (an older gem without hit counts), else the usual one.
-                let reason = self.reported(&t.source, line).find_map(|(d, r)| r.message.clone().filter(|m| m.starts_with(&format!("This {}", d.with.adapter.name))));
+                // The debugger's own reason, else the usual one: the gem gives an object of its own (`#<BP…>`, `nil`).
+                let reason = self.reported(&t.source, line).find_map(|(_, r)| r.message.clone().filter(|m| !m.is_empty() && m != "nil" && !m.starts_with("#<")));
                 let state = match (verified, reason) {
                     (Some(false), Some(why)) => format!(" (not set: {why})"),
                     (Some(false), None) => " (not set yet: its file is not loaded, or the line has no code)".to_owned(),
@@ -831,7 +763,7 @@ impl Session {
                 _ if project.is_none() => Some("Open a project folder first"),
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
-                Some(t) => (!run_config::opens(&t.source)).then_some("Lenz cannot run this kind of file yet"),
+                Some(t) => run_config::unopened(&t.source, &self.state.head(t)),
             },
             CommandId::DebugTestAtCaret => self.test_disabled(CommandId::RunTestAtCaret),
             CommandId::Relaunch => self.to_rerun(&On::Focus).err(),
@@ -852,7 +784,8 @@ impl Session {
             CommandId::Pause => (!(connected && debug == Some(&debug_core::Status::Running))).then_some("Nothing is running in the debugger"),
             CommandId::EvaluateExpression | CommandId::AddWatch => (debug.is_none() || debug == Some(&debug_core::Status::Ended)).then_some("No debug session is running"),
             CommandId::ShowDebugger => (self.state.debug.is_empty() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
-            CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints => None,
+            CommandId::StopOnExceptions => run_config::always_stops(&self.state.found),
+            CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints => None,
             CommandId::ViewBreakpoints | CommandId::ShowDebugWindow => (self.state.debug.is_empty() && self.state.breakpoints.is_empty()).then_some("Nothing was debugged yet and there are no breakpoints"),
             CommandId::ShowRunWindow => self.state.terminal.view(crate::terminal::Panel::Run).active().is_none().then_some("Nothing was run yet"),
             CommandId::SelectThread => match self.state.debug().map(|d| &d.debugger) {
@@ -901,9 +834,9 @@ impl Session {
         self.cancel_documentation();
         self.state.documentation = None;
         let d = self.state.debug_mut()?;
-        if !name.starts_with(['@', '$']) && name != "self" {
+        if !(d.with.asked)(&name) {
             let (value, kind) = d.debugger.local(&name)?;
-            let text = debug_value_markdown(&name, kind, Ok(value));
+            let text = debug_value_markdown(&name, kind, Ok(value), d.with.fence);
             return Some(self.show_debug_value(tab, at, text, trigger));
         }
         d.debugger.ask_quietly(&name);
@@ -917,8 +850,8 @@ impl Session {
         let Some(d) = self.state.debug() else { self.launches.hover = None; return Effect::default() };
         let Some(h) = self.launches.hover.as_ref() else { return Effect::default() };
         let text = match d.debugger.peek(&h.name) {
-            debug_core::Peek::Value(v) => debug_value_markdown(&h.name, None, Ok(v)),
-            debug_core::Peek::Failed(why) => debug_value_markdown(&h.name, None, Err(why)),
+            debug_core::Peek::Value(v) => debug_value_markdown(&h.name, None, Ok(v), d.with.fence),
+            debug_core::Peek::Failed(why) => debug_value_markdown(&h.name, None, Err(why), d.with.fence),
             debug_core::Peek::Asking => return Effect::default(),
             // Forgotten (another frame, a step): the hover is stale.
             debug_core::Peek::Unasked => { self.launches.hover = None; return Effect::default() }
@@ -961,14 +894,16 @@ impl Session {
         let key = (t.id, snapshot.key().version, caret.unwrap_or(usize::MAX), revision);
         if self.launches.inline_asked == Some(key) { return repaint }
         self.launches.inline_asked = Some(key);
+        let Some(with) = self.state.debug().map(|d| d.with) else { return repaint };
         let mut names: Vec<String> = Vec::new();
+        let mut read = |text: &str| names.extend((with.names)(text).into_iter().filter(|(_, n)| (with.asked)(n) && *n != "self").map(|(_, n)| n.to_owned()));
         for line in at.saturating_sub(INLINE_LINES)..=at {
             if let Some(text) = snapshot.line_range(line).and_then(|r| snapshot.range(r)) {
-                names.extend(ruby_names(&text).into_iter().filter(|(_, n)| n.starts_with(['@', '$'])).map(|(_, n)| n.to_owned()));
+                read(&text);
             }
         }
         if let Some(text) = caret.and_then(|l| snapshot.line_range(l)).and_then(|r| snapshot.range(r)) {
-            names.extend(ruby_names(&text).into_iter().filter(|(_, n)| n.starts_with(['@', '$'])).map(|(_, n)| n.to_owned()));
+            read(&text);
         }
         let Some(d) = self.state.debug_mut() else { return repaint };
         let mut asked = false;
@@ -986,16 +921,41 @@ impl Session {
         if self.launches.dir.is_none() {
             self.launches.dir = Some(test_runs::PrivateDir::new().map_err(|e| format!("Debug needs a private folder for its socket: {e}"))?);
         }
-        let dir = self.launches.dir.as_ref().map(|d| d.0.clone()).unwrap_or_default();
-        let path = dir.join(format!("debug-{id}.sock"));
-        let _ = std::fs::remove_file(&path);
-        Ok(path)
+        self.forget_socket(id);
+        self.socket_of(id).ok_or_else(|| "Debug needs a private folder for its socket".to_owned())
+    }
+
+    fn socket_of(&self, id: u64) -> Option<PathBuf> {
+        self.launches.dir.as_ref().map(|d| d.0.join(format!("debug-{id}.sock")))
+    }
+
+    /// Delete program `id`'s socket and what its debugger built.
+    pub(super) fn forget_socket(&self, id: u64) {
+        let Some(socket) = self.socket_of(id) else { return };
+        let _ = std::fs::remove_file(run_config::built(&socket));
+        let _ = std::fs::remove_file(socket);
+    }
+
+    /// The program in tab `terminal` ended by itself under a debugger that stays and ends otherwise (with 0): the tab says
+    /// how the program ended.
+    pub(super) fn own_exit(&mut self, terminal: crate::terminal::Id) {
+        let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == terminal) else { return };
+        let of = Some((tab.id(), tab.generation()));
+        let Some(d) = self.state.debug.iter().find(|d| d.program == of && d.with.adapter.lingers) else { return };
+        let Some(exit) = &mut tab.exit else { return };
+        // Stopped by Lenz it has no code of its own. A debugger that failed has: it says why in the tab.
+        if exit.success() || d.debugger.exit_code().is_some() { exit.code = d.debugger.exit_code().map(|c| c as i32) }
     }
 
     /// Start a debug session for the program just started with `socket`: the debugger state, its breakpoints, the
     /// debug view, and the connection off the UI thread.
     pub(super) fn start_debugger(&mut self, with: &'static run_config::Debugger, id: u64, label: String, socket: PathBuf) {
-        self.start_debugger_with(with, Debugger::new(&with.adapter), id, label, socket)
+        self.start_debugger_with(with, Debugger::new(&with.adapter, &self.debug_paths()), id, label, socket)
+    }
+
+    fn debug_paths(&self) -> debug_core::Paths {
+        let opened = self.state.project.as_ref().map(|p| p.root().to_path_buf()).unwrap_or_default();
+        debug_core::Paths { real: self.project_real.clone().unwrap_or_else(|| opened.clone()), opened }
     }
 
     fn start_debugger_with(&mut self, with: &'static run_config::Debugger, mut debugger: Debugger, id: u64, label: String, socket: PathBuf) {
@@ -1018,7 +978,7 @@ impl Session {
         let tx = self.tx.clone();
         let spawned = std::thread::Builder::new().name("debug-connect".into()).spawn(move || {
             let deliver = { let tx = tx.clone(); move |m: Incoming| { let _ = tx.send_blocking(Completion::Debug { id, message: m }); } };
-            let result = Connection::connect(&socket, CONNECT_TIMEOUT, &cancel, deliver).map(Arc::new).map_err(|e| e.to_string());
+            let result = Connection::connect(&socket, with.wait, &cancel, deliver).map(Arc::new).map_err(|e| e.to_string());
             let _ = tx.send_blocking(Completion::DebugConnected { id, result });
         });
         if let Err(e) = spawned {
@@ -1061,7 +1021,7 @@ impl Session {
         self.launches.programs.push(Launched::new(id, label.clone()));
         self.state.messages.push(format!("Attaching to {label}"));
         let with = &run_config::ruby::RDBG;
-        self.start_debugger_with(with, Debugger::attach(&with.adapter), id, label, socket);
+        self.start_debugger_with(with, Debugger::attach(&with.adapter, &self.debug_paths()), id, label, socket);
         Effect { repaint: true, ..Effect::default() }
     }
 
@@ -1291,13 +1251,14 @@ impl Session {
         }
     }
 
-    /// The selected variable's name and, when it has one, the Ruby expression that reads it (for Add to Watches and
-    /// Evaluate Variable…).
+    /// The selected variable's name, as its debugger calls it, and, when it has one, the expression that reads it (for Add
+    /// to Watches and Evaluate Variable…).
     pub(crate) fn selected_debug_variable(&self) -> Option<(String, Option<String>)> {
         let (rows, at) = self.debug_rows_and_selection()?;
-        let PaneRow::Variable { name, value, kind, .. } = rows.get(at)? else { return None };
+        let PaneRow::Variable { name, value, kind, expression, .. } = rows.get(at)? else { return None };
         if value.is_empty() && kind.is_none() { return None }
-        Some((name.clone(), row_expression(&rows, at)))
+        let read = expression.clone().or_else(|| self.state.debug().and_then(|d| (d.with.expression)(&rows, at)));
+        Some((expression.clone().unwrap_or_else(|| name.clone()), read))
     }
 
     /// The value of the variable (or answer) selected in the Evaluate window while it is open, else in the debug view:
@@ -1471,6 +1432,10 @@ impl Session {
             DebugCommand::RunToCursor => {
                 let Some((source, line)) = self.caret_place() else { return self.launch_refused("No file is open") };
                 let Some(d) = self.state.debug_mut().filter(|d| d.paused()) else { return self.launch_refused("The program is not stopped in the debugger") };
+                if !d.with.takes(&source) {
+                    let why = format!("{} does not stop in this kind of file", d.with.adapter.name);
+                    return self.launch_refused(&why);
+                }
                 let id = d.id;
                 // Muted breakpoints are skipped; Run to Cursor's line still stops.
                 d.debugger.set_pass(Some((source.clone(), line as u32 + 1)));
@@ -1673,7 +1638,7 @@ impl Session {
                 // Each frame: its method first, then where it is, dimmed (a gem's name before its file).
                 for (i, f) in g.frames().iter().enumerate() {
                     let marker = if i == g.selected_index() { "➤" } else { " " };
-                    let place = frame_place(f.path.as_deref(), f.line, root.as_deref());
+                    let place = frame_place(f.path.as_deref(), f.line, root.as_deref(), d.with.library);
                     let at = push_detail(format!("{marker} {}", f.name), format!("   {place}"), (f.line as usize).saturating_sub(1), DebugRow::Frame(i), &mut push);
                     split.push((count.get() - 1, at));
                 }
@@ -1762,32 +1727,20 @@ impl Session {
 
 /// The exceptions `with` stops on, with Stop on Exceptions `on` or not.
 fn exception_filters(with: &run_config::Debugger, on: bool) -> Vec<String> {
-    if on { with.exceptions.iter().map(|&e| e.to_owned()).collect() } else { Vec::new() }
+    let chosen = with.exceptions.ok().filter(|_| on).unwrap_or_default();
+    with.always.iter().chain(chosen).map(|&e| e.to_owned()).collect()
 }
 
-/// Where a frame is, short: a project file's name and line (`posts_controller.rb:10`), a gem's name before its file
-/// (`actionpack · rendering.rb:199`), Ruby's own `ruby · kernel_require.rb:33`.
-pub(crate) fn frame_place(path: Option<&Path>, line: u32, root: Option<&Path>) -> String {
+/// Where a frame is, short: a project file's name and line (`posts_controller.rb:10`), and before another's what
+/// `library` calls it (`actionpack · rendering.rb:199`).
+pub(crate) fn frame_place(path: Option<&Path>, line: u32, root: Option<&Path>, library: fn(&str) -> Option<String>) -> String {
     let Some(p) = path else { return String::new() };
     let file = p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
-    let text = p.to_string_lossy();
-    let library = if root.is_some_and(|r| p.starts_with(r)) {
-        None
-    } else if let Some((_, rest)) = text.rsplit_once("/gems/") {
-        let dir = rest.split('/').next().unwrap_or_default();
-        // `actionpack-8.1.4.1` → `actionpack`.
-        Some(match dir.rsplit_once('-') { Some((name, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => name.to_owned(), _ => dir.to_owned() })
-    } else if text.contains("/lib/ruby/") || text.starts_with("<internal:") {
-        Some("ruby".to_owned())
-    } else {
-        None
-    };
-    match library {
+    match library(&p.to_string_lossy()).filter(|_| !root.is_some_and(|r| p.starts_with(r))) {
         Some(lib) => format!("{lib} · {file}:{line}"),
         None => format!("{file}:{line}"),
     }
 }
-
 
 /// The debug view's Breakpoints section: each breakpoint at its place, with its condition or message.
 fn breakpoint_rows(breakpoints: &crate::breakpoints::Breakpoints, shown: &dyn Fn(&Path) -> Arc<str>, push: &mut dyn FnMut(String, Arc<str>, usize, DebugRow)) {
@@ -1857,14 +1810,21 @@ impl Session {
 
     fn debug_stopped(&mut self, label: &str, path: &Path, line: u32) -> Effect {
         use serde_json::{Value, json};
-        let with = &run_config::ruby::RDBG;
-        let mut d = Debugger::new(&with.adapter);
+        // `path`'s own debugger; one that reads any other file is Ruby's.
+        let with = run_config::for_file(path, None).unwrap_or(&run_config::ruby::RDBG);
+        let go = with.adapter.id == "go";
+        let mut d = Debugger::new(&with.adapter, &self.debug_paths());
         for source in self.state.breakpoints.sources() { d.set_breakpoints(&source, self.state.breakpoints.specs(&source)) }
         d.set_muted(self.state.breakpoints_muted);
         let mut seq = 1000;
         let mut answer = |d: &mut Debugger, r: &Value| {
             seq += 1;
             let body = match r["command"].as_str().unwrap_or_default() {
+                "threads" if go => json!({"threads": [{"id": 1, "name": "* [Go 1] main.main (Thread 7)"}]}),
+                "variables" if go => json!({"variables": [
+                    {"name": "v", "value": "*main.visitor {name: \"Ada  L\"}", "type": "*main.visitor", "evaluateName": "v", "variablesReference": 8},
+                    {"name": "err", "value": "error nil", "type": "error", "evaluateName": "err", "variablesReference": 0},
+                    {"name": "level", "value": "2", "type": "main.Level", "evaluateName": "level", "variablesReference": 0}]}),
                 "threads" => json!({"threads": [{"id": 1, "name": "#1 main"}]}),
                 "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": path}}], "totalFrames": 1}),
                 "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),

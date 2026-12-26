@@ -38,10 +38,13 @@ pub(crate) struct RunGeometry {
     /// A field's open list: its box and its rows (row, index among those shown).
     pub picker: Option<Rect>,
     pub picker_rows: Vec<(Rect, usize)>,
-    /// A compound's list: its rows in view with their indices, the first of them, and how many there is room for.
+    /// A compound's list: its rows in view with their indices.
     pub members: Vec<(Rect, usize)>,
-    pub members_first: usize,
-    pub members_fit: usize,
+    /// Of the list in front (the menu of +, a field's open list, a compound's): its first row in view, how many it has, and
+    /// how many there is room for.
+    pub first: usize,
+    pub total: usize,
+    pub fits: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +89,8 @@ impl App {
     fn dialog_command(&mut self, command: DialogCommand) {
         // Another configuration's list starts at its top.
         if matches!(command, DialogCommand::Select(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
+        // An open list shows its highlighted row again.
+        if let Some(Modal { kind: Prompt::RunDialog { top, .. }, .. }) = self.modal.as_mut() && matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_)) { *top = None }
         self.dispatch(Command::RunDialog(command));
     }
 
@@ -94,15 +99,18 @@ impl App {
         if let Some(Modal { kind: Prompt::RunDialog { member, top, .. }, .. }) = self.modal.as_mut() { *member = at; *top = first }
     }
 
-    /// The wheel over the dialog scrolls a compound's list: true when the dialog is open.
+    /// Open the menu of + with choice `at` highlighted, or close it.
+    fn run_menu(&mut self, at: Option<usize>) {
+        if let Some(Modal { kind: Prompt::RunDialog { adding, top, .. }, .. }) = self.modal.as_mut() { *adding = at; *top = None }
+    }
+
+    /// The wheel over the dialog scrolls the list in front: true when the dialog is open.
     pub(crate) fn run_dialog_wheel(&mut self, down: bool) -> bool {
-        let Some(Modal { kind: Prompt::RunDialog { member, adding, top, .. }, .. }) = self.modal.as_ref() else { return false };
-        let (at, g) = (*member, &self.layout.run_dialog);
+        let Some(Modal { kind: Prompt::RunDialog { top, .. }, .. }) = self.modal.as_mut() else { return false };
+        let g = &self.layout.run_dialog;
         // Several turns can come before the next frame.
-        let first = top.unwrap_or(g.members_first);
-        if adding.is_some() || g.members.is_empty() { return true }
-        let last = self.run_members().saturating_sub(g.members_fit);
-        self.run_member(at, Some(if down { (first + 3).min(last) } else { first.saturating_sub(3) }));
+        let first = top.unwrap_or(g.first);
+        *top = Some(if down { (first + 3).min(g.total.saturating_sub(g.fits)) } else { first.saturating_sub(3) });
         true
     }
 
@@ -153,13 +161,12 @@ impl App {
         let (focus, adding, member) = (*focus, *adding, *member);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let set_adding = |app: &mut Self, at: Option<usize>| if let Some(Modal { kind: Prompt::RunDialog { adding, .. }, .. }) = app.modal.as_mut() { *adding = at };
         if let Some(at) = adding {
             match key.code {
-                KeyCode::Up => set_adding(self, Some(at.saturating_sub(1))),
-                KeyCode::Down => set_adding(self, Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
-                KeyCode::Enter => { set_adding(self, None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice) } }
-                KeyCode::Esc => set_adding(self, None),
+                KeyCode::Up => self.run_menu(Some(at.saturating_sub(1))),
+                KeyCode::Down => self.run_menu(Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
+                KeyCode::Enter => { self.run_menu(None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice) } }
+                KeyCode::Esc => self.run_menu(None),
                 _ => {}
             }
             return true;
@@ -188,8 +195,8 @@ impl App {
                 self.run_focus(order[if back { (i + order.len() - 1) % order.len() } else { (i + 1) % order.len() }]);
                 return true;
             }
-            KeyCode::Insert => { set_adding(self, Some(0)); return true }
-            KeyCode::Char('n') if ctrl => { set_adding(self, Some(0)); return true }
+            KeyCode::Insert => { self.run_menu(Some(0)); return true }
+            KeyCode::Char('n') if ctrl => { self.run_menu(Some(0)); return true }
             KeyCode::Char('d') if ctrl => { self.dialog_command(DialogCommand::Copy); self.run_focus(RunFocus::Field(NAME.key)); return true }
             KeyCode::Char(c) if alt => {
                 match c.to_ascii_lowercase() {
@@ -224,7 +231,7 @@ impl App {
             }
             RunFocus::Members => {
                 let last = self.run_members().saturating_sub(1);
-                let (at, page) = (member.min(last), self.layout.run_dialog.members_fit.max(1));
+                let (at, page) = (member.min(last), self.layout.run_dialog.fits.max(1));
                 match key.code {
                     KeyCode::Up => self.run_member(at.saturating_sub(1), None),
                     KeyCode::Down => self.run_member((at + 1).min(last), None),
@@ -271,7 +278,7 @@ impl App {
             let hit = g.kinds.iter().find(|(r, ..)| r.contains(at)).map(|(.., choice)| choice.clone());
             // A heading does nothing; outside, the menu closes.
             if hit.is_none() && g.menu.contains(at) { return true }
-            if let Some(Modal { kind: Prompt::RunDialog { adding, .. }, .. }) = self.modal.as_mut() { *adding = None }
+            self.run_menu(None);
             if let Some(choice) = hit { self.run_add(choice) }
             return true;
         }
@@ -284,7 +291,7 @@ impl App {
         if let Some((_, b)) = g.buttons.iter().find(|(r, _)| r.contains(at)) { let b = *b; self.dialog_command(DialogCommand::Press(b)); return true }
         if let Some((_, t)) = g.tools.iter().find(|(r, _)| r.contains(at)) {
             match *t {
-                Tool::Add => if let Some(Modal { kind: Prompt::RunDialog { adding, .. }, .. }) = self.modal.as_mut() { *adding = Some(0) },
+                Tool::Add => self.run_menu(Some(0)),
                 Tool::Remove => self.dialog_command(DialogCommand::Remove),
                 Tool::Copy => { self.dialog_command(DialogCommand::Copy); self.run_focus(RunFocus::Field(NAME.key)) }
                 Tool::Import => self.dialog_command(DialogCommand::ImportRubyMine),
@@ -298,7 +305,7 @@ impl App {
             return true;
         }
         if let Some(&(_, i)) = g.members.iter().find(|(r, _)| r.contains(at)) {
-            let first = g.members_first;
+            let first = g.first;
             self.dialog_command(DialogCommand::ToggleMember(i));
             self.run_member(i, Some(first));
             self.run_focus(RunFocus::Members);

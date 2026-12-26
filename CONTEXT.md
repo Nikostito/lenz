@@ -188,7 +188,7 @@ it becomes.
 _Avoid_: kind (that is the file's key), type, runner
 
 **Debugger**:
-The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem.
+The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem, Go's is Delve.
 _Avoid_: adapter (the protocol's word), debug server
 
 **Breakpoint**:

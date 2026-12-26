@@ -31,19 +31,33 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found 
     for file in files {
         for (group, has, folders) in &mut seen {
             let holding = group.manifests.iter().find_map(|m| file.strip_suffix(m)?.strip_suffix('/'));
-            if let Some(dir) = holding { folders.insert((dir.matches('/').count(), dir)); }
+            // A project kept as data for tests is not one to run.
+            if let Some(dir) = holding.filter(|dir| !dir.split('/').any(|part| part == "testdata")) { folders.insert((dir.matches('/').count(), dir)); }
             *has |= holding.is_some() || (group.file)(file);
         }
     }
     let mut found = Found::default();
+    let mut list: Vec<(&str, Configuration)> = Vec::new();
     for (group, has, folders) in seen {
         if has { found.groups.push(group.name) }
-        found.configurations.extend((group.offers)(root));
+        list.extend((group.offers)(root).into_iter().map(|c| (group.name, c)));
         for (_, dir) in folders.into_iter().take(SUBPROJECTS) {
-            found.configurations.extend((group.offers)(&root.join(dir)).into_iter().map(|c| Configuration { name: format!("{dir}: {}", c.name), cwd: Some(dir.to_owned()), ..c }));
+            for c in (group.offers)(&root.join(dir)) {
+                // A program called what its folder is called: once is enough, unless that name is taken.
+                let own = dir.rsplit('/').next() == Some(c.name.as_str()) && !list.iter().any(|(g, other)| *g == group.name && other.name == dir);
+                let name = if own { dir.to_owned() } else { format!("{dir}: {}", c.name) };
+                list.push((group.name, Configuration { name, cwd: Some(dir.to_owned()), ..c }));
+            }
         }
     }
+    found.configurations = tell_apart(list);
     found
+}
+
+/// `list` with the group's name added to those that several languages call the same: `api (Go)`.
+fn tell_apart(list: Vec<(&str, Configuration)>) -> Vec<Configuration> {
+    let shared: Vec<bool> = list.iter().map(|(group, c)| list.iter().any(|(other, o)| other != group && o.name == c.name)).collect();
+    list.into_iter().zip(shared).map(|((group, c), shared)| if shared { Configuration { name: format!("{} ({group})", c.name), ..c } } else { c }).collect()
 }
 
 #[cfg(test)]
@@ -101,10 +115,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         app(d.path(), "backend", true);
         std::fs::create_dir_all(d.path().join("backend/lib")).unwrap();
-        let c = open_file(d.path(), &d.path().join("backend/lib/a.rb")).unwrap();
+        let c = open_file(d.path(), &d.path().join("backend/lib/a.rb"), "").unwrap();
         assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: backend/lib/a.rb", Some("backend"), Some("lib/a.rb")));
-        let c = open_file(d.path(), &d.path().join("tools/b.rb")).unwrap();
+        let c = open_file(d.path(), &d.path().join("tools/b.rb"), "").unwrap();
         assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: tools/b.rb", None, Some("tools/b.rb")));
-        assert_eq!(open_file(d.path(), &d.path().join("main.go")), None);
+        assert_eq!(open_file(d.path(), &d.path().join("main.py"), ""), Err("Lenz cannot run this kind of file yet"));
+    }
+
+    #[test]
+    fn two_languages_finding_one_name_say_which() {
+        let named = |name: &str| Configuration::new(name, &super::super::COMMAND);
+        let list = vec![("Go", named("api")), ("Go", named("go test")), ("Python", named("api")), ("Python", named("web"))];
+        assert_eq!(tell_apart(list).into_iter().map(|c| c.name).collect::<Vec<_>>(), ["api (Go)", "go test", "api (Python)", "web"]);
     }
 }

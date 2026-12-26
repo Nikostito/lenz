@@ -2,10 +2,10 @@
 //! it writes in the project's file and what command it becomes; the dialog, the choosers and both editors read it
 //! here. A new framework is a new entry with its own code.
 
-use std::path::{Path, PathBuf};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 use super::{Configuration, Debugger};
-use crate::{semantics::provider::Settings, test_run::{Plan, Report, Target}};
+use crate::{semantics::provider::{Settings, find_executable, path_in, provider_env}, test_items::{TabTests, Test}, test_scaffold::NewTest, test_run::{Plan, Report, Selector, Target}};
 
 /// A configuration's framework: its entry in the table.
 pub type Kind = &'static Framework;
@@ -34,14 +34,27 @@ type Env = [(String, String)];
 
 /// A test framework's side of running tests from the editor.
 pub struct Tests {
-    /// Whether a file, by its path in the project, holds this framework's tests.
+    /// Whether a file, by its path, holds this framework's tests.
     pub file: fn(&str) -> bool,
+    /// Whether a run of a folder leaves out such a file, by its path in the project: it runs only when it is asked for.
+    pub left_out: fn(&str) -> bool,
     /// The folder of the project a test file belongs to, not above the opened folder.
     pub home: fn(&Path, Option<&Path>) -> PathBuf,
+    /// What selects a test in this framework's command, besides its line.
+    pub select: fn(&TabTests, &Test) -> Option<Selector>,
+    /// What selects the test a result names, as far as the name alone says.
+    pub named: fn(&str) -> Option<Selector>,
     /// The command that runs these tests from their project's folder, in its language's environment.
     pub plan: fn(&[Target], &Path, &Env) -> Result<Plan, String>,
-    /// Has a command write each test's result to the report's file.
-    pub report: fn(&mut Plan, &Report),
+    /// The file or folder, from its own folder, whose tests a configuration runs, and whether those of the folders in it
+    /// run too; `None` when that is not said by a path.
+    pub covers: fn(&Configuration) -> Option<(String, bool)>,
+    /// What may stand between a group's name and its tests' in a result's name.
+    pub apart: &'static [char],
+    /// A result names its test as the file does; else the test on the result's line is the one, whatever it is called.
+    pub exact: bool,
+    /// Has a command write each test's result to the report's file, or says why it cannot.
+    pub report: fn(&mut Plan, &Report) -> Result<(), String>,
 }
 
 impl PartialEq for Framework {
@@ -158,18 +171,70 @@ pub struct Group {
     pub manifests: &'static [&'static str],
     /// Whether a file, by its name, means that the project has this language.
     pub file: fn(&str) -> bool,
+    /// Whether a file of this language, by its path, holds tests or helps them: run controls are looked for in it, and no
+    /// test is made for it.
+    pub test_path: fn(&str) -> bool,
+    /// What Create Test makes for a file of this language that is no test.
+    pub new_test: Option<&'static NewTests>,
     /// What the project in a folder offers without a file of configurations.
     pub offers: fn(&Path) -> Vec<Configuration>,
-    /// The configuration that runs a file (Run Current File), named by its path from its project's folder; `None` for one
-    /// it cannot run.
-    pub open_file: fn(&str) -> Option<Configuration>,
-    /// The environment its language server's settings give, which its programs run in too.
-    pub env: fn(&Settings) -> Vec<(String, String)>,
+    /// The configuration that runs a file (Run Current File), or why it does not run by itself; `None` for a file that is
+    /// not this language's.
+    pub open_file: fn(&OpenFile) -> Option<Result<Configuration, &'static str>>,
+    /// The program its frameworks run on, and whose environment they take.
+    pub tool: Option<Tool>,
     /// The debugger its programs run under, once Lenz knows one.
     pub debugger: Option<&'static Debugger>,
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+/// What Create Test makes for one language's source files.
+pub struct NewTests {
+    /// What the name of a test file must end with, and what is said of another.
+    pub ending: &'static str,
+    pub refusal: &'static str,
+    pub propose: fn(&Source) -> Option<NewTest>,
+}
+
+/// The file a test is made for: its path and its project's files from the opened folder `root`, and the start of its text.
+pub struct Source<'a> {
+    pub root: &'a Path,
+    pub rel: &'a str,
+    pub text: &'a str,
+    pub files: &'a [Arc<str>],
+}
+
+/// The file open in the editor, as Run Current File asks about it.
+pub struct OpenFile<'a> {
+    /// Its path from its project's folder.
+    pub path: &'a str,
+    /// The start of its text.
+    pub text: &'a str,
+    /// Whether that folder has one of the language's manifests, or is only the opened one.
+    pub manifest: bool,
+}
+
+/// A language's own program, and the language server (its id) whose settings give the environment to run it in.
+#[derive(Clone, Copy)]
+pub struct Tool {
+    pub program: &'static str,
+    pub provider: &'static str,
+}
+
+impl Group {
+    /// The environment its language server's settings give, which its programs run in too.
+    pub(crate) fn env(&self, settings: &Settings) -> Vec<(String, String)> {
+        self.tool.as_ref().map(|t| provider_env(settings, t.provider)).unwrap_or_default()
+    }
+
+    /// Where its program comes from, when `env` ([`Group::env`]) sets a `PATH` that holds it: said when a run starts.
+    pub(crate) fn from(&self, env: &Env) -> Option<String> {
+        let tool = self.tool.as_ref()?;
+        let found = find_executable(Path::new(tool.program), Some(path_in(env)?))?;
+        Some(format!("{} from providers.{}: {}", self.name, tool.provider, found.display()))
+    }
+}
+
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {
@@ -186,10 +251,30 @@ pub fn test_framework(rel: &str) -> Option<Kind> {
     frameworks().find(|k| k.tests.is_some_and(|t| (t.file)(rel)))
 }
 
+/// The same for a run of a folder that holds it, or of what changed.
+pub fn swept_framework(rel: &str) -> Option<Kind> {
+    test_framework(rel).filter(|k| k.tests.is_some_and(|t| !(t.left_out)(rel)))
+}
+
+/// Whether the file at `rel` holds tests or helps them, in any language ([`Group::test_path`]).
+pub fn test_path(rel: &str) -> bool {
+    GROUPS.iter().any(|g| (g.test_path)(rel))
+}
+
+/// How a test is made for the file at `rel`, by its language.
+pub(crate) fn new_tests(rel: &str) -> Option<&'static NewTests> {
+    GROUPS.iter().find(|g| (g.file)(rel))?.new_test
+}
+
 /// Whether Lenz runs tests of `path`'s language.
 pub fn runs_tests(path: &Path) -> bool {
     let path = path.to_string_lossy();
     GROUPS.iter().any(|g| (g.file)(&path) && g.frameworks.iter().any(|k| k.tests.is_some()))
+}
+
+/// Whether the file at `path` is of the language `kind` is for.
+pub fn same_language(kind: Kind, path: &Path) -> bool {
+    group_of(kind).is_some_and(|g| (g.file)(&path.to_string_lossy()))
 }
 
 /// The group `kind` is in.
@@ -203,9 +288,11 @@ static OTHER: Group = Group {
     frameworks: &[&COMMAND, &COMPOUND],
     manifests: &[],
     file: |_| false,
+    test_path: |_| false,
+    new_test: None,
     offers: |_| Vec::new(),
     open_file: |_| None,
-    env: |_| Vec::new(),
+    tool: None,
     debugger: None,
 };
 

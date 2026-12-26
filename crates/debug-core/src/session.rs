@@ -74,6 +74,8 @@ pub struct Frame {
     pub path: Option<PathBuf>,
     /// 1-based, as the adapter counts (`linesStartAt1`).
     pub line: u32,
+    /// Not the program's own (Go's runtime): a stop shows the first frame that is.
+    pub subtle: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +103,8 @@ pub struct VariableRow {
     pub fold: Fold,
     /// Names from the scope down to this row: what [`Debugger::toggle`] takes, kept across stops.
     pub key: Vec<String>,
+    /// What reads it again, when the adapter says (`evaluateName`): `v.tags["a"]`.
+    pub expression: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +213,9 @@ enum Purpose {
     Quiet { expression: String, epoch: u64 },
 }
 
+/// The `kind` of a row whose expression failed, its value the reason. No language has a type of this name (Go has `error`).
+pub const FAILED: &str = "!";
+
 /// A value read quietly ([`Debugger::ask_quietly`]): nothing goes to the console.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Peek<'a> {
@@ -231,6 +238,7 @@ struct Variable {
     value: String,
     kind: Option<String>,
     reference: i64,
+    expression: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +246,11 @@ enum Children {
     Loading,
     Loaded(Vec<Variable>),
     Failed(String),
+}
+
+/// What holds a pointer's own children: Delve gives a pointer one child without a name, which is what it points to.
+fn pointed_to(children: &[Variable]) -> Option<i64> {
+    match children { [only] if only.name.is_empty() && only.reference > 0 => Some(only.reference), _ => None }
 }
 
 struct Breakpoints {
@@ -249,6 +262,8 @@ struct Breakpoints {
 /// One debug session's state.
 pub struct Debugger {
     adapter: &'static Adapter,
+    /// The request after `initialize`, and its arguments.
+    begin: (&'static str, Value),
     seq: i64,
     outbox: Vec<Value>,
     pending: HashMap<i64, Pending>,
@@ -312,12 +327,42 @@ fn string(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// An error's own words: what `body.error` says, its `{name}` places filled, without the summary (`message`) it repeats.
+fn error_words(m: &Value) -> String {
+    let message = string(m, "message").filter(|s| !s.is_empty());
+    let Some(error) = m.pointer("/body/error") else { return message.unwrap_or_else(|| "Failed".into()) };
+    let Some(format) = string(error, "format").filter(|s| !s.is_empty()) else { return message.unwrap_or_else(|| "Failed".into()) };
+    let mut words = String::new();
+    let mut rest = format.as_str();
+    while let Some((before, after)) = rest.split_once('{') {
+        words.push_str(before);
+        let filled = after.split_once('}').and_then(|(name, after)| Some((error.get("variables")?.get(name)?.as_str()?, after)));
+        match filled {
+            Some((value, after)) => { words.push_str(value); rest = after }
+            None => { words.push('{'); rest = after }
+        }
+    }
+    words.push_str(rest);
+    match message.and_then(|m| words.strip_prefix(&m)?.strip_prefix(": ").map(str::to_owned)) { Some(own) => own, None => words }
+}
+
+/// The project's folder as it was opened, and with its links resolved: what a debugger that reads real paths is told.
+pub struct Paths {
+    pub opened: PathBuf,
+    pub real: PathBuf,
+}
+
 /// What a session is told of its debug adapter, and what its messages call it.
 pub struct Adapter {
     /// `initialize`'s `adapterID`.
     pub id: &'static str,
-    /// The arguments of `launch`, for a program Lenz started.
-    pub launch: fn() -> Value,
+    /// The request that begins a session with a program Lenz started: `launch`, or `attach` for an adapter that started
+    /// the program itself.
+    pub begin: &'static str,
+    /// Its arguments.
+    pub launch: fn(&Paths) -> Value,
+    /// It serves on after its program ended: it is told to go.
+    pub lingers: bool,
     /// The arguments of `attach`, for one that runs already.
     pub attach: fn() -> Value,
     /// As in "This debug gem has no hit counts".
@@ -330,9 +375,9 @@ pub struct Adapter {
 
 impl Debugger {
     /// A session about to start: its first request (`initialize`) is already in the outbox.
-    pub fn new(adapter: &'static Adapter) -> Self {
+    pub fn new(adapter: &'static Adapter, paths: &Paths) -> Self {
         let mut d = Self {
-            adapter,
+            adapter, begin: (adapter.begin, (adapter.launch)(paths)),
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, frames: Vec::new(), total_frames: None,
@@ -349,8 +394,8 @@ impl Debugger {
 
     /// A session for a program already running under its debugger (Ruby's `rdbg --open`): it attaches, and the program
     /// goes on as soon as the configuration is done.
-    pub fn attach(adapter: &'static Adapter) -> Self {
-        Self { attached: true, ..Self::new(adapter) }
+    pub fn attach(adapter: &'static Adapter, paths: &Paths) -> Self {
+        Self { attached: true, begin: ("attach", (adapter.attach)()), ..Self::new(adapter, paths) }
     }
 
     /// What the adapter can do with breakpoints, once it answered `initialize`.
@@ -726,9 +771,9 @@ impl Debugger {
         let (value, kind, reference) = match &i.answer {
             Answer::Asking => ("…".to_owned(), None, 0),
             Answer::Value { value, kind, reference } => (value.clone(), kind.clone(), *reference),
-            Answer::Failed(e) => (e.clone(), Some("error".to_owned()), 0),
+            Answer::Failed(e) => (e.clone(), Some(FAILED.to_owned()), 0),
         };
-        let mut rows = vec![VariableRow { depth: 0, name: i.expression.clone(), value, kind, fold: self.fold(reference, &path), key: path.clone() }];
+        let mut rows = vec![VariableRow { depth: 0, name: i.expression.clone(), value, kind, fold: self.fold(reference, &path), key: path.clone(), expression: Some(i.expression.clone()) }];
         self.push_children(reference, &mut path, 1, &mut rows);
         rows
     }
@@ -741,9 +786,9 @@ impl Debugger {
             let (value, kind) = match &w.value {
                 None => (if self.status == Status::Stopped { "…" } else { "" }.to_owned(), None),
                 Some(Ok(v)) => (v.clone(), w.kind.clone()),
-                Some(Err(e)) => (e.clone(), Some("error".to_owned())),
+                Some(Err(e)) => (e.clone(), Some(FAILED.to_owned())),
             };
-            rows.push(VariableRow { depth: 0, name: w.expression.clone(), value, kind, fold: self.fold(w.reference, &path), key: path.clone() });
+            rows.push(VariableRow { depth: 0, name: w.expression.clone(), value, kind, fold: self.fold(w.reference, &path), key: path.clone(), expression: Some(w.expression.clone()) });
             self.push_children(w.reference, &mut path, 1, &mut rows);
         }
         rows
@@ -861,6 +906,7 @@ impl Debugger {
         match self.nodes.get(&reference) {
             None => wanted.push(reference),
             Some(Children::Loaded(children)) => {
+                if let Some(target) = pointed_to(children) { return self.collect_wanted(target, path, wanted) }
                 for c in children.iter().take(CHILD_LIMIT) {
                     path.push(c.name.clone());
                     self.collect_wanted(c.reference, path, wanted);
@@ -888,7 +934,7 @@ impl Debugger {
             path.clear();
             path.push(s.name.clone());
             let fold = self.fold(s.reference, &path);
-            rows.push(VariableRow { depth: 0, name: s.name.clone(), value: String::new(), kind: None, fold, key: path.clone() });
+            rows.push(VariableRow { depth: 0, name: s.name.clone(), value: String::new(), kind: None, fold, key: path.clone(), expression: None });
             self.push_children(s.reference, &mut path, 1, &mut rows);
         }
         rows
@@ -907,23 +953,24 @@ impl Debugger {
         if reference <= 0 || !self.expanded.contains(path.as_slice()) { return }
         match self.nodes.get(&reference) {
             Some(Children::Loaded(children)) => {
+                if let Some(target) = pointed_to(children) { return self.push_children(target, path, depth, rows) }
                 for c in children.iter().take(CHILD_LIMIT) {
                     path.push(c.name.clone());
                     let fold = self.fold(c.reference, path);
-                    rows.push(VariableRow { depth, name: c.name.clone(), value: c.value.clone(), kind: c.kind.clone(), fold, key: path.clone() });
+                    rows.push(VariableRow { depth, name: c.name.clone(), value: c.value.clone(), kind: c.kind.clone(), fold, key: path.clone(), expression: c.expression.clone() });
                     self.push_children(c.reference, path, depth + 1, rows);
                     path.pop();
                 }
                 if children.len() > CHILD_LIMIT {
                     let mut key = path.clone();
                     key.push(String::new());
-                    rows.push(VariableRow { depth, name: format!("… {} more", children.len() - CHILD_LIMIT), value: String::new(), kind: None, fold: Fold::Leaf, key });
+                    rows.push(VariableRow { depth, name: format!("… {} more", children.len() - CHILD_LIMIT), value: String::new(), kind: None, fold: Fold::Leaf, key, expression: None });
                 }
             }
             Some(Children::Failed(e)) => {
                 let mut key = path.clone();
                 key.push(String::new());
-                rows.push(VariableRow { depth, name: e.clone(), value: String::new(), kind: None, fold: Fold::Leaf, key });
+                rows.push(VariableRow { depth, name: e.clone(), value: String::new(), kind: None, fold: Fold::Leaf, key, expression: None });
             }
             Some(Children::Loading) | None => {}
         }
@@ -942,7 +989,7 @@ impl Debugger {
         let Some(pending) = m.get("request_seq").and_then(Value::as_i64).and_then(|s| self.pending.remove(&s)) else { return };
         let ok = m.get("success").and_then(Value::as_bool).unwrap_or(false);
         let body = m.get("body").cloned().unwrap_or(Value::Null);
-        let message = string(m, "message").unwrap_or_else(|| "Failed".into());
+        let message = if ok { String::new() } else { error_words(m) };
         match pending {
             Pending::Initialize => {
                 if !ok { return self.refused("initialize", &message) }
@@ -951,11 +998,10 @@ impl Debugger {
                 self.supported_filters = body.get("exceptionBreakpointFilters").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| {
                     Some((string(f, "filter")?, string(f, "label").unwrap_or_default()))
                 }).collect()).unwrap_or_default();
-                // Lenz starts the program itself: `launch` runs it without stopping at its first line.
-                if self.attached { self.request("attach", (self.adapter.attach)(), Pending::Launch) }
-                else { self.request("launch", (self.adapter.launch)(), Pending::Launch) }
+                let (command, arguments) = self.begin.clone();
+                self.request(command, arguments, Pending::Launch);
             }
-            Pending::Launch => if !ok { self.refused("launch", &message) },
+            Pending::Launch => if !ok { self.refused(self.begin.0, &message) },
             Pending::Breakpoints { path, version, sent } => {
                 let Some(entry) = self.breakpoints.get_mut(&path).filter(|e| e.version == version) else { return };
                 if !ok {
@@ -999,6 +1045,7 @@ impl Debugger {
                     name: string(f, "name").unwrap_or_default(),
                     path: f.get("source").and_then(|s| s.get("path")).and_then(Value::as_str).map(PathBuf::from),
                     line: f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
+                    subtle: f.get("presentationHint").and_then(Value::as_str) == Some("subtle"),
                 })));
                 self.total_frames = body.get("totalFrames").and_then(Value::as_u64).map(|n| n as usize).or(self.total_frames);
                 // The whole stack, as RubyMine shows it, up to FRAME_LIMIT frames.
@@ -1007,7 +1054,8 @@ impl Debugger {
                     self.request("stackTrace", json!({"threadId": thread, "startFrame": next, "levels": FRAME_PAGE}), Pending::StackTrace { generation, start: next, thread });
                 }
                 if start == 0 {
-                    if let Some(frame) = self.frames.first().map(|f| f.id) {
+                    self.selected = self.frames.iter().position(|f| !f.subtle).unwrap_or(0);
+                    if let Some(frame) = self.selected_frame().map(|f| f.id) {
                         self.request("scopes", json!({"frameId": frame}), Pending::Scopes { generation, frame });
                     }
                     self.evaluate_watches();
@@ -1039,6 +1087,7 @@ impl Debugger {
                         value: bounded(v.get("value").and_then(Value::as_str).unwrap_or_default()),
                         kind: string(v, "type").filter(|t| !t.is_empty()),
                         reference: v.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
+                        expression: string(v, "evaluateName").filter(|e| !e.is_empty()),
                     })).collect()).unwrap_or_default())
                 } else {
                     Children::Failed(message)
@@ -1122,7 +1171,7 @@ impl Debugger {
     }
 
     fn refused(&mut self, request: &str, message: &str) {
-        self.say(ConsoleKind::Error, &format!("{request} failed: {message}"));
+        self.say(ConsoleKind::Error, &format!("{request} failed ({}): {message}", self.adapter.name));
     }
 
     fn event(&mut self, m: &Value) {
@@ -1176,7 +1225,11 @@ impl Debugger {
                 self.exit_code = body.get("exitCode").and_then(Value::as_i64);
                 self.changed();
             }
-            "terminated" => self.ended(),
+            "terminated" => {
+                let told = self.pending.values().any(|p| matches!(p, Pending::Disconnect));
+                if self.adapter.lingers && !told { self.disconnect(false) }
+                self.ended();
+            }
             _ => {}
         }
     }

@@ -11,6 +11,23 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::test_results::Extent;
+
+pub(crate) mod go;
+
+/// A test run whose own text says its results: the terminal's thread turns it into the lines of `file` ([`go::GoText`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tap {
+    pub file: PathBuf,
+    /// The folder the run starts in.
+    pub cwd: PathBuf,
+    /// Its module's folder and name.
+    pub home: PathBuf,
+    pub module: String,
+    /// The folder of the only package it tests; else each package's results wait for the line that names it.
+    pub package: Option<PathBuf>,
+}
+
 const REPORTER: &str = include_str!("test_report/lenz_test_reporter.rb");
 /// A longer line (the reporter bounds each value to 8 MiB) is skipped and counted.
 const LINE_LIMIT: usize = 20 << 20;
@@ -71,6 +88,11 @@ pub(crate) struct Example {
     /// The project file read during the example whose JSON equals the expected value.
     #[serde(default)]
     pub(crate) fixture: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) extent: Extent,
+    /// For what kept a package from running: a file of its, where the error may be another's.
+    #[serde(default)]
+    pub(crate) package: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

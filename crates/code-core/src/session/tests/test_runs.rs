@@ -37,7 +37,7 @@ fn a_test_run_leaves_the_keys_with_the_agent() {
     fake_rspec(&root);
     let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
     s.state.settings.ai_features = true;
-    s.run_agent(crate::terminal::Program { program: "/bin/cat".into(), args: vec![], env: vec![], cwd: root, label: "Claude Code".into() }, "claude");
+    s.run_agent(crate::terminal::Program { program: "/bin/cat".into(), args: vec![], env: vec![], cwd: root, label: "Claude Code".into(), tap: None }, "claude");
     s.dispatch(Command::RunTests(RunScope::Line(2)));
     let terminal = s.state().terminal();
     assert!(terminal.view(Panel::Run).shown() && terminal.view(Panel::Agents).focused(), "the run shows in the Run panel");
@@ -680,10 +680,10 @@ fn a_file_lenz_cannot_test_says_so_without_naming_a_language() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("proj");
     std::fs::create_dir_all(&root).unwrap();
-    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("main.go", "package main\n\nfunc main() {}\n")], "app/x.rb");
+    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.py", "def x(): pass\n")], "app/x.rb");
     assert_eq!((s.disabled(CommandId::RunTestAtCaret), s.disabled(CommandId::RunTestsInFile)), (Some("No tests in this file"), None));
-    s.dispatch(Command::OpenRetained(root.join("main.go")));
-    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "main.go") && s.state().current_source().is_some());
+    s.dispatch(Command::OpenRetained(root.join("x.py")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.py") && s.state().current_source().is_some());
     for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::DebugTestAtCaret] { assert_eq!(s.disabled(id), Some("Lenz has no test runner for this kind of file yet"), "{id:?}") }
     assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
@@ -881,13 +881,17 @@ fn stand_in(path: &Path, log: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// `providers.ruby-lsp` given `env` in the session's settings file, read again as after a restart.
 fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
+    provider_env(s, dir, "ruby-lsp", env);
+}
+
+/// The language server `id` given `env` in the session's settings file, read again as after a restart.
+pub(super) fn provider_env(s: &mut Session, dir: &Path, id: &str, env: serde_json::Value) {
     let providers = dir.join("config/lenz-code/providers.json");
     let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&providers).unwrap()).unwrap();
-    settings["providers"]["ruby-lsp"]["env"] = env;
+    settings["providers"][id]["env"] = env;
     std::fs::write(providers, settings.to_string()).unwrap();
-    s.state.semantics.reload_runtime("ruby-lsp");
+    s.state.semantics.reload_runtime(id);
 }
 
 const UNIT: &str = "require \"minitest/autorun\"\n\nclass CalcTest < Minitest::Test\n  def test_adds\n    assert_equal 2, 1 + 1\n  end\nend\n";

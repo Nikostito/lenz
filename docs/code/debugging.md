@@ -8,6 +8,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | Language | Configurations | Tests from the editor | Debugger |
 | --- | --- | --- | --- |
 | [Ruby](#ruby) | Rails server and console, Rake, Ruby scripts, RSpec, Minitest | [RSpec, Minitest](testing.md) | the `debug` gem |
+| [Go](#go) | Programs (`go run`), tests (`go test`) | [`go test`](testing.md#go) | Delve |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -15,8 +16,8 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 ## Run Configurations
 
 **Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
-Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console), and the list ends
-with the open file, when Lenz can run its kind (also **Run Current File** / **Debug Current File**).
+Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's
+programs and tests), and the list ends with the open file, when Lenz can run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
 configurations to choose another, each with its kind's icon, then **Edit Run Configurations…**), **▶ Run** and
@@ -53,15 +54,15 @@ Alt+O (the file).
 ### Several projects in one folder
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
-`Gemfile`, `gems.rb` or `bin/rails` for Ruby), in the project's file list, so ignored folders are left out. What one in
-a subfolder offers carries the folder's name, `backend: Rails server`, and runs from there with that project's bundle;
+`Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go), in the project's file list, so ignored folders are left out. What one in
+a subfolder offers carries the folder's name, `backend: Rails server`, and runs from there;
 at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
 
 ### Compound
 
 A **Compound** starts several of the project's configurations together: a Rails server and the front end's dev server,
-say. It has no program of its own. In the dialog its field **Configurations** lists the project's programs, those Lenz
+or a Go service, say. It has no program of its own. In the dialog its field **Configurations** lists the project's programs, those Lenz
 found included: a click or Space ticks one, Up and Down go through them. A found one is written to the file when it is
 ticked, since a compound names configurations of the file. Renaming a configuration renames it in the compounds that
 list it; deleting one leaves its name there, marked as missing.
@@ -105,6 +106,8 @@ configurations = ["API", "web"]
 | `rake` | `task`, `environment`, `ruby_args` |
 | `ruby` | `script`, `ruby_args` |
 | `rspec`, `minitest` | `path`, `test`, `environment`, `ruby_args` |
+| `go` | `package`, `build_args` |
+| `go-test` | `package`, `test`, `build_args` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -116,7 +119,7 @@ save, delete or import in the dialog.
 ### Where a program runs
 
 The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
-settings give (Ruby's: `providers.ruby-lsp`). Each configuration has its own tab, which its next run takes again.
+settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -173,15 +176,16 @@ message gets no such breakpoint: it shows as not set and says why. **Enable / Di
 in place without sending it. **Show Debugger** lists every breakpoint (with no debug session too); Enter on one opens
 its line.
 
-**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised.
+**Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised. Go has no such choice: it always
+stops at a [panic that ends the program](#delve).
 
 ## Debugging
 
 ![Lenz Code in a dark theme, paused in a Ruby program: the tool window bar at the left edge, the stopped line tinted with the accent and the values its lines name after their text, and below it the Debug window with its heading and icon toolbar, the tabs Threads & Variables, Console, Breakpoints and Output, the thread and its whole stack beside the evaluate line and the local variables](../images/code-debugger.png)
 
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
-runner's own command under the debugger and still records the test's result). A **Command** is debugged as the
-project's language; where Lenz has no debugger for it, Debug is off and says why. A command of another language (`npm`
+runner's own command under the debugger and still records the test's result). A **Command** is debugged as a Ruby
+program in a project with Ruby; elsewhere Debug is off for it and says why. A command of another language (`npm`
 beside a Rails app) runs all the same, but its session stays at *Starting…* until Lenz gives up after two minutes: Run
 it instead. The program starts in the **Run**
 panel, apart from your own terminals; Lenz connects and the program runs until a breakpoint. Then:
@@ -193,7 +197,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   step*, *Paused on an exception: …*, *Running*, *Ended (exit code 0)*), after a dot in the desktop app that says the
   same by its colour. On the left the thread shown (Enter or a
   click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method first and
-  its place dimmed after it (a gem's name before its file: `actionpack · rendering.rb:199`; Ruby's own `ruby · …`),
+  its place dimmed after it (a library's name before its file: `actionpack · rendering.rb:199`, `chi · mux.go:71`),
   frames outside the project dimmed whole (Enter or a click on one shows its variables and opens its line), and beside
   them the variables. A row of tabs under the heading switches the window: **Threads & Variables** (the frames and the
   variables), **Console**, **Breakpoints** and **Output**, the program's own terminal (the Rails log, and the place
@@ -224,8 +228,8 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
 - resting the pointer on a variable shows its value and type in a popup, also with Documentation on Hover off, and
   **Quick Documentation** (Ctrl+Q in the desktop app, the command menu in a terminal) does the same at the caret.
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
-  method name keeps its documentation (use Evaluate Expression… to call one). A value shows as its `inspect`, as in
-  the variables view: an ActiveRecord relation runs its query to show its records;
+  method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view:
+  a Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it;
 - the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
   and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
   **Watch…**; **View Breakpoints** and **Mute Breakpoints**. Resting the pointer on one names it and its key, or why it
@@ -336,6 +340,64 @@ folder. `$PROJECT_DIR$`, `$MODULE_DIR$` and `$USER_HOME$` are expanded and paths
 Templates and temporary configurations are left out; the status bar names each one left out and why (remote debugging:
 use Attach to Debugger…; a type with no Lenz counterpart; a working folder outside the project; a name the file has
 already). Importing again adds only new names.
+
+## Go
+
+A folder with a `go.mod` offers its programs (the `main.go` beside it, and each in `cmd/`) and **go test** for all its
+tests. A **Go program** has a Package (its list holds the programs in `cmd/`), Program arguments, Environment variables,
+Go arguments (for `go` itself: `-race`, `-tags=e2e`) and a Working directory; **go test** has a Package (every one when
+empty), a Test name (`TestTotal`, or a pattern as `-run` takes it) and Test arguments, which go to the tests after
+`-args`:
+
+```toml
+[[configuration]]
+name = "API"
+kind = "go"
+cwd = "api"                      # the module's folder, or one inside it
+package = "./cmd/api"
+args = ["--port", "8080"]
+build_args = ["-race"]
+
+[[configuration]]
+name = "Store tests"
+kind = "go-test"
+cwd = "api"
+package = "./store"              # "./..." (all of them) when left out
+test = "TestTotal"
+```
+
+**Run Current File** runs the package of the open file, since a program may need the others in its folder; a file with
+`//go:build ignore`, or in no module, runs alone. Only a file of `package main` can be run; a test file's tests have
+[their own buttons](testing.md#go).
+
+Programs run with the `go` that gopls uses (`PATH` in the environment of `providers.gopls`), so an editor opened from
+the Dock or a desktop launcher finds it too; the message at the start names it.
+
+### Delve
+
+Debugging uses [Delve](https://github.com/go-delve/delve) (`dlv`), Go's own debugger, which you install once:
+
+```sh
+go install github.com/go-delve/delve/cmd/dlv@latest
+```
+
+Lenz looks for it on that `PATH`, then where `go install` puts programs (`GOBIN`, `GOPATH/bin`, `~/go/bin`), and Debug
+says how to install it when there is none. Delve builds the program without optimizations, into Lenz's private folder,
+starts it and waits for Lenz; the build's messages and the program's output are in the Output tab. A first build can
+take minutes, and Stop ends it.
+
+- A program stops by itself at a **panic** that ends it and at a fatal error, with the stack that led there. A panic the
+  program recovers from does not stop it: set a breakpoint in the deferred function for that. Mute Breakpoints lets it
+  run past these stops too.
+- The list of threads shows **goroutines**, those of Go's own runtime left out.
+- **Evaluate** reads variables, fields, indexes and `len(x)`; `call f(x)` runs a function of the program, and Delve says
+  what it cannot call.
+- **Tests** are debugged one package at a time: a configuration of `./...` runs, and Debug says to name a package. The
+  time limit of `go test` does not count while debugging.
+- Each release of Delve supports some Go versions; with another it says so in the Output tab. Tested: Go 1.27 with
+  Delve 1.28.
+- A project opened through a linked folder works: Lenz gives Go the folder's real name.
+- Not yet: attaching to a running Go program, and debugging a Command in a project without Ruby.
 
 ## Limits
 

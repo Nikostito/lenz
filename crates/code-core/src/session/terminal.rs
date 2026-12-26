@@ -622,7 +622,7 @@ impl Session {
         let result = std::thread::Builder::new()
             .name(format!("terminal-start-{}", id.0))
             .spawn(move || {
-                let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() });
+                let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new(), tap: None });
                 // A shell and an agent find this window; a test run or another program is not told of it.
                 #[cfg(all(feature = "ai", unix))]
                 let (env, args) = door.map(|door| (door.env(), agent.map(|agent| door.args(agent)).unwrap_or_default())).unwrap_or_default();
@@ -1156,6 +1156,7 @@ mod tests {
             env: vec![("LENZ_RUN".into(), "env-reached".into())],
             cwd: dir.into(),
             label: label.into(),
+            tap: None,
         }
     }
     fn tab(s: &Session, id: Id) -> &terminal::Tab {

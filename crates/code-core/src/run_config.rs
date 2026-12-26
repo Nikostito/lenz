@@ -19,12 +19,14 @@ use crate::test_run::Plan;
 mod debuggers;
 mod find;
 mod frameworks;
+pub mod go;
 pub mod ruby;
 pub mod rubymine;
 
-pub use debuggers::{Debugger, debugged, for_file, for_kind, undebuggable, unused};
+pub use debuggers::{Debugger, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
 pub use find::{Found, SUBPROJECTS, find};
-pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Field, Framework, GROUPS, Group, Icon, Input, Kind, NAME, Part, Place, Tests, framework, frameworks, runs_tests, test_framework};
+pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Field, Framework, GROUPS, Group, Icon, Input, Kind, NAME, NewTests, OpenFile, Part, Place, Source, Tests, framework, frameworks, runs_tests, same_language, swept_framework, test_framework, test_path};
+pub(crate) use frameworks::new_tests;
 pub use ruby::{Debuggable, debuggable};
 
 /// The project file of hand-written configurations.
@@ -40,7 +42,7 @@ pub enum Origin {
     /// Written in [`FILE`].
     #[default]
     File,
-    /// The Ruby file open in the editor, run as a script.
+    /// The file open in the editor.
     CurrentFile,
 }
 
@@ -143,26 +145,32 @@ pub fn all(root: &Path, found: &Found) -> (Contents, Option<String>) {
     (list, error)
 }
 
-/// Whether a language of the table runs `file` (Run Current File), by its name.
-pub(crate) fn opens(file: &Path) -> bool {
-    file.to_str().is_some_and(|f| GROUPS.iter().any(|g| (g.open_file)(f).is_some()))
+/// Why Lenz does not run `file` by itself (Run Current File), `text` being the start of it; nothing is read from disk.
+pub(crate) fn unopened(file: &Path, text: &str) -> Option<&'static str> {
+    let file = OpenFile { path: file.to_str().unwrap_or_default(), text, manifest: true };
+    GROUPS.iter().find_map(|g| (g.open_file)(&file)).map_or(Some(NOT_RUN), Result::err)
 }
 
-/// The configuration that runs `file` (Run or Debug Current File), from the folder of its own project.
-pub fn open_file(root: &Path, file: &Path) -> Option<Configuration> {
-    let text = |p: &Path| p.to_string_lossy().into_owned();
+/// The configuration that runs `file` (Run or Debug Current File), `text` being the start of it, from the folder of its own
+/// project; or why Lenz does not run it by itself.
+pub fn open_file(root: &Path, file: &Path, text: &str) -> Result<Configuration, &'static str> {
+    let path = |p: &Path| p.to_string_lossy().into_owned();
     GROUPS.iter().find_map(|g| {
-        let home = file.parent().and_then(|d| nearest(d, root, |d| g.manifests.iter().any(|m| d.join(m).is_file()))).unwrap_or_else(|| root.to_path_buf());
-        let c = (g.open_file)(&text(file.strip_prefix(&home).unwrap_or(file)))?;
-        let cwd = home.strip_prefix(root).ok().map(text).filter(|d| !d.is_empty());
-        Some(Configuration { name: format!("{}: {}", g.name, text(file.strip_prefix(root).unwrap_or(file))), cwd, origin: Origin::CurrentFile, ..c })
-    })
+        let home = file.parent().and_then(|d| nearest(d, root, |d| g.manifests.iter().any(|m| d.join(m).is_file())));
+        let manifest = home.is_some();
+        let home = home.unwrap_or_else(|| root.to_path_buf());
+        let c = match (g.open_file)(&OpenFile { path: &path(file.strip_prefix(&home).unwrap_or(file)), text, manifest })? { Ok(c) => c, Err(why) => return Some(Err(why)) };
+        let cwd = home.strip_prefix(root).ok().map(path).filter(|d| !d.is_empty());
+        Some(Ok(Configuration { name: format!("{}: {}", g.name, path(file.strip_prefix(root).unwrap_or(file))), cwd, origin: Origin::CurrentFile, ..c }))
+    }).unwrap_or(Err(NOT_RUN))
 }
+
+const NOT_RUN: &str = "Lenz cannot run this kind of file yet";
 
 /// The environment `kind` runs in: its language's. What belongs to no language takes that of the first one the project has.
 pub(crate) fn env(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings) -> Vec<(String, String)> {
     let own = frameworks::group_of(kind).filter(|g| !g.manifests.is_empty());
-    own.or_else(|| GROUPS.iter().copied().find(|g| found.has(g))).map(|g| (g.env)(settings)).unwrap_or_default()
+    own.or_else(|| GROUPS.iter().copied().find(|g| found.has(g))).map(|g| g.env(settings)).unwrap_or_default()
 }
 
 #[derive(serde::Deserialize)]
@@ -493,10 +501,11 @@ pub fn plan(c: &Configuration, root: &Path, env: &[(String, String)]) -> Result<
     if !cwd.is_dir() { return Err(format!("“{}”: its folder {} does not exist", c.name, cwd.display())) }
     let mut plan = (c.kind.plan)(c, &Place { root: root.to_path_buf(), cwd, env: env.to_vec() })?;
     plan.args.extend(c.args.iter().map(OsString::from));
+    if let Some(b) = &mut plan.build { b.args.extend(c.args.iter().map(OsString::from)) }
     plan.env.extend(c.env.iter().map(|(k, v)| (k.into(), v.into())));
-    // The provider's Ruby, unless the configuration's own `PATH` finds the programs.
-    plan.ruby = crate::semantics::provider::path_in(env).filter(|_| !c.env.iter().any(|(k, _)| k == "PATH"))
-        .and_then(|path| crate::semantics::provider::find_executable(Path::new("ruby"), Some(path)));
+    // The provider's own program, unless the configuration's own `PATH` finds the programs.
+    let own = frameworks::group_of(c.kind).filter(|g| g.tool.is_some());
+    plan.from = if c.env.iter().any(|(k, _)| k == "PATH") { None } else { own.map_or_else(|| GROUPS.iter().find_map(|g| g.from(env)), |g| g.from(env)) };
     Ok(plan)
 }
 
@@ -548,7 +557,7 @@ impl Place {
 
     /// `program` with `args`, started here for `c`.
     fn starts(&self, c: &Configuration, program: OsString, args: Vec<OsString>) -> Plan {
-        Plan { cwd: self.cwd.clone(), program, args, env: self.env.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), ruby: None }
+        Plan { cwd: self.cwd.clone(), program, args, env: self.env.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None }
     }
 }
 
@@ -580,7 +589,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);
@@ -664,10 +673,10 @@ mod tests {
 
     #[test]
     fn an_entry_this_lenz_cannot_use_is_listed_with_its_reason_and_kept_as_written() {
-        let text = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"  # theirs\n\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n[[configuration]]\nname = \"Typo\"\nkind = \"rake\"\ntaks = \"x\"\n";
+        let text = "[[configuration]]\nname = \"API\"\nkind = \"zig\"\npackage = \"./cmd/api\"  # theirs\n\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n[[configuration]]\nname = \"Typo\"\nkind = \"rake\"\ntaks = \"x\"\n";
         let c = parse(text).unwrap();
         assert_eq!(c.configurations.iter().map(|c| &*c.name).collect::<Vec<_>>(), ["Seed"]);
-        assert_eq!(c.broken.iter().map(|b| (&*b.name, &*b.why)).collect::<Vec<_>>(), [("API", "Lenz does not know the kind “go”"), ("Typo", "“taks” is not a field of Rake task")]);
+        assert_eq!(c.broken.iter().map(|b| (&*b.name, &*b.why)).collect::<Vec<_>>(), [("API", "Lenz does not know the kind “zig”"), ("Typo", "“taks” is not a field of Rake task")]);
         let seed = Configuration::new("Seed", &ruby::RAKE).with("task", Value::Text("db:reset".into()));
         assert_eq!(edited(text, Some("Seed"), Some(&seed)).unwrap(), text.replace("db:seed", "db:reset"), "the others stay byte for byte");
         // Written through `save` and `add`, removed by its name, and its name is taken.
@@ -708,9 +717,9 @@ mod tests {
         assert_eq!((p.program.to_string_lossy().into_owned(), strings(&p.args)), ("bundle".into(), vec!["exec".into(), "rake".into(), "db:seed".into(), "X=1".into()]));
         assert_eq!(p.env.last().unwrap(), &("A".into(), "b".into()));
         std::fs::write(root.join("script.rb"), "puts 1\n").unwrap();
-        let script = plan(&open_file(root, &root.join("script.rb")).unwrap(), root, &[]).unwrap();
+        let script = plan(&open_file(root, &root.join("script.rb"), "").unwrap(), root, &[]).unwrap();
         assert_eq!(strings(&script.args), ["exec", "ruby", &root.join("script.rb").to_string_lossy()]);
-        assert!(plan(&open_file(root, &root.join("gone.rb")).unwrap(), root, &[]).unwrap_err().contains("does not exist"));
+        assert!(plan(&open_file(root, &root.join("gone.rb"), "").unwrap(), root, &[]).unwrap_err().contains("does not exist"));
         let mut elsewhere = find(root, []).configurations[0].clone();
         elsewhere.cwd = Some("missing".into());
         assert!(plan(&elsewhere, root, &[]).is_err());
@@ -816,9 +825,9 @@ mod tests {
         put(d.path(), "bin/ruby", true);
         let path = d.path().join("bin").to_string_lossy().into_owned();
         let command = Configuration::new("C", &COMMAND).with("program", text("true"));
-        assert_eq!(plan(&command, d.path(), &[("PATH".into(), path.clone())]).unwrap().ruby, Some(d.path().join("bin/ruby")));
+        assert_eq!(plan(&command, d.path(), &[("PATH".into(), path.clone())]).unwrap().from, Some(format!("Ruby from providers.ruby-lsp: {path}/ruby")));
         let own = Configuration { env: vec![("PATH".into(), path)], ..command };
-        assert_eq!(plan(&own, d.path(), &[]).unwrap().ruby, None);
+        assert_eq!(plan(&own, d.path(), &[]).unwrap().from, None);
     }
 
     #[test]
@@ -838,7 +847,7 @@ mod tests {
         // Outside a bundle, the rdbg on PATH.
         let plain = tempfile::tempdir().unwrap();
         std::fs::write(plain.path().join("a.rb"), "").unwrap();
-        let p = plan(&open_file(plain.path(), &plain.path().join("a.rb")).unwrap(), plain.path(), &[]).unwrap();
+        let p = plan(&open_file(plain.path(), &plain.path().join("a.rb"), "").unwrap(), plain.path(), &[]).unwrap();
         put(plain.path(), "bin/rdbg", true);
         let found = Plan { env: vec![("PATH".into(), plain.path().join("bin").into())], ..p.clone() };
         assert_eq!((ruby::RDBG.start)(found, plain.path(), Path::new("/s")).unwrap().program, OsString::from("rdbg"));

@@ -117,11 +117,17 @@ impl Choice {
     }
 }
 
-/// The + menu's rows where `room` rows fit, the choice `at` among them: a choice's index, or a heading.
-pub fn menu_rows(choices: &[Choice], at: usize, room: usize) -> Vec<Result<usize, &'static str>> {
+/// The first row in view of a list of `total` where `room` rows fit: `top`, where the wheel put it, or else row `at` is
+/// among them.
+pub fn first_row(at: usize, top: Option<usize>, total: usize, room: usize) -> usize {
+    top.unwrap_or((at + 1).saturating_sub(room)).min(total.saturating_sub(room))
+}
+
+/// The + menu's rows, each a choice's index or a heading, and the [`first_row`] in view for the choice `at`.
+pub fn menu_rows(choices: &[Choice], at: usize, top: Option<usize>, room: usize) -> (Vec<Result<usize, &'static str>>, usize) {
     let rows: Vec<_> = choices.iter().enumerate().flat_map(|(i, c)| c.heading.map(Err).into_iter().chain([Ok(i)])).collect();
-    let end = rows.iter().position(|r| *r == Ok(at)).map_or(0, |p| p + 1);
-    rows.into_iter().skip(end.saturating_sub(room)).take(room).collect()
+    let first = first_row(rows.iter().position(|r| *r == Ok(at)).unwrap_or(0), top, rows.len(), room);
+    (rows, first)
 }
 
 /// What the dialog's buttons do.
@@ -419,7 +425,10 @@ impl RunDialog {
 
     /// The + menu: what was found in this project, then each language's frameworks.
     pub fn choices(&self) -> Vec<Choice> {
-        let found = self.found.configurations.iter().map(|c| (c.kind, c.cwd.clone())).collect();
+        let mut found: Vec<(Kind, Option<String>)> = Vec::new();
+        for c in &self.found.configurations {
+            if !found.iter().any(|(kind, folder)| *kind == c.kind && *folder == c.cwd) { found.push((c.kind, c.cwd.clone())) }
+        }
         let groups = run_config::GROUPS.iter().map(|g| (g.name, g.frameworks.iter().map(|&k| (k, None)).collect()));
         std::iter::once(("In this project", found)).chain(groups)
             .flat_map(|(name, kinds): (_, Vec<_>)| kinds.into_iter().enumerate().map(move |(i, (kind, folder))| Choice { heading: (i == 0).then_some(name), kind, folder })).collect()

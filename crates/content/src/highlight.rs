@@ -52,8 +52,10 @@ mod markdown;
 mod json;
 mod xml;
 mod yaml_erb;
+mod go_tests;
 mod ruby_tests;
 
+pub use go_tests::test_prefix as go_test_prefix;
 pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
 
 /// YAML holding ERB tags (Rails' `config/*.yml`) as a YAML language server should read it: the same text with each
@@ -664,7 +666,11 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
     }
     parsed.offsets.push(parsed.spans.len());
     let folds = if want.folds { Some(syntax.folds(current)?) } else { None };
-    let tests = if want.tests && has_tests(lang) { Some(ruby_tests::find(text, &syntax.tree, current)?) } else { None };
+    let tests = match lang {
+        Language::Ruby if want.tests => Some(ruby_tests::find(text, &syntax.tree, current)?),
+        Language::Go if want.tests => Some(go_tests::find(text, &syntax.tree, current)?),
+        _ => None,
+    };
     let declarations = match tags {
         Some(tags) => Some(declarations_in(tags, lang, text, &syntax.tree, current)?),
         None => None,
@@ -1263,9 +1269,9 @@ struct Tags {
 }
 
 /// Whether [`declarations_while`] supports `lang`.
-/// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's RSpec and Minitest.
+/// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's RSpec and Minitest, and Go's.
 pub fn has_tests(lang: Language) -> bool {
-    lang == Language::Ruby
+    matches!(lang, Language::Ruby | Language::Go)
 }
 
 /// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.

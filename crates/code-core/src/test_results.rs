@@ -1,8 +1,9 @@
-//! The results of Ruby test runs, for the gutter marks, Show Difference, Next Failure and the Test Results list.
+//! The results of test runs, for the gutter marks, Show Difference, Next Failure and the Test Results list.
 //!
 //! Results are kept per file by test name, so a mark stays on its test while the file is edited, and a later run of
 //! one test replaces only that test's result. They last until Lenz exits; closing a file keeps them.
 
+use crate::run_config::{Tests, ruby::RSPEC_TESTS, test_framework};
 use crate::test_items::{TabTests, Test};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -130,6 +131,22 @@ pub struct Entry {
     pub frames: Vec<Frame>,
     pub duration: f64,
     pub run: u64,
+    pub extent: Extent,
+    /// For what kept a package from running: a file of its, which runs it again.
+    pub package: Option<PathBuf>,
+}
+
+/// What a result is of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Extent {
+    /// One test.
+    #[default]
+    Test,
+    /// A test with tests of its own, which have their results: it adds none to the counts, and is no failure beside theirs.
+    Outer,
+    /// No test: what kept a whole package from running its tests. The next run forgets it.
+    Package,
 }
 
 impl Entry {
@@ -204,9 +221,19 @@ pub struct TestResults {
     revision: u64,
 }
 
-/// Whether `name` is `prefix` or one of its tests (`Post` holds `Post saves`, `PostTest` holds `PostTest#test_a`).
-pub(crate) fn within(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '#', ':', '.']))
+/// Whether `name` is `prefix` or one of its tests, which `apart` ([`Tests::apart`]) stands between (`Post` holds `Post
+/// saves`, `PostTest` holds `PostTest#test_a`).
+pub(crate) fn within(name: &str, prefix: &str, apart: &[char]) -> bool {
+    name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(apart))
+}
+
+/// How the framework of `file`'s tests names them: Ruby's way where its name does not say (an example written elsewhere).
+pub(crate) fn naming(file: &Path) -> &'static Tests {
+    file.to_str().and_then(test_framework).and_then(|k| k.tests).unwrap_or(&RSPEC_TESTS)
+}
+
+fn apart(file: &Path) -> &'static [char] {
+    naming(file).apart
 }
 
 impl TestResults {
@@ -221,12 +248,13 @@ impl TestResults {
 
     /// A run starts: the results it will replace are dropped and its targets show as running.
     pub(crate) fn start(&mut self, run: u64, targets: Vec<(PathBuf, Option<String>)>) {
+        for results in self.files.values_mut() { results.entries.retain(|e| e.extent != Extent::Package) }
         let mut running: HashMap<PathBuf, Vec<Option<String>>> = HashMap::new();
         for (file, name) in targets {
             let results = self.files.entry(file.clone()).or_default();
             match &name {
                 None => results.entries.clear(),
-                Some(name) => results.entries.retain(|e| !within(&e.name, name)),
+                Some(name) => results.entries.retain(|e| !within(&e.name, name, apart(&file))),
             }
             results.modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
             results.stale = false;
@@ -239,7 +267,7 @@ impl TestResults {
     }
 
     pub(crate) fn record(&mut self, file: PathBuf, entry: Entry) {
-        if entry.outcome.failed() && entry.run == self.last {
+        if entry.outcome.failed() && entry.extent != Extent::Outer && entry.run == self.last {
             self.failures.push((file.clone(), entry.name.clone()));
         }
         let entries = &mut self.files.entry(file).or_default().entries;
@@ -299,18 +327,19 @@ impl TestResults {
     /// The result of `test` in `file`: its own entry (by name, else by the line it ran on when the reporter's name
     /// differs), or for a group what its tests add up to.
     pub fn entry(&self, file: &Path, test: &Test<'_>) -> Option<&Entry> {
-        entry_in(self.entries(file), test)
+        entry_in(self.entries(file), test, naming(file).exact)
     }
 
     /// The mark of `test` in `file`.
     pub fn mark(&self, file: &Path, test: &Test<'_>) -> Mark {
-        self.mark_in(file, self.entries(file), test)
+        self.mark_in(file, naming(file), self.entries(file), test)
     }
 
-    /// [`TestResults::mark`] of `test` with `file`'s `entries`, looked up once for all a view's controls.
-    fn mark_in(&self, file: &Path, entries: &[Entry], test: &Test<'_>) -> Mark {
+    /// [`TestResults::mark`] of `test` with `file`'s `naming` and `entries`, looked up once for all a view's controls.
+    fn mark_in(&self, file: &Path, naming: &Tests, entries: &[Entry], test: &Test<'_>) -> Mark {
+        let within = |name, prefix| within(name, prefix, naming.apart);
         let name = test.item.name.as_str();
-        let entry = entry_in(entries, test);
+        let entry = entry_in(entries, test, naming.exact);
         if let Some(running) = &self.running {
             let targeted = running.targets.get(file).is_some_and(|names| names.iter().any(|target| target.as_deref().is_none_or(|t| within(name, t) || (test.is_group() && within(t, name)))));
             let done = entry.is_some_and(|e| e.run == running.run);
@@ -319,7 +348,9 @@ impl TestResults {
             }
         }
         if let Some(e) = entry {
-            return Mark::Ended(e.outcome);
+            // Its own tests may have run without the others, whose failures stay.
+            let failed = e.extent == Extent::Outer && entries.iter().any(|e| e.outcome.failed() && e.name != name && within(&e.name, name));
+            return Mark::Ended(if failed { Outcome::Failed } else { e.outcome });
         }
         if !test.is_group() { return Mark::NotRun; }
         let mut any = false;
@@ -337,12 +368,12 @@ impl TestResults {
 
     /// The run controls on lines `rows` of a tab showing `file` with `tests`.
     pub fn controls(&self, file: &Path, tests: &TabTests, rows: std::ops::Range<usize>) -> Vec<Control> {
-        let (stale, entries) = (self.stale(file), self.entries(file));
+        let (stale, naming, entries) = (self.stale(file), naming(file), self.entries(file));
         let mut out: Vec<Control> = Vec::new();
         for test in tests.starting_in(rows) {
             // One control per line: the outermost test's.
             if out.last().is_some_and(|c| c.line == test.first_line) { continue; }
-            out.push(Control { line: test.first_line, group: test.is_group(), mark: self.mark_in(file, entries, &test), stale });
+            out.push(Control { line: test.first_line, group: test.is_group(), mark: self.mark_in(file, naming, entries, &test), stale });
         }
         out
     }
@@ -362,11 +393,11 @@ impl TestResults {
     }
 }
 
-/// A test's own entry among its file's `entries`: by name, else by the line it ran on when the reporter's name
-/// differs (a group has no line of its own).
-fn entry_in<'e>(entries: &'e [Entry], test: &Test<'_>) -> Option<&'e Entry> {
+/// A test's own entry among its file's `entries`: by name, else, where that is not `exact`, by the line it ran on (a group
+/// has no line of its own).
+fn entry_in<'e>(entries: &'e [Entry], test: &Test<'_>, exact: bool) -> Option<&'e Entry> {
     entries.iter().find(|e| e.name == test.item.name)
-        .or_else(|| (!test.is_group()).then(|| entries.iter().find(|e| e.line as usize == test.first_line + 1)).flatten())
+        .or_else(|| (!exact && !test.is_group()).then(|| entries.iter().find(|e| e.line as usize == test.first_line + 1)).flatten())
 }
 
 #[cfg(test)]
@@ -379,7 +410,7 @@ mod tests {
         TabTests::new(Arc::new(items), 1)
     }
     fn entry(name: &str, line: u32, outcome: Outcome, run: u64) -> Entry {
-        Entry { name: name.into(), line, outcome, message: None, difference: None, frames: vec![], duration: 0.0, run }
+        Entry { name: name.into(), line, outcome, message: None, difference: None, frames: vec![], duration: 0.0, run, extent: Extent::Test, package: None }
     }
     fn marks(r: &TestResults, file: &Path, t: &TabTests) -> Vec<(usize, char)> {
         r.controls(file, t, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
@@ -439,8 +470,77 @@ mod tests {
 
     #[test]
     fn names_hold_their_tests_only_at_a_boundary() {
-        assert!(within("Post saves", "Post") && within("PostTest#test_a", "PostTest") && within("Post", "Post"));
-        assert!(!within("Postal saves", "Post"));
+        let ruby = apart(Path::new("/p/spec/post_spec.rb"));
+        assert!(within("Post saves", "Post", ruby) && within("PostTest#test_a", "PostTest", ruby) && within("Post", "Post", ruby));
+        assert!(!within("Postal saves", "Post", ruby) && !within("GET /users/1", "GET /users", ruby));
+        let go = apart(Path::new("/p/store/cart_test.go"));
+        assert!(within("TestTotal/two_prices", "TestTotal", go) && !within("TestTotals", "TestTotal", go) && !within("TestTotal/a.b", "TestTotal/a", go));
+    }
+
+    #[test]
+    fn ruby_groups_with_a_slash_keep_their_own_marks() {
+        let file = Path::new("/p/spec/api_spec.rb");
+        let t = tests("describe 'GET /users' do\n  it 'lists' do\n  end\nend\n\ndescribe 'GET /users/1' do\n  it 'shows' do\n  end\nend\n");
+        let mut r = TestResults::default();
+        r.start(1, vec![(file.into(), None)]);
+        r.record(file.into(), entry("GET /users lists", 2, Outcome::Passed, 1));
+        r.record(file.into(), entry("GET /users/1 shows", 7, Outcome::Failed, 1));
+        r.finish(1);
+        assert_eq!(marks(&r, file, &t), [(0, '✓'), (1, '✓'), (5, '✗'), (6, '✗')]);
+        r.start(2, vec![(file.into(), Some("GET /users".into()))]);
+        assert_eq!(marks(&r, file, &t), [(0, '●'), (1, '●'), (5, '✗'), (6, '✗')]);
+    }
+
+    const CART_TEST: &str = "package store\n\nfunc TestTotal(t *testing.T) {\n\tt.Run(\"empty\", func(t *testing.T) {})\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {})\n\t}\n}\n\nfunc TestTax(t *testing.T) {}\n";
+
+    fn go_tests() -> TabTests {
+        let items = parse_with(Language::Go, CART_TEST.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).unwrap();
+        TabTests::new(Arc::new(items), 1)
+    }
+
+    #[test]
+    fn a_test_with_its_own_tests_is_no_failure_beside_theirs() {
+        let (file, t) = (Path::new("/p/store/cart_test.go"), go_tests());
+        let mut r = TestResults::default();
+        r.start(1, vec![(file.into(), None)]);
+        r.record(file.into(), entry("TestTotal/empty", 3, Outcome::Passed, 1));
+        r.record(file.into(), entry("TestTotal/wrong", 3, Outcome::Failed, 1));
+        assert_eq!(marks(&r, file, &t), [(2, '●'), (3, '✓'), (9, '●')], "one in a loop is not the test it is in");
+        r.record(file.into(), Entry { extent: Extent::Outer, ..entry("TestTotal", 3, Outcome::Failed, 1) });
+        r.finish(1);
+        assert_eq!(marks(&r, file, &t), [(2, '✗'), (3, '✓'), (9, '▶')]);
+        assert_eq!(r.failures().map(|(_, e)| e.name.as_str()).collect::<Vec<_>>(), ["TestTotal/wrong"]);
+    }
+
+    #[test]
+    fn a_case_that_failed_still_marks_its_test_after_another_case_passed() {
+        let (file, t) = (Path::new("/p/store/cart_test.go"), go_tests());
+        let mut r = TestResults::default();
+        let outer = |outcome, run| Entry { extent: Extent::Outer, ..entry("TestTotal", 3, outcome, run) };
+        r.start(1, vec![(file.into(), None)]);
+        r.record(file.into(), entry("TestTotal/wrong", 3, Outcome::Failed, 1));
+        r.record(file.into(), outer(Outcome::Failed, 1));
+        // Go says that the outer test passed, since only this case of it ran.
+        r.start(2, vec![(file.into(), Some("TestTotal/empty".into()))]);
+        r.record(file.into(), entry("TestTotal/empty", 3, Outcome::Passed, 2));
+        r.record(file.into(), outer(Outcome::Passed, 2));
+        r.finish(2);
+        assert_eq!(marks(&r, file, &t), [(2, '✗'), (3, '✓'), (9, '▶')]);
+        r.start(3, vec![(file.into(), Some("TestTotal/wrong".into()))]);
+        r.record(file.into(), entry("TestTotal/wrong", 3, Outcome::Passed, 3));
+        r.record(file.into(), outer(Outcome::Passed, 3));
+        assert_eq!(marks(&r, file, &t), [(2, '✓'), (3, '✓'), (9, '▶')]);
+    }
+
+    #[test]
+    fn a_packages_own_error_goes_with_the_next_run() {
+        let (test, source) = (Path::new("/p/store/cart_test.go"), Path::new("/p/store/cart.go"));
+        let mut r = TestResults::default();
+        r.start(1, vec![(test.into(), None)]);
+        r.record(source.into(), Entry { extent: Extent::Package, ..entry("store: does not compile", 3, Outcome::Error, 1) });
+        assert_eq!(r.failures().count(), 1);
+        r.start(2, vec![(test.into(), None)]);
+        assert!(r.entries(source).is_empty());
     }
 
     #[test]

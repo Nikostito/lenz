@@ -1,6 +1,6 @@
-# Running Ruby tests
+# Running tests
 
-Lenz Code runs RSpec and Minitest tests from the editor, in both the desktop and the terminal editor. A run
+Lenz Code runs Ruby's RSpec and Minitest tests and [Go's tests](#go) from the editor, in both the desktop and the terminal editor. A run
 control sits in the gutter next to every test, the run happens in its own terminal tab, and when a test fails
 because two values differ, **Show Test Difference** opens them side by side in Lenz Diff.
 
@@ -26,10 +26,10 @@ holding every test of the file runs the whole file, and Rails runs the lines of 
 
 Right-clicking inside a test offers **Run Test at Caret**, **Run Tests in File** and **Run Tests in Directory** at the
 top of the text menu (the tab menu offers the last two for a project file). The explorer's row menu has **Run Tests**:
-a test file runs whole, a Ruby source file runs its test, as Go to Test finds it, and a folder runs every test file in
+a test file runs whole, a source file runs its test, as Go to Test finds it, and a folder runs every test file in
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
-Lenz recognises:
+Lenz recognises (Go's are [below](#go)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
   `example` / `scenario` / `its` examples, with their `x` and `f` forms. `shared_examples` bodies get no control.
@@ -47,7 +47,7 @@ Everything is in the **Run** menu and the command menu (F10 in the terminal edit
 | Command | IntelliJ preset | What it does |
 | --- | --- | --- |
 | Run Test at Caret | Ctrl+Shift+F10 | Runs the innermost test around the caret |
-| Run Tests in File | | Runs the whole file; in a Ruby source file, its test (as Go to Test finds it) |
+| Run Tests in File | | Runs the whole file; in a source file, its test (as Go to Test finds it) |
 | Run Tests in Directory | | Every test file in the open file's folder and the folders inside it |
 | Run Tests (explorer) | | The same for the file or folder highlighted in the explorer |
 | Rerun Last Test Run | Shift+F10 | Runs the same targets again |
@@ -68,7 +68,7 @@ skipped) and passes them to one command, named `RSpec: spec/models (12 files)` i
 same files again. A folder with no tests says so, an unsaved test file in it is refused like a file's, and so is a
 folder whose paths would pass 256 KiB of arguments.
 
-Files of another runner or of another project (a nested `Gemfile`, an engine) cannot share a command: each group runs
+Files of another runner or of another project (a nested `Gemfile` or `go.mod`, an engine) cannot share a command: each group runs
 by its own, one after the other, the largest first, for a folder and for the changes commands. It is one run: every
 file shows as running from the start, the failures are one list, each group has its own tab in the Run window, and a
 last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that cannot start does not hold the next.
@@ -81,7 +81,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec or Minitest is a test run too: started from the top
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest or `go test` is a test run too: started from the top
 bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and Show Test Difference.
 It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program repeat
 them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved edits
@@ -89,7 +89,7 @@ is refused like a file's run.
 
 ## How a run starts
 
-The run's folder is the nearest folder above the test holding a `Gemfile` or `gems.rb` (inside the open folder); without one,
+In Ruby (Go's is [below](#how-a-go-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or `gems.rb` (inside the open folder); without one,
 the folder holding `spec/` or `test/`. Lenz starts the program directly in a terminal tab named **Tests** (no
 shell, so nothing is quoted or expanded), and the keyboard stays in the editor.
 
@@ -136,6 +136,44 @@ Values are bounded at 8 MiB each and a run's report at 64 MiB; a cut value is sa
 
 Results last until Lenz exits; closing a file keeps them. Running one test replaces only that test's result.
 
+## Go
+
+A `_test.go` file has a control beside every `Test…`, `Fuzz…` and `Example…` function, and beside each `t.Run` whose
+name is written out (`t.Run("two prices", …)`), nested ones too. An example without an `// Output:` comment has none: Go
+compiles it and never runs it. Subtests whose names the program makes (a table's rows) have no control before a run;
+their results are in Show Test Results. That list gives every subtest the line of the test it belongs to.
+
+- **Run Tests in File** runs only that file's tests; a folder, or the changes commands, run whole packages, as Go does.
+  Like `./...`, they leave out `testdata` and names that begin with `_` or `.`; a test there runs by its own button.
+- A test with subtests counts as its subtests, and the mark beside it is what they add up to.
+- A test run by its button always runs (`-count=1`), so a cached result is never shown as a new one. A `go test`
+  configuration uses Go's cache; give it `-count=1` in Go arguments to turn that off.
+- A package that does not compile is one error at the compiler's line, also when that line is in a package it needs, and
+  Rerun Failed Tests runs the package again.
+- A panic, `os.Exit` or the time limit ends a package's run. The test that ran then did not finish, which counts as an
+  error, and those after it did not run.
+
+[Create Test](README.md) proposes `cart_test.go` beside `cart.go`, in its package, with a first `TestCart`; a name the
+package has already gets a number.
+
+### How a Go run starts
+
+The run's folder is the nearest one above the test with a `go.mod`, and `go` is the one gopls uses (`PATH` in the
+environment of `providers.gopls`). The commands:
+
+| What runs | Command |
+| --- | --- |
+| One test | `go test -v=test2json -count=1 -run '^TestTotal$/^two_prices$' ./store` |
+| A file | the same, with `-run '^(TestTotal\|TestTax)$'` |
+| A folder | `go test -v=test2json -count=1 ./store ./tax` |
+
+Lenz reads the results from the run's own text in its tab, so nothing is added to your tests and the tab shows what `go
+test` prints. `-v=test2json` puts a mark before the lines that are Go's own; a line your test prints that only looks like
+a result does not count. This needs **Go 1.20 or newer**; an older `go` refuses the flag, and the tab shows its message.
+
+Go says no expected and actual values, so Show Test Difference and Lenz Diff on a mismatch are for Ruby's tests. What a
+test logged (`cart_test.go:12: total = 30, want 25`) is its message, with its line to open.
+
 ## Limits
 
 - Ruby code lenses from `ruby-lsp` are not shown; controls come from Lenz's own syntax tree, so they work without
@@ -143,5 +181,9 @@ Results last until Lenz exits; closing a file keeps them. Running one test repla
 - Parallel runners that start several separate Ruby processes (`parallel_tests`) interleave their reports; Rails'
   own `parallelize` is supported.
 - Coverage in the gutter and running on save are not offered. [Debug Test at Caret](debugging.md#debugging) debugs a test.
-- Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20 and Rails 8.1 on Linux. Other versions and native macOS are
+- Go benchmarks are not listed with the results; their text is in the tab. So are the got and want of a failed example,
+  and what a fuzz test found.
+- Two Go files that define one test for different systems are told apart by their names (`_linux`, `_arm64`), not by a
+  `//go:build` line.
+- Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1 and Go 1.27 on Linux. Other versions and native macOS are
   unverified.

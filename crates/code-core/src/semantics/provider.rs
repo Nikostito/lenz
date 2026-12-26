@@ -1087,7 +1087,12 @@ pub fn runs_command(id: &str, command: &str) -> bool {
 /// (Ruby LSP, erb_lint, haml-lint and test runs), so that one setting selects it for all of them. Laid over Lenz's
 /// own environment; empty when the provider sets none.
 pub fn ruby_provider_env(settings: &Settings) -> Vec<(String, String)> {
-    PROVIDERS.iter().find(|p| p.id == "ruby-lsp").map(|p| settings.launch(p).env).unwrap_or_default()
+    provider_env(settings, "ruby-lsp")
+}
+
+/// The environment the settings of language server `id` give; empty when they set none.
+pub fn provider_env(settings: &Settings, id: &str) -> Vec<(String, String)> {
+    PROVIDERS.iter().find(|p| p.id == id).map(|p| settings.launch(p).env).unwrap_or_default()
 }
 
 /// The `PATH` in `env`, as [`find_executable`] takes it.

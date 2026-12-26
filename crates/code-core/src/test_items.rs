@@ -1,32 +1,60 @@
-//! A tab's Ruby tests, for run controls: the items one parse found (shared, names included) and the lines each spans
+//! A tab's tests, for run controls: the items one parse found (shared, names included) and the lines each spans
 //! in the tab's current text. Edits move the lines without a parse, and a draft that does not parse keeps the last
 //! list, so controls neither vanish nor drift while typing.
 
-use crate::run_config::{Kind, ruby::{MINITEST, RSPEC}};
+use crate::run_config::{Kind, go::GO_TEST, ruby::{MINITEST, RSPEC}};
+use crate::test_run::Selector;
 use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
 use std::sync::Arc;
 
-/// The framework of a Ruby test written in `style` in project-relative file `rel`: test-case classes are Minitest;
+/// The framework of a test written in `style` in project-relative file `rel`: Go's is one; Ruby's test-case classes are Minitest;
 /// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's spec
 /// syntax).
-pub fn ruby_framework(style: TestStyle, rel: &str) -> Kind {
+pub fn framework(style: TestStyle, rel: &str) -> Kind {
     let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
     let minitest_place = file.ends_with("_test.rb") || file.starts_with("test_") || dirs.split('/').any(|d| d == "test");
     match style {
         TestStyle::Unit => &MINITEST,
+        TestStyle::Go => &GO_TEST,
         TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => &MINITEST,
         TestStyle::Spec => &RSPEC,
     }
 }
 
 /// The framework of project-relative `rel` by its name and place alone, when that names a Ruby test file: `_spec.rb`
-/// as [`ruby_framework`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
+/// as [`framework`] places spec syntax, `_test.rb` and `test_*.rb` Minitest. Helpers (`spec_helper.rb`,
 /// `test_helper.rb`) and other files are not tests: `None`.
 pub fn ruby_test_file(rel: &str) -> Option<Kind> {
     let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
     let stem = name.strip_suffix(".rb")?;
-    if stem.ends_with("_spec") { return Some(ruby_framework(TestStyle::Spec, rel)); }
+    if stem.ends_with("_spec") { return Some(framework(TestStyle::Spec, rel)); }
     (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(&MINITEST)
+}
+
+/// What plain Minitest filters `test` by.
+pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Selector> {
+    // A spec block's name less its parent's: the reporter's names join them with spaces.
+    let own = |t: &Test<'_>| -> String {
+        let parent = t.item.parent.and_then(|p| tests.get(p as usize));
+        parent.map_or(t.item.name.as_str(), |p| t.item.name.strip_prefix(p.item.name.as_str()).unwrap_or(&t.item.name).trim_start()).to_owned()
+    };
+    match (test.item.style, test.is_group()) {
+        (TestStyle::Go, _) => None,
+        (TestStyle::Unit, false) => test.item.method.clone().map(Selector::Method),
+        (TestStyle::Unit, true) => Some(Selector::Class(test.item.name.clone())),
+        (TestStyle::Spec, false) => Some(Selector::Example(own(test))),
+        (TestStyle::Spec, true) => {
+            // Nested `describe`s name nested classes: `Calc::Adding`.
+            let mut names = vec![];
+            let mut at = Some(*test);
+            while let Some(t) = at {
+                names.push(own(&t));
+                at = t.item.parent.and_then(|p| tests.get(p as usize));
+            }
+            names.reverse();
+            Some(Selector::Class(names.join("::")))
+        }
+    }
 }
 
 /// The tests of one tab's text.
@@ -149,7 +177,7 @@ pub fn short_name(test: &Test<'_>) -> String {
     let name = &test.item.name;
     match (test.item.style, &test.item.method) {
         (TestStyle::Unit, Some(method)) => method.clone(),
-        _ => name.clone(),
+        (TestStyle::Unit | TestStyle::Spec | TestStyle::Go, _) => name.clone(),
     }
 }
 
@@ -165,11 +193,12 @@ mod tests {
 
     #[test]
     fn frameworks_follow_style_and_place() {
-        assert_eq!(ruby_framework(TestStyle::Unit, "test/models/post_test.rb"), &MINITEST);
-        assert_eq!(ruby_framework(TestStyle::Spec, "spec/models/post_spec.rb"), &RSPEC);
-        assert_eq!(ruby_framework(TestStyle::Spec, "test/models/post_test.rb"), &MINITEST, "Minitest's spec syntax");
-        assert_eq!(ruby_framework(TestStyle::Spec, "gems/a/test/calc_test.rb"), &MINITEST);
-        assert_eq!(ruby_framework(TestStyle::Spec, "lib/thing.rb"), &RSPEC);
+        assert_eq!(framework(TestStyle::Unit, "test/models/post_test.rb"), &MINITEST);
+        assert_eq!(framework(TestStyle::Spec, "spec/models/post_spec.rb"), &RSPEC);
+        assert_eq!(framework(TestStyle::Spec, "test/models/post_test.rb"), &MINITEST, "Minitest's spec syntax");
+        assert_eq!(framework(TestStyle::Spec, "gems/a/test/calc_test.rb"), &MINITEST);
+        assert_eq!(framework(TestStyle::Spec, "lib/thing.rb"), &RSPEC);
+        assert_eq!(framework(TestStyle::Go, "test/store_test.go"), &GO_TEST);
     }
 
     #[test]

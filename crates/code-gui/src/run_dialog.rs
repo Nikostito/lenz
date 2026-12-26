@@ -3,7 +3,8 @@
 //! right, and Run, Debug, Cancel, Apply and OK. The caret of the focused field is the only state kept here.
 use super::*;
 use code_core::run_config::{Icon, Kind, NAME};
-use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, MemberRow, TreeRow, menu_rows};
+use lenz_gpui::popup::Scrolled;
+use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, MemberRow, TreeRow, first_row, menu_rows};
 use lenz_content::field_edit::Cursor;
 
 /// The icon of a framework, wherever its configurations are listed.
@@ -92,6 +93,7 @@ pub(super) struct MenuLayout {
     pub rows: Vec<(Bounds<Pixels>, usize, Choice)>,
     /// The highlighted one.
     pub at: usize,
+    scroll: Scrolled,
 }
 
 /// A compound's list, laid out: the rows in view, each with its index.
@@ -101,10 +103,7 @@ pub(super) struct MembersLayout {
     pub rows: Vec<(Bounds<Pixels>, usize, MemberRow)>,
     /// The highlighted one.
     pub at: usize,
-    first: usize,
-    total: usize,
-    /// How many rows there is room for.
-    fits: usize,
+    scroll: Scrolled,
 }
 
 /// A field's open list, laid out.
@@ -112,13 +111,11 @@ pub(super) struct PickerLayout {
     pub bounds: Bounds<Pixels>,
     pub filter: Option<Bounds<Pixels>>,
     pub rows: Vec<(Bounds<Pixels>, usize, code_core::session::FieldOption)>,
-    at: usize,
+    pub(super) at: usize,
+    scroll: Scrolled,
     filter_text: String,
     folders: bool,
 }
-
-/// The dialog's height from `y` (the list may reach its bottom, no further).
-fn h_total(_h: f32, y: f32, bounds: &Bounds<Pixels>) -> f32 { f32::from(bounds.origin.y) + f32::from(bounds.size.height) - y }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(h.max(0.0))) }
@@ -284,10 +281,10 @@ impl ReaderView {
             let all = d.members();
             let fits = (((mh - 2.0 * edge) / row_h + 0.01) as usize).max(1);
             let (total, at) = (all.len(), member.min(all.len().saturating_sub(1)));
-            let first = top.unwrap_or((at + 1).saturating_sub(fits)).min(total.saturating_sub(fits));
+            let first = first_row(at, top, total, fits);
             let rows = all.into_iter().enumerate().skip(first).take(fits)
                 .map(|(i, m)| (fit(rect(mx + edge, my + edge + (i - first) as f32 * row_h, mw - 2.0 * edge, row_h)), i, m)).collect();
-            MembersLayout { bounds: s.field, rows, at, first, total, fits }
+            MembersLayout { bounds: s.field, rows, at, scroll: Scrolled { total, first, visible: fits } }
         });
         let command_line = d.command_line().map(|c| (fit(rect(fx, body_bottom - 12.0 * k - strip_h, fw, strip_h)), c));
         let status = d.error.clone().map(|e| (e, true)).or_else(|| d.notice.clone().map(|n| (n, false)))
@@ -295,30 +292,34 @@ impl ReaderView {
         // The menu of +, under it, as far down as the dialog goes.
         let menu = adding.map(|at| {
             let (choices, edge) = (d.choices(), 4.0 * k);
-            let top = body_y + tool + edge;
+            let menu_y = body_y + tool + edge;
             let widest = choices.iter().map(|c| self.ui.width(&c.label(), size, false)).fold(0.0, f32::max);
             let mw = (widest + 55.0 * k).max(180.0 * k).min(w - 2.0 * pad);
-            let room = ((y + h - pad - top - 2.0 * edge) / row_h).max(1.0) as usize;
+            let room = ((y + h - pad - menu_y - 2.0 * edge) / row_h).max(1.0) as usize;
             let (mut headings, mut rows) = (Vec::new(), Vec::new());
-            for (i, r) in menu_rows(&choices, at, room).into_iter().enumerate() {
-                let b = fit(rect(x + pad, top + edge + i as f32 * row_h, mw, row_h));
+            let (all, first) = menu_rows(&choices, at, top, room);
+            let scroll = Scrolled { total: all.len(), first, visible: room };
+            for (i, r) in all.into_iter().skip(first).take(room).enumerate() {
+                let b = fit(rect(x + pad, menu_y + edge + i as f32 * row_h, mw, row_h));
                 match r { Err(heading) => headings.push((b, heading)), Ok(i) => rows.push((b, i, choices[i].clone())) }
             }
-            MenuLayout { bounds: fit(rect(x + pad, top, mw, (headings.len() + rows.len()) as f32 * row_h + 2.0 * edge)), headings, rows, at }
+            MenuLayout { bounds: fit(rect(x + pad, menu_y, mw, (headings.len() + rows.len()) as f32 * row_h + 2.0 * edge)), headings, rows, at, scroll }
         });
-        // A field's open list, under it (over it where the dialog's bottom is near), ten rows at most.
+        // A field's open list, under it (over it where the dialog's bottom is near), ten rows at most and what the dialog holds.
         let picker = d.picker.as_ref().and_then(|p| {
             let slot = fields.iter().find(|s| s.view.id == p.field)?;
             let (sx, sy, sw, sh) = bx(&slot.field);
             let shown = p.shown();
             let filter_h = row_h + 6.0 * k;
-            let visible = shown.len().clamp(1, 10);
-            let h = filter_h + visible as f32 * row_h + 8.0 * k;
+            let fits = ((h - filter_h - 8.0 * k) / row_h).max(1.0) as usize;
+            let visible = shown.len().clamp(1, 10).min(fits);
+            let high = filter_h + visible as f32 * row_h + 8.0 * k;
             let below = sy + sh + 4.0 * k;
-            let top = if below + h <= y + h_total(h, y, &bounds) { below } else { (sy - 4.0 * k - h).max(y) };
-            let first = p.at.saturating_sub(visible - 1);
-            let rows = shown.into_iter().enumerate().skip(first).take(visible).map(|(i, o)| (rect(sx, top + 4.0 * k + filter_h + (i - first) as f32 * row_h, sw, row_h), i, o)).collect();
-            Some(PickerLayout { bounds: rect(sx, top, sw, h), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, top + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, filter_text: p.filter.clone(), folders: matches!(slot.view.input, FieldInput::Folder) })
+            let list_y = if below + high <= y + h { below } else { (sy - 4.0 * k - high).max(y) };
+            let first = first_row(p.at, top, shown.len(), visible);
+            let scroll = Scrolled { total: shown.len(), first, visible };
+            let rows = shown.into_iter().enumerate().skip(first).take(visible).map(|(i, o)| (rect(sx, list_y + 4.0 * k + filter_h + (i - first) as f32 * row_h, sw, row_h), i, o)).collect();
+            Some(PickerLayout { bounds: rect(sx, list_y, sw, high), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, list_y + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, scroll, filter_text: p.filter.clone(), folders: matches!(slot.view.input, FieldInput::Folder) })
         });
         Some(RunDialogLayout {
             bounds, tree_pane, tree, tools, fields, buttons, links, menu, picker, members, heading, broken, command_line, status, focus, cursor,
@@ -326,7 +327,9 @@ impl ReaderView {
         })
     }
 
-    fn run_dialog(&mut self, command: DialogCommand, cx: &mut Context<Self>) {
+    pub(super) fn run_dialog(&mut self, command: DialogCommand, cx: &mut Context<Self>) {
+        // An open list shows its highlighted row again.
+        if let Some(Modal::RunDialog { top, .. }) = &mut self.modal && matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_)) { *top = None }
         // Another configuration's list starts at its top.
         if matches!(command, DialogCommand::Select(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
         self.dispatch(Command::RunDialog(command), cx);
@@ -354,14 +357,20 @@ impl ReaderView {
         if let Some(Modal::RunDialog { member, top, .. }) = &mut self.modal { *member = at; *top = first }
     }
 
-    /// The wheel over the dialog scrolls a compound's list, a row at a time from a trackpad's pixels: true when it is open.
+    /// Open the menu of + with choice `at` highlighted, or close it.
+    fn run_menu(&mut self, at: Option<usize>) {
+        if let Some(Modal::RunDialog { adding, top, .. }) = &mut self.modal { *adding = at; *top = None }
+    }
+
+    /// The wheel over the dialog scrolls the list in front (the menu of +, a field's choices, a compound's list), a row at a
+    /// time from a trackpad's pixels: true when it is open.
     pub(super) fn run_dialog_wheel(&mut self, ev: &gpui::ScrollEvent, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.run_dialog_layout() else { return false };
-        let Some(m) = l.members.filter(|_| l.menu.is_none()) else { return true };
+        let Some(list) = l.menu.map(|m| m.scroll).or(l.picker.map(|p| p.scroll)).or(l.members.map(|m| m.scroll)) else { return true };
         let rows = self.modal_wheel.get() + match ev.delta { gpui::ScrollDelta::Pixels(p) => -f32::from(p.y) / pop_h().max(24.0 * ui_scale(1.0)), gpui::ScrollDelta::Lines(l) => -l.y * 3.0 };
         self.modal_wheel.set(rows.fract());
-        let first = m.first.saturating_add_signed(rows.trunc() as isize).min(m.total.saturating_sub(m.fits));
-        self.run_member(m.at, Some(first));
+        let first = list.first.saturating_add_signed(rows.trunc() as isize).min(list.total.saturating_sub(list.visible));
+        if let Some(Modal::RunDialog { top, .. }) = &mut self.modal { *top = Some(first) }
         cx.notify();
         true
     }
@@ -374,12 +383,11 @@ impl ReaderView {
         let ctrl = k.modifiers.control || k.modifiers.platform;
         // The kind menu of +: arrows choose, Enter adds, Escape closes it.
         if let Some(at) = adding {
-            let set = |v: &mut Self, at: Option<usize>| if let Some(Modal::RunDialog { adding, .. }) = &mut v.modal { *adding = at };
             match key {
-                "up" => set(self, Some(at.saturating_sub(1))),
-                "down" => set(self, Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
-                "enter" => { set(self, None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice, cx) } }
-                "escape" => set(self, None),
+                "up" => self.run_menu(Some(at.saturating_sub(1))),
+                "down" => self.run_menu(Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
+                "enter" => { self.run_menu(None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice, cx) } }
+                "escape" => self.run_menu(None),
                 _ => {}
             }
             cx.notify();
@@ -412,8 +420,8 @@ impl ReaderView {
                 cx.notify();
                 return true;
             }
-            "insert" if k.modifiers.alt => { if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = Some(0) } cx.notify(); return true }
-            "n" if ctrl => { if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = Some(0) } cx.notify(); return true }
+            "insert" if k.modifiers.alt => { self.run_menu(Some(0)); cx.notify(); return true }
+            "n" if ctrl => { self.run_menu(Some(0)); cx.notify(); return true }
             "d" if ctrl => { self.run_dialog(DialogCommand::Copy, cx); self.run_focus(RunFocus::Field(NAME.key)); return true }
             _ => {}
         }
@@ -437,12 +445,12 @@ impl ReaderView {
             }
             RunFocus::Members => {
                 let Some(m) = self.run_dialog_layout().and_then(|l| l.members) else { return true };
-                let last = m.total.saturating_sub(1);
+                let last = m.scroll.total.saturating_sub(1);
                 match key {
                     "up" => self.run_member(m.at.saturating_sub(1), None),
                     "down" => self.run_member((m.at + 1).min(last), None),
-                    "pageup" => self.run_member(m.at.saturating_sub(m.fits), None),
-                    "pagedown" => self.run_member((m.at + m.fits).min(last), None),
+                    "pageup" => self.run_member(m.at.saturating_sub(m.scroll.visible), None),
+                    "pagedown" => self.run_member((m.at + m.scroll.visible).min(last), None),
                     "home" => self.run_member(0, None),
                     "end" => self.run_member(last, None),
                     "space" if !ev.is_held => self.run_dialog(DialogCommand::ToggleMember(m.at), cx),
@@ -478,7 +486,7 @@ impl ReaderView {
             let hit = menu.rows.into_iter().find(|(b, ..)| b.contains(&point)).map(|(.., choice)| choice);
             // A heading does nothing; outside, the menu closes.
             if hit.is_none() && menu.bounds.contains(&point) { return true }
-            if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = None }
+            self.run_menu(None);
             if let Some(choice) = hit { self.run_add(choice, cx) }
             cx.notify();
             return true;
@@ -498,7 +506,7 @@ impl ReaderView {
         }
         if let Some((_, tool, enabled)) = l.tools.iter().find(|(b, _, _)| b.contains(&point)) {
             match (tool, enabled) {
-                (Tool::Add, _) => if let Some(Modal::RunDialog { adding, .. }) = &mut self.modal { *adding = Some(0) },
+                (Tool::Add, _) => self.run_menu(Some(0)),
                 (Tool::Remove, true) => self.run_dialog(DialogCommand::Remove, cx),
                 (Tool::Copy, true) => { self.run_dialog(DialogCommand::Copy, cx); self.run_focus(RunFocus::Field(NAME.key)) }
                 _ => {}
@@ -515,7 +523,7 @@ impl ReaderView {
         if let Some(m) = l.members.filter(|m| m.bounds.contains(&point)) {
             if let Some((_, i, _)) = m.rows.iter().find(|(b, ..)| b.contains(&point)) {
                 self.run_dialog(DialogCommand::ToggleMember(*i), cx);
-                self.run_member(*i, Some(m.first));
+                self.run_member(*i, Some(m.scroll.first));
             }
             self.run_focus(RunFocus::Members);
             cx.notify();
@@ -728,6 +736,9 @@ impl RunDialogLayout {
                     let tone = if opt.value.is_empty() { ink.secondary } else { ink.strong };
                     ui.text(window, cx, tx, ry, rh, &ui.fit(&opt.label, size, false, rx + rw - tx - 8.0 * k), size, false, tone);
                 }
+                // Beside the rows, under the filter.
+                let below = pk.filter.map_or(0.0, |f| { let (_, fy, _, fh) = o(&f); fy + fh - ly });
+                lenz_gpui::popup::scrollbar(window, lx, ly + below, lw, lh2 - below, pk.scroll, p);
                 if pk.rows.is_empty() {
                     ui.text(window, cx, lx + 12.0 * k, ly + lh2 - pop_h() - 6.0 * k, pop_h(), if pk.folders { "No folder holds that" } else { "Nothing holds that" }, size, false, ink.secondary);
                 }
@@ -746,6 +757,7 @@ impl RunDialogLayout {
                     ui.icon(window, cx, rx + 12.0 * k, ry, rh, run_icon(choice.kind.icon), 15.0 * k, ink.secondary);
                     ui.text(window, cx, rx + 35.0 * k, ry, rh, &ui.fit(&choice.label(), size, false, rw - 43.0 * k), size, false, ink.strong);
                 }
+                lenz_gpui::popup::scrollbar(window, mx, my, mw, mh, menu.scroll, p);
             }
         });
     }
@@ -780,11 +792,11 @@ impl MembersLayout {
                 ui.text(window, cx, after, y, h, &ui.fit(note, small, false, x + w - after - 8.0 * k), small, false, ink.secondary);
             }
         }
-        if self.total == 0 {
+        if self.scroll.total == 0 {
             let (x, y, w, _) = bx(&self.bounds);
             ui.text(window, cx, x0 + x + 10.0 * k, y0 + y, 28.0 * k, &ui.fit("No configurations to start yet: add them with +", size, false, w - 20.0 * k), size, false, ink.secondary);
         }
         let (x, y, w, h) = bx(&self.bounds);
-        lenz_gpui::popup::scrollbar(window, x0 + x, y0 + y, w, h, lenz_gpui::popup::Scrolled { total: self.total, first: self.first, visible: self.fits }, p);
+        lenz_gpui::popup::scrollbar(window, x0 + x, y0 + y, w, h, self.scroll, p);
     }
 }

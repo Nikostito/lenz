@@ -147,7 +147,7 @@ pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
     let fit = |s: &str, room: f32| code_core::chrome::ellipsize(s, (room / cw).max(0.0) as usize);
     let icon = 14.0 * k;
     match row {
-        PaneRow::Variable { depth, name, value, kind, fold, source, .. } => {
+        PaneRow::Variable { depth, name, value, kind, fold, source, tidy, .. } => {
             let (cx0, cwid) = chevron_span(*depth as usize);
             let glyph = match fold { code_core::debug::Fold::Closed => Some(glyphs::CHEVRON_RIGHT), code_core::debug::Fold::Open => Some(glyphs::CHEVRON_DOWN), code_core::debug::Fold::Loading => Some(glyphs::LOADING), code_core::debug::Fold::Leaf => None };
             if let Some(g) = glyph { ui.icon(window, cx, x + cx0 + (cwid - icon) / 2.0, y, h, g, icon, ink.secondary) }
@@ -160,7 +160,7 @@ pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
                 ui.text(window, cx, tx, y, h, &ui.fit(name, ui_size(), true, x + w - tx), ui_size(), true, ink.strong);
                 return;
             }
-            let error = kind.as_deref() == Some("error");
+            let error = kind.as_deref() == Some(code_core::debug::FAILED);
             let name_shown = fit(name, (w * 0.4).max(cw));
             lenz_gpui::text(window, cx, code, tx, text_y, &name_shown, ink.strong);
             tx += (name_shown.chars().count() as f32 + 1.0) * cw;
@@ -174,11 +174,11 @@ pub(super) fn paint_pane_row(window: &mut Window, cx: &mut App, ui: &lenz_gpui::
             let color = match debug_text::value_color(value, p) {
                 _ if error => p.readable_on(p.error, ground),
                 Some(color) => p.readable_on(color, ground),
-                None if value.starts_with(['#', '[', '{']) => ink.secondary,
+                None if value.starts_with(['#', '[', '{']) || value.ends_with([']', '}']) => ink.secondary,
                 None => ink.normal,
             };
             let room = ((x + w - tx - 4.0 * k) / cw).max(0.0) as usize;
-            lenz_gpui::text(window, cx, code, tx, text_y, &debug_text::brief_value(value, room), color);
+            lenz_gpui::text(window, cx, code, tx, text_y, &debug_text::brief_value(value, room, *tidy), color);
         }
         PaneRow::Console { kind, text } => {
             let tx = x + 6.0 * k;

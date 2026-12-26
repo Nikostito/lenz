@@ -142,7 +142,7 @@ impl ReaderView {
             let mut text = filter;
             let mut moved = cursor;
             outcome = moved.execute(&mut text, command);
-            if outcome.changed { self.dispatch(Command::RunDialog(code_core::session::DialogCommand::PickerFilter(text)), cx); }
+            if outcome.changed { self.run_dialog(code_core::session::DialogCommand::PickerFilter(text), cx); }
         } else if let Some(Modal::RunDialog { focus: crate::run_dialog::RunFocus::Field(id), cursor: at, .. }) = &mut self.modal {
             let id = *id;
             let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();

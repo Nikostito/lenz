@@ -374,7 +374,7 @@ impl Session {
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Contents::default() };
         let (mut list, _) = run_config::all(&root, &self.state.found);
         if let Some(t) = self.state.active().filter(|t| !t.untitled() && t.source.starts_with(&root)) {
-            list.configurations.extend(run_config::open_file(&root, &t.source));
+            list.configurations.extend(run_config::open_file(&root, &t.source, &self.state.head(t)));
         }
         list
     }
@@ -413,9 +413,9 @@ impl Session {
     pub(super) fn launch_file(&mut self, debug: bool) -> Effect {
         if let Some(why) = self.launch_disabled(if debug { CommandId::DebugCurrentFile } else { CommandId::RunCurrentFile }) { return self.launch_refused(why) }
         let (Some(root), Some(t)) = (self.state.project.as_ref().map(|p| p.root().to_path_buf()), self.state.active()) else { return Effect::default() };
-        match run_config::open_file(&root, &t.source) {
-            Some(c) => self.launch(c, debug),
-            None => Effect::default(),
+        match run_config::open_file(&root, &t.source, &self.state.head(t)) {
+            Ok(c) => self.launch(c, debug),
+            Err(why) => self.launch_refused(why),
         }
     }
 
@@ -579,14 +579,14 @@ impl Session {
             None => None,
         };
         let label = plan.label.clone();
-        let program = terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd, label: label.clone() };
+        let program = terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd, label: label.clone(), tap: None };
         // The program shows in the terminal panel; the keys stay where they were, as for test runs.
         let editing = !self.state.terminal.focused();
         let (tab, mut effect) = self.run_in_terminal(program, &tab_key(&root, &c.name), Panel::Run)?;
         if editing { self.terminal_command(terminal::Command::Focus(false)); }
         let generation = self.state.terminal.tabs.iter().find(|t| t.id() == tab).map_or(0, |t| t.generation());
-        let said = match &plan.ruby {
-            Some(ruby) => format!("{} (Ruby from providers.ruby-lsp: {})", c.name, ruby.display()),
+        let said = match &plan.from {
+            Some(from) => format!("{} ({from})", c.name),
             None => c.name.clone(),
         };
         let of = Some((root, c.name.clone()));
@@ -738,6 +738,7 @@ impl Session {
         let again = if p.restart && open { p.again.clone() } else { None };
         let ended = match exit { Some(e) => format!("{} ended: {e}", p.label), None => format!("{} ended", p.label) };
         let said = !p.tests && again.is_none();
+        self.forget_socket(id);
         if let Some(d) = self.state.session_mut(id) {
             d.cancel.store(true, Ordering::Relaxed);
             d.debugger.closed();

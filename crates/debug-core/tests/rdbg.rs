@@ -9,12 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
-use debug_core::{Adapter, Connection, ConsoleKind, Debugger, Fold, Incoming, Spec, Status, Step};
+use debug_core::{Adapter, Connection, ConsoleKind, Debugger, Fold, Incoming, Paths, Spec, Status, Step};
 
 static GEM: Adapter = Adapter {
-    id: "rdbg", launch: || serde_json::json!({}), attach: || serde_json::json!({"nonstop": true}), name: "debug gem",
+    id: "rdbg", begin: "launch", launch: |_| serde_json::json!({}), lingers: false, attach: || serde_json::json!({"nonstop": true}), name: "debug gem",
     update: "update it (gem \"debug\")", threads: "it is not paused in Ruby code",
 };
+
+fn paths() -> Paths {
+    Paths { opened: "/".into(), real: "/".into() }
+}
 
 const SCRIPT: &str = "def add(a, b)\n  sum = a + b\n  sum\nend\nx = add(1, 2)\nputs \"x=#{x}\"\n";
 
@@ -75,7 +79,7 @@ fn a_breakpoint_stops_a_ruby_script_and_its_state_can_be_read_and_stepped() {
     let started = Instant::now();
     // As soon as the socket accepts: the reader tolerates the gem's console lines before the first frame.
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     d.set_breakpoints(&script, vec![Spec { line: 2, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
 
@@ -146,7 +150,7 @@ fn a_rails_server_stops_at_a_breakpoint_answers_and_ends_every_time() {
             .current_dir(&app).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("bundle on PATH"));
         let (tx, rx) = mpsc::channel();
         let c = Connection::connect(&sock, Duration::from_secs(60), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-        let mut d = Debugger::new(&GEM);
+        let mut d = Debugger::new(&GEM, &paths());
         d.set_breakpoints(&controller, vec![Spec { line: 7, ..Spec::default() }]);
         let mut run = Driver { d, c, rx, closed: false, stray: 0 };
         run.until("the configuration", |d| *d.status() == Status::Running);
@@ -203,7 +207,7 @@ fn attaching_to_a_running_program_stops_it_at_a_breakpoint_and_detaching_lets_it
     while ticks() < 3 { assert!(Instant::now() < deadline, "the program runs before anything attaches"); std::thread::sleep(Duration::from_millis(20)) }
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::attach(&GEM);
+    let mut d = Debugger::attach(&GEM, &paths());
     d.set_breakpoints(&script, vec![Spec { line: 2, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the stop in tick", |d| d.variable_rows().iter().any(|r| r.name == "n"));
@@ -236,7 +240,7 @@ fn a_hit_count_stops_on_that_hit() {
         .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     d.set_breakpoints(&script, vec![Spec { line: 2, hit_condition: Some("3".into()), ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the configuration", |d| *d.status() != Status::Starting);
@@ -270,7 +274,7 @@ fn another_thread_shows_where_it_waits() {
         .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     d.set_breakpoints(&script, vec![Spec { line: 12, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the stop and the threads", |d| d.selected_frame().is_some_and(|f| f.line == 12) && d.threads().len() >= 3);
@@ -309,7 +313,7 @@ fn values_are_read_quietly_for_hover() {
         .arg("ruby").arg(&script).current_dir(dir.path()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("rdbg on PATH"));
     let (tx, rx) = mpsc::channel();
     let c = Connection::connect(&sock, Duration::from_secs(20), &AtomicBool::new(false), move |m| { let _ = tx.send(m); }).unwrap();
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     d.set_breakpoints(&script, vec![Spec { line: 7, ..Spec::default() }]);
     let mut run = Driver { d, c, rx, closed: false, stray: 0 };
     run.until("the stop", |d| d.local("total").is_some());

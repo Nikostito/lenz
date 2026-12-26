@@ -46,6 +46,8 @@ pub enum Selector {
     Example(String),
     /// Every test of a test class or `describe` block (`Calc::Adding` for nested `describe`s).
     Class(String),
+    /// Every test beside the file, for a language that builds a folder's together (Go).
+    Package,
 }
 
 /// A run, ready to start.
@@ -57,8 +59,25 @@ pub struct Plan {
     pub env: Vec<(OsString, OsString)>,
     /// What runs, for the terminal tab and status: `RSpec: spec/post_spec.rb:12`.
     pub label: String,
-    /// The `ruby` the provider's environment selects, when it sets a `PATH` holding one: said when the run starts.
-    pub ruby: Option<PathBuf>,
+    /// Which of the language's own programs its provider's environment selects, when that sets a `PATH` holding one: said
+    /// when the run starts (`Ruby from providers.ruby-lsp: /opt/ruby/bin/ruby`).
+    pub from: Option<String>,
+    /// Its results are read from what it prints.
+    pub tap: Option<crate::test_report::Tap>,
+    /// For a debugger that builds the program itself.
+    pub build: Option<Build>,
+}
+
+/// What a debugger that builds the program itself is given in place of the command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Build {
+    /// The package's tests, not its program.
+    pub test: bool,
+    /// None when the command runs the tests of several.
+    pub package: Option<String>,
+    pub flags: Vec<String>,
+    /// For the program built.
+    pub args: Vec<OsString>,
 }
 
 /// The Ruby project a test file belongs to: the nearest folder above it holding a `Gemfile` (not above `stop`, the open
@@ -90,10 +109,11 @@ impl Runners {
     }
 }
 
-/// The reporter and the file it writes; a run without one has no results and no Show Difference.
+/// Where a run's results are written, and the folder for what its framework needs to write them; a run without one has no
+/// results and no Show Difference.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    pub reporter: PathBuf,
+    pub cache: PathBuf,
     pub file: PathBuf,
 }
 
@@ -148,6 +168,7 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
                     Selector::Example(d) => format!("test_\\d{{4}}_{}", regex_escape(d)),
                     // Minitest also matches `Class#method` against the filter.
                     Selector::Class(c) => format!("{}#.+", regex_escape(c)),
+                    Selector::Package => ".*".to_owned(),
                 }).collect();
                 args.extend(["--name".into(), format!("/^(?:{})$/", names.join("|")).into()]);
             }
@@ -158,32 +179,31 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
     let on_path = |name: &Path| path.and_then(|path| crate::semantics::provider::find_executable(name, Some(path)));
     if Path::new(&program).components().count() == 1
         && let Some(found) = on_path(Path::new(&program)) { program = found.into(); }
-    let ruby = on_path(Path::new("ruby"));
     let what = match targets {
         [one] => located(one),
         many => format!("{} tests", many.len()),
     };
-    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), ruby })
+    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(ruby), tap: None, build: None })
 }
 
 /// Requires the reporter in every Ruby process of `plan` through `RUBYOPT`, after the options the run has there already
 /// (its last `RUBYOPT`, else Lenz's own): it never replaces them.
-pub fn report(plan: &mut Plan, report: &Report) {
+pub fn report(plan: &mut Plan, reporter: &Path, file: &Path) {
     let mut set = None;
     plan.env.retain(|(k, v)| k != "RUBYOPT" || { set = Some(v.clone()); false });
     let mut rubyopt = set.or_else(|| std::env::var_os("RUBYOPT")).unwrap_or_default();
     if !rubyopt.is_empty() { rubyopt.push(" "); }
     rubyopt.push("-r");
-    rubyopt.push(&report.reporter);
+    rubyopt.push(reporter);
     plan.env.push(("RUBYOPT".into(), rubyopt));
-    plan.env.push(("LENZ_TEST_REPORT".into(), report.file.clone().into()));
+    plan.env.push(("LENZ_TEST_REPORT".into(), file.into()));
 }
 
 /// Requires the files named before `--` and leaves the rest for Minitest's options.
 const LOADER: &str = "files = ARGV.take_while { |a| a != '--' }; ARGV.shift(files.size + 1); files.each { |f| require File.expand_path(f) }";
 
-/// `text` as a literal in a Ruby regular expression.
-fn regex_escape(text: &str) -> String {
+/// `text` as a literal in a Ruby or a Go regular expression.
+pub(crate) fn regex_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -274,9 +294,8 @@ mod tests {
 
     #[test]
     fn the_reporter_rides_on_rubyopt() {
-        let report = Report { reporter: "/cache/lenz-test-reporter.rb".into(), file: "/run/report.jsonl".into() };
         let mut p = plan_with(&runners("/p", false, false, false), &[target("/p/spec/a_spec.rb", None, &RSPEC, None)], &[]).unwrap();
-        super::report(&mut p, &report);
+        super::report(&mut p, Path::new("/cache/lenz-test-reporter.rb"), Path::new("/run/report.jsonl"));
         let rubyopt = p.env.iter().find(|(k, _)| k == "RUBYOPT").map(|(_, v)| v.to_string_lossy().into_owned()).unwrap();
         assert!(rubyopt.ends_with("-r/cache/lenz-test-reporter.rb"), "{rubyopt}");
         assert!(p.env.contains(&("LENZ_TEST_REPORT".into(), "/run/report.jsonl".into())));
@@ -284,12 +303,11 @@ mod tests {
 
     #[test]
     fn the_reporter_joins_the_options_the_run_would_have_had() {
-        let report = Report { reporter: "/r.rb".into(), file: "/run/report.jsonl".into() };
         // The provider's, then the configuration's own, which holds the provider's too (see `ruby_options`).
         for (set, expected) in [(&["-W0"][..], "-W0 -r/r.rb"), (&["-W0", "-W0 -rprofile"], "-W0 -rprofile -r/r.rb")] {
             let env = set.iter().map(|o| ("RUBYOPT".into(), o.into())).collect();
-            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), ruby: None };
-            super::report(&mut p, &report);
+            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None };
+            super::report(&mut p, Path::new("/r.rb"), Path::new("/run/report.jsonl"));
             assert_eq!(p.env, [("RUBYOPT".into(), expected.into()), ("LENZ_TEST_REPORT".into(), "/run/report.jsonl".into())]);
         }
     }
@@ -302,13 +320,12 @@ mod tests {
         for tool in ["ruby", "bundle"] { std::fs::write(bin.join(tool), "#!/bin/sh\n").unwrap(); }
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let provider: Vec<(String, String)> = [("GEM_HOME", "/gems/ruby-3.3"), ("PATH", path.as_str()), ("RUBYOPT", "-W0")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
-        let report = Report { reporter: "/cache/lenz-test-reporter.rb".into(), file: "/run/report.jsonl".into() };
         let of = |p: &Plan, key: &str| p.env.iter().filter(|(k, _)| k == key).map(|(_, v)| v.to_string_lossy().into_owned()).collect::<Vec<_>>();
         // `bundle` and `ruby` come from the provider's PATH, with its gem environment; the reporter joins its RUBYOPT
         let gem = [target("/gem/test/calc_test.rb", None, &MINITEST, None)];
         let mut p = plan_with(&runners("/gem", true, false, false), &gem, &provider).unwrap();
-        super::report(&mut p, &report);
-        assert_eq!((PathBuf::from(&p.program), p.ruby.clone()), (bin.join("bundle"), Some(bin.join("ruby"))));
+        super::report(&mut p, Path::new("/cache/lenz-test-reporter.rb"), Path::new("/run/report.jsonl"));
+        assert_eq!((PathBuf::from(&p.program), p.from.clone()), (bin.join("bundle"), Some(format!("Ruby from providers.ruby-lsp: {}", bin.join("ruby").display()))));
         assert_eq!((of(&p, "GEM_HOME"), of(&p, "PATH")), (vec!["/gems/ruby-3.3".to_owned()], vec![path.clone()]));
         assert_eq!(of(&p, "RUBYOPT"), ["-W0 -r/cache/lenz-test-reporter.rb"], "appended to the provider's, set once");
         let plain = plan_with(&runners("/gem", false, false, false), &gem, &provider).unwrap();
@@ -322,7 +339,7 @@ mod tests {
         assert_eq!(spec.program, OsString::from("rspec"));
         // no provider environment: Lenz's own, as before
         let bare = plan_with(&runners("/gem", true, false, false), &gem, &[]).unwrap();
-        assert_eq!((bare.program.clone(), bare.ruby.clone(), bare.env.len()), (OsString::from("bundle"), None, 0));
+        assert_eq!((bare.program.clone(), bare.from.clone(), bare.env.len()), (OsString::from("bundle"), None, 0));
     }
 
     #[test]

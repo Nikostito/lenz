@@ -88,6 +88,66 @@ fn gui_the_marks_paint_at_any_window_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gui_a_go_project_says_nothing_of_ruby(cx: &mut TestAppContext) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("shop");
+    std::fs::create_dir_all(root.join("cmd/shop")).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("go.mod"), "module example.com/shop\n").unwrap();
+    let main = root.join("cmd/shop/main.go");
+    std::fs::write(&main, "package main\n\nfunc main() {\n}\n").unwrap();
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, |r| r.session().state().run_selected().is_some());
+    f.view.update(cx, |v, cx| v.open(main.clone(), cx));
+    settle(cx, &f, active_is("cmd/shop/main.go"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    // A click beside a line sets its breakpoint; the bug starts the file.
+    click_column(&mut v, &f, 2);
+    draw(&mut v);
+    assert_eq!(painted(&mut v, &f), [(0, 2, '●')]);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::DebugCurrentFile)), None);
+    // The form of what is found here, and the menu's first group.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+    v.simulate_keystrokes("ctrl-n");
+    draw(&mut v);
+    let menu = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap().menu.unwrap());
+    let next = f32::from(menu.headings[1].0.origin.y);
+    let mut said: Vec<String> = menu.rows.iter().filter(|(b, ..)| f32::from(b.origin.y) < next).map(|(.., c)| c.label()).collect();
+    assert_eq!(said, ["Go program", "go test"]);
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    let l = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap());
+    assert!(l.links.iter().all(|(_, link)| *link != crate::run_dialog::Link::Import));
+    said.extend(l.fields.iter().flat_map(|s| [s.view.label, s.view.placeholder]).map(str::to_owned));
+    f.view.update(&mut v, |r, cx| { r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel)), cx); r.dispatch(Command::Debug(code_core::session::DebugCommand::Show), cx) });
+    draw(&mut v);
+    said.extend(f.view.update(&mut v, |r, _| r.panel_contents(30, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>()));
+    said.extend(f.view.read_with(&v, |r, _| r.debug_pane_drawn.iter().flat_map(|p| &p.rows).map(|(_, _, row, _)| format!("{row:?}")).collect::<Vec<_>>()));
+    for text in &said { for word in ["Ruby", "Rails", "RSpec", "Minitest", "gem", "rdbg"] { assert!(!text.contains(word), "{word}: {text}") } }
+    assert!(said.len() > 8, "{said:?}");
+}
+
+#[gpui::test]
+fn gui_a_go_stop_shows_values_and_goroutines_as_go_writes_them(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(700.0)));
+    let path = root.join("main.go");
+    std::fs::write(&path, "package main\n\nfunc main() {\n\tprintln(v.name, err) // level\n}\n").unwrap();
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 4); cx.notify(); });
+    settle(&mut v, &f, |r| r.session().state().current_source().is_some_and(|d| d.source() == path));
+    draw(&mut v);
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 3 && text == "v = *main.visitor {name: \"Ada  L\"}  err = error nil"), "{inline:?}");
+    let labels = f.view.update(&mut v, |r, _| r.panel_contents(30, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>());
+    assert_eq!(labels[0], "Thread Go 1 main.main");
+    let rows = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().expect("the second column").rows);
+    let err = rows.iter().find_map(|(_, _, row, _)| match row { code_core::session::PaneRow::Variable { name, kind, tidy, .. } if name == "err" => Some((kind.clone(), *tidy)), _ => None });
+    assert_eq!(err, Some((Some("error".into()), false)), "a nil error is a value, not a failure, and is shown as sent");
+}
+
+#[gpui::test]
 fn gui_a_stop_shows_the_execution_point_and_the_debug_view(cx: &mut TestAppContext) {
     let (f, root) = ruby_project(cx);
     let mut v = visual(cx, &f);
@@ -351,7 +411,7 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
 fn gui_the_dialog_says_why_lenz_cannot_use_an_entry_and_leaves_it_as_written(cx: &mut TestAppContext) {
     let (f, root) = ruby_project(cx);
     let file = root.join(".lenz/run.toml");
-    std::fs::write(&file, "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"\n").unwrap();
+    std::fs::write(&file, "[[configuration]]\nname = \"API\"\nkind = \"zig\"\npackage = \"./cmd/api\"\n").unwrap();
     let before = std::fs::read_to_string(&file).unwrap();
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1100.0), px(700.0)));
@@ -360,7 +420,7 @@ fn gui_the_dialog_says_why_lenz_cannot_use_an_entry_and_leaves_it_as_written(cx:
     let l = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap());
     assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Not understood", "API"]);
     let (_, name, why) = l.broken.as_ref().expect("the reason is drawn");
-    assert_eq!((name.as_str(), why.concat().as_str()), ("API", "Lenz does not know the kind “go”"));
+    assert_eq!((name.as_str(), why.concat().as_str()), ("API", "Lenz does not know the kind “zig”"));
     assert!(l.fields.is_empty() && l.links.iter().filter(|(_, link)| *link == crate::run_dialog::Link::OpenFile).count() == 2, "the file opens from beside the reason");
     assert_eq!(l.tools.iter().map(|(_, _, on)| *on).collect::<Vec<_>>(), [true, true, false], "it can be removed, not copied");
     v.simulate_input("Mine");
@@ -402,6 +462,57 @@ fn gui_the_add_menu_scrolls_in_a_low_window_and_clicks_take_the_row_they_are_on(
     for _ in 0..choices.len() + 3 { v.simulate_keystrokes("down") }
     v.simulate_keystrokes("enter");
     assert_eq!(kind(&mut v), Some(choices.last().unwrap().kind));
+}
+
+#[gpui::test]
+fn gui_the_wheel_scrolls_the_add_menu_and_a_fields_choices(cx: &mut TestAppContext) {
+    let (f, root) = ruby_project(cx);
+    std::fs::create_dir_all(root.join("config/environments")).unwrap();
+    for i in 0..20 { std::fs::write(root.join(format!("config/environments/e{i:02}.rb")), "").unwrap() }
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(640.0), px(300.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let turn = |v: &mut VisualTestContext, at: Bounds<Pixels>, rows: f32| { v.simulate_event(gpui::ScrollEvent { position: at.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0.0, rows)), ..Default::default() }); draw(v) };
+    // A field's choices: the highlighted one stays where it is, and the list goes no further than its end.
+    v.simulate_keystrokes("tab tab tab alt-down");
+    draw(&mut v);
+    let list = |v: &mut VisualTestContext| { let l = layout(v); let p = l.picker.unwrap(); assert!(p.bounds.bottom() <= l.bounds.bottom() + px(0.5), "{:?} in {:?}", p.bounds, l.bounds); p };
+    let p = list(&mut v);
+    let all = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().picker.as_ref().unwrap().shown().len());
+    assert!(p.rows.len() < all && p.rows[0].1 == 0);
+    turn(&mut v, p.bounds, -1.0);
+    let p = list(&mut v);
+    assert_eq!((p.at, p.rows[0].1), (0, 3));
+    turn(&mut v, p.bounds, -100.0);
+    let p = list(&mut v);
+    assert_eq!((p.at, p.rows.last().unwrap().1), (0, all - 1));
+    // A key goes on from the highlighted one, which comes into view.
+    v.simulate_keystrokes("down");
+    draw(&mut v);
+    let p = list(&mut v);
+    assert_eq!((p.at, p.rows[0].1), (1, 0));
+    turn(&mut v, p.bounds, -1.0);
+    let (row, _, option) = list(&mut v).rows[1].clone();
+    v.simulate_click(row.center(), Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().value("environment").to_owned()), option.value);
+    // The menu of +.
+    v.simulate_keystrokes("ctrl-n");
+    draw(&mut v);
+    let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
+    let menu = layout(&mut v).menu.unwrap();
+    assert!(menu.rows.len() < choices.len() && menu.rows[0].1 == 0);
+    turn(&mut v, menu.bounds, -100.0);
+    let menu = layout(&mut v).menu.unwrap();
+    assert_eq!((menu.at, menu.rows.last().unwrap().1), (0, choices.len() - 1));
+    let (row, _, choice) = menu.rows.last().unwrap().clone();
+    v.simulate_click(row.center(), Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().kind()), Some(choice.kind));
+    // Opened again, it starts at its top.
+    v.simulate_keystrokes("ctrl-n");
+    draw(&mut v);
+    assert_eq!(layout(&mut v).menu.unwrap().rows[0].1, 0);
 }
 
 #[gpui::test]
@@ -781,7 +892,7 @@ fn gui_the_stripe_switches_the_bottom_and_the_debug_window_has_tabs_across_it_wi
     f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 2); cx.notify(); });
     // Clicks are in the window's coordinates: the view starts right of the stripe.
     let win = |v: &mut VisualTestContext, p: gpui::Point<Pixels>| f.view.read_with(v, |r, _| r.global(Bounds { origin: p, size: size(px(0.0), px(0.0)) }).origin);
-    let program = code_core::terminal::Program { program: "/bin/sh".into(), args: vec!["-c".into(), "printf 'Started GET /posts\\n'; exec cat".into()], env: vec![], cwd: root.clone(), label: "Debug Rails".into() };
+    let program = code_core::terminal::Program { program: "/bin/sh".into(), args: vec!["-c".into(), "printf 'Started GET /posts\\n'; exec cat".into()], env: vec![], cwd: root.clone(), label: "Debug Rails".into(), tap: None };
     f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_program_for_tests(program); cx.notify(); });
     draw(&mut v);
     // The stripe at the left edge: the Explorer, then the Terminal and Debug at its foot, Debug pressed.

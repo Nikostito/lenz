@@ -6,11 +6,11 @@
 use tree_sitter::{Node, Tree};
 
 /// Items found in one file at most; past it [`TestItems::limited`] is set and the rest are not listed.
-const MAX_ITEMS: usize = 10_000;
+pub(super) const MAX_ITEMS: usize = 10_000;
 /// The longest name kept, in bytes; longer names are cut at a character boundary and end with `…`.
-const MAX_NAME: usize = 512;
+pub(super) const MAX_NAME: usize = 512;
 /// Nodes visited between checks that the work is still wanted.
-const CHECK_EVERY: usize = 1024;
+pub(super) const CHECK_EVERY: usize = 1024;
 
 /// How a test is written, which decides how a runner names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,6 +19,8 @@ pub enum TestStyle {
     Spec,
     /// A test-case class and its `def test_*` methods or Rails `test "…" do` blocks.
     Unit,
+    /// A Go test function (`TestTotal`), or a subtest under it (`TestTotal/two_prices`).
+    Go,
 }
 
 /// Whether an item holds other tests or is one.
@@ -336,7 +338,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }

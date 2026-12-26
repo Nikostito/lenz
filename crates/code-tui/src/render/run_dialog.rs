@@ -3,7 +3,7 @@ use super::*;
 use crate::app::Modal;
 use crate::run_dialog::{RunFocus, RunGeometry, Tool};
 use code_core::run_config::NAME;
-use code_core::session::{DialogButton, FieldInput, menu_rows};
+use code_core::session::{DialogButton, FieldInput, first_row, menu_rows};
 use lenz_content::field_edit::Cursor;
 use unicode_width::UnicodeWidthStr;
 
@@ -136,7 +136,7 @@ impl App {
                 buf.set_style(area, style(p.fg, p.bg));
                 let rows = d.members();
                 let (fits, at) = (area.height as usize, member.min(rows.len().saturating_sub(1)));
-                let first = top.unwrap_or((at + 1).saturating_sub(fits)).min(rows.len().saturating_sub(fits));
+                let first = first_row(at, top, rows.len(), fits);
                 for ((i, m), y) in rows.iter().enumerate().skip(first).zip(area.y..area.bottom()) {
                     let row = Rect::new(area.x, y, area.width, 1);
                     let on = is_focused && i == at;
@@ -148,7 +148,7 @@ impl App {
                     g.members.push((row, i));
                 }
                 if rows.is_empty() { kit::text(buf, area.x + 1, y, area.right(), "No configurations to start yet: Insert adds one", style(p.dim, p.bg)); }
-                (g.members_first, g.members_fit) = (first, fits);
+                (g.first, g.total, g.fits) = (first, rows.len(), fits);
                 break;
             }
             let choice = !matches!(f.input, FieldInput::Text);
@@ -193,8 +193,10 @@ impl App {
                 let hint = if fields.iter().any(|f| f.id == pk.field && matches!(f.input, FieldInput::Folder)) { "Type to filter the folders" } else { "Type to filter" };
                 let x = kit::text(buf, row.x, row.y, row.right(), "⌕ ", style(p.dim, ground));
                 if pk.filter.is_empty() { kit::text(buf, x, row.y, row.right(), hint, style(p.dim, ground)); } else { kit::text(buf, x, row.y, row.right(), &pk.filter, style(p.fg, ground).add_modifier(Modifier::BOLD)); }
-                let first = pk.at.saturating_sub(visible as usize - 1);
-                for (i, o) in shown.iter().enumerate().skip(first).take((body.height - 1) as usize) {
+                let fits = (body.height - 1) as usize;
+                let first = first_row(pk.at, top, shown.len(), fits);
+                (g.first, g.total, g.fits) = (first, shown.len(), fits);
+                for (i, o) in shown.iter().enumerate().skip(first).take(fits) {
                     let r = Rect::new(body.x, body.y + 1 + (i - first) as u16, body.width, 1);
                     let st = if i == pk.at { kit::on(p) } else { style(if o.value.is_empty() { p.dim } else { p.fg }, ground) };
                     buf.set_style(r, st);
@@ -211,11 +213,13 @@ impl App {
             let choices = d.choices();
             let w = choices.iter().map(|c| c.label().width()).max().unwrap_or(0) as u16 + 7;
             let room = content.height.saturating_sub(1);
-            let rows = menu_rows(&choices, at, room.saturating_sub(2) as usize);
+            let fits = room.saturating_sub(2) as usize;
+            let (rows, first) = menu_rows(&choices, at, top, fits);
+            (g.first, g.total, g.fits) = (first, rows.len(), fits);
             let outer = Rect::new(tree_area.x, tree_area.y.saturating_add(1), w.min(content.width), (rows.len() as u16 + 2).min(room));
             kit::popup(buf, outer, "", p);
             let menu = inner(outer);
-            for (y, row) in (menu.y..menu.bottom()).zip(rows) {
+            for (y, row) in (menu.y..menu.bottom()).zip(rows.into_iter().skip(first)) {
                 let r = Rect::new(menu.x, y, menu.width, 1);
                 match row {
                     Err(heading) => { kit::text(buf, r.x + 1, y, r.right(), heading, dim); }

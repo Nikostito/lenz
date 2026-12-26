@@ -144,6 +144,8 @@ pub struct Program {
     pub env: Vec<(OsString, OsString)>,
     pub cwd: PathBuf,
     pub label: String,
+    /// A test run whose results are read from what it prints.
+    pub tap: Option<crate::test_report::Tap>,
 }
 
 /// How a terminal's process ended: its exit status, or the signal that terminated it.

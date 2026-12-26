@@ -1,9 +1,13 @@
 use super::*;
 
 static GEM: Adapter = Adapter {
-    id: "rdbg", launch: || json!({}), attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
+    id: "rdbg", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
     threads: "the debug gem reads a thread's stack only while it is paused in Ruby code",
 };
+
+fn paths() -> Paths {
+    Paths { opened: "/link".into(), real: "/real".into() }
+}
 
 /// Answers requests as the Ruby debug gem did in the recorded Rails session (docs/research/ruby-debugger-dap.md),
 /// one stop at a time.
@@ -93,7 +97,7 @@ impl Fake {
 }
 
 fn started() -> (Debugger, Fake) {
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     let mut f = Fake::new();
     d.set_breakpoints(Path::new("/app/c.rb"), vec![Spec { line: 7, ..Spec::default() }]);
     f.run(&mut d);
@@ -336,7 +340,7 @@ fn evaluations_answer_as_trees_to_open_and_watches_open_too() {
 
 #[test]
 fn breakpoints_set_before_the_handshake_wait_and_later_changes_go_at_once() {
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, condition: Some("x > 1".into()), ..Spec::default() }]);
     let out = d.take_outbox();
     assert_eq!(out.len(), 1, "only initialize before the adapter is ready");
@@ -385,7 +389,7 @@ fn termination_and_a_closed_connection_end_the_session() {
 
 #[test]
 fn a_breakpoint_the_adapter_cannot_honour_is_not_sent_and_says_why() {
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     let mut f = Fake::new();
     f.hits = false;
     let path = Path::new("/a.rb");
@@ -403,7 +407,7 @@ fn a_breakpoint_the_adapter_cannot_honour_is_not_sent_and_says_why() {
 
 #[test]
 fn attaching_sends_attach_that_goes_on_running() {
-    let mut d = Debugger::attach(&GEM);
+    let mut d = Debugger::attach(&GEM, &paths());
     let mut f = Fake::new();
     f.run(&mut d);
     assert_eq!(f.seen[..2], ["initialize".to_owned(), "attach".to_owned()]);
@@ -413,11 +417,11 @@ fn attaching_sends_attach_that_goes_on_running() {
 
 #[test]
 fn a_refused_handshake_is_said_in_the_console() {
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     let mut f = Fake::new();
     let out = d.take_outbox();
     f.reply(&mut d, &out[0], false, Value::Null);
-    assert_eq!(d.console().next_back().unwrap().text, "initialize failed: boom");
+    assert_eq!(d.console().next_back().unwrap().text, "initialize failed (debug gem): boom");
     assert!(d.take_outbox().is_empty());
 }
 
@@ -498,7 +502,7 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
     assert!(out.iter().any(|(c, a)| c == "setBreakpoints" && a["breakpoints"] == json!([{"line": 3}, {"line": 9}, {"line": 12}])), "{out:?}");
     assert!(out.iter().any(|(c, a)| c == "setExceptionBreakpoints" && a["filters"] == json!(["any"])), "{out:?}");
     // Muted before the handshake: the first lists go out empty.
-    let mut d = Debugger::new(&GEM);
+    let mut d = Debugger::new(&GEM, &paths());
     d.set_muted(true);
     d.set_breakpoints(Path::new("/a.rb"), vec![Spec { line: 3, ..Spec::default() }]);
     let mut f = Fake::new();
@@ -508,8 +512,8 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
 
 #[test]
 fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
-    static X: Adapter = Adapter { id: "x", launch: || json!({"mode": "exec"}), attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread" };
-    for (mut d, command, arguments) in [(Debugger::new(&X), "launch", json!({"mode": "exec"})), (Debugger::attach(&X), "attach", json!({"pid": 7}))] {
+    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread" };
+    for (mut d, command, arguments) in [(Debugger::new(&X, &paths()), "launch", json!({"mode": "exec"})), (Debugger::attach(&X, &paths()), "attach", json!({"pid": 7}))] {
         let mut f = Fake::new();
         f.hits = false;
         let path = Path::new("/a.x");
@@ -521,4 +525,140 @@ fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
         assert!(next.iter().any(|r| r["command"] == command && r["arguments"] == arguments), "{next:?}");
         assert_eq!(d.breakpoints(path)[0].message.as_deref(), Some("This x debugger has no hit counts: update x or remove the hit count"));
     }
+}
+
+/// Delve 1.28: it starts the program itself and serves until it is told to go. The messages below are its own.
+static DLV: Adapter = Adapter {
+    id: "go", begin: "attach", launch: |p| json!({"mode": "remote", "substitutePath": [{"from": p.opened, "to": p.real}]}), lingers: true,
+    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs",
+};
+
+/// Answer the newest request of `command`, which is taken from the outbox.
+fn answered(d: &mut Debugger, command: &str, success: bool, body: Value) -> Value {
+    let out = d.take_outbox();
+    let r = out.into_iter().rfind(|r| r["command"] == command).unwrap_or_else(|| panic!("no {command}"));
+    d.handle(&json!({"seq": 1, "type": "response", "request_seq": r["seq"], "command": command, "success": success, "message": if success { "" } else { "Unable to evaluate expression" }, "body": body}));
+    r
+}
+
+fn said(d: &Debugger) -> Vec<&str> {
+    d.console().map(|l| l.text.as_str()).collect()
+}
+
+/// A session with Delve, stopped with `frames`.
+fn delve(frames: Value) -> Debugger {
+    let mut d = Debugger::new(&DLV, &paths());
+    let mut f = Fake::new();
+    f.run(&mut d);
+    f.event(&mut d, "stopped", json!({"reason": "exception", "description": "panic", "threadId": 1, "text": "\"boom\""}));
+    d.add_watch("nope");
+    let total = frames.as_array().unwrap().len();
+    answered(&mut d, "stackTrace", true, json!({"stackFrames": frames, "totalFrames": total}));
+    d
+}
+
+fn runtime(id: i64) -> Value {
+    json!({"id": id, "name": "runtime.gopanic", "source": {"path": "/go/src/runtime/panic.go"}, "line": 878, "presentationHint": "subtle"})
+}
+
+#[test]
+fn a_session_begins_as_its_adapter_says() {
+    let mut d = Debugger::new(&DLV, &paths());
+    let mut f = Fake::new();
+    let first = d.take_outbox();
+    f.answer(&mut d, &first[0]);
+    let begin = d.take_outbox().into_iter().next().unwrap();
+    assert_eq!((&begin["command"], &begin["arguments"]), (&json!("attach"), &json!({"mode": "remote", "substitutePath": [{"from": "/link", "to": "/real"}]})));
+    assert!(!d.attached(), "Lenz started the program");
+    d.handle(&json!({"seq": 2, "type": "response", "request_seq": begin["seq"], "command": "attach", "success": false, "message": "Failed to attach",
+        "body": {"error": {"id": 3001, "format": "Failed to attach: no debug session"}}}));
+    assert_eq!(said(&d), ["attach failed (Delve): no debug session"]);
+}
+
+#[test]
+fn a_stop_shows_the_programs_own_frame() {
+    let own = json!({"id": 1004, "name": "main.main", "source": {"path": "/real/main.go"}, "line": 43});
+    let d = delve(json!([runtime(1000), runtime(1001), runtime(1002), runtime(1003), own, runtime(1005)]));
+    assert_eq!((d.selected_index(), d.selected_frame().map(|f| (f.id, f.subtle))), (4, Some((1004, false))));
+    assert!(d.frames()[0].subtle);
+    let mut d = d;
+    let asked: Vec<(String, i64)> = d.take_outbox().into_iter().map(|r| (r["command"].as_str().unwrap().to_owned(), r["arguments"]["frameId"].as_i64().unwrap())).collect();
+    assert_eq!(asked, [("scopes".to_owned(), 1004), ("evaluate".to_owned(), 1004)]);
+    let d = delve(json!([runtime(1000), runtime(1001)]));
+    assert_eq!(d.selected_index(), 0, "nothing but the runtime's");
+}
+
+#[test]
+fn an_errors_own_words_are_shown() {
+    let error = json!({"error": {"id": 2009, "format": "Unable to evaluate expression: could not find symbol value for nope", "showUser": false}});
+    let words = "could not find symbol value for nope";
+    let mut d = delve(json!([{"id": 1000, "name": "main.main", "line": 4}]));
+    answered(&mut d, "evaluate", false, error.clone());
+    assert_eq!(d.watches()[0].value, Some(Err(words.to_owned())));
+    d.evaluate("nope");
+    answered(&mut d, "evaluate", false, error);
+    assert_eq!(said(&d).last(), Some(&words));
+    // DAP's places, and an adapter that gives only `message`.
+    d.evaluate("a.b");
+    answered(&mut d, "evaluate", false, json!({"error": {"format": "{name} has no {_member}, {other}", "variables": {"name": "a", "_member": "{name}"}}}));
+    assert_eq!(said(&d).last(), Some(&"a has no {name}, {other}"));
+    d.evaluate("b");
+    answered(&mut d, "evaluate", false, Value::Null);
+    assert_eq!(said(&d).last(), Some(&"Unable to evaluate expression"));
+    // A breakpoint's condition.
+    let path = Path::new("/real/main.go");
+    d.set_breakpoints(path, vec![Spec { line: 23, condition: Some("nope &&".into()), ..Spec::default() }]);
+    answered(&mut d, "setBreakpoints", true, json!({"breakpoints": [{"verified": false, "message": "1:8: expected operand, found 'EOF'"}]}));
+    assert_eq!(d.breakpoints(path)[0].message.as_deref(), Some("1:8: expected operand, found 'EOF'"));
+}
+
+#[test]
+fn a_debugger_that_lingers_is_told_to_go() {
+    let told = |d: &mut Debugger| d.take_outbox().iter().filter(|r| r["command"] == "disconnect").count();
+    let mut d = delve(json!([{"id": 1000, "name": "main.main", "line": 4}]));
+    let mut f = Fake::new();
+    f.event(&mut d, "exited", json!({"exitCode": 3}));
+    f.event(&mut d, "terminated", json!({}));
+    assert_eq!((told(&mut d), d.status(), d.exit_code()), (1, &Status::Ended, Some(3)));
+    f.event(&mut d, "terminated", json!({}));
+    d.closed();
+    assert_eq!((told(&mut d), d.exit_code()), (0, Some(3)));
+    // Stop has told it already.
+    let mut d = delve(json!([{"id": 1000, "name": "main.main", "line": 4}]));
+    d.disconnect(true);
+    f.event(&mut d, "terminated", json!({}));
+    assert_eq!(told(&mut d), 1);
+    let (mut d, mut f) = started();
+    f.event(&mut d, "terminated", json!({}));
+    assert_eq!(told(&mut d), 0);
+}
+
+#[test]
+fn a_variable_keeps_the_name_its_debugger_gives() {
+    let mut d = delve(json!([{"id": 1000, "name": "main.main", "line": 4}]));
+    answered(&mut d, "scopes", true, json!({"scopes": [{"name": "Locals", "variablesReference": 1000}]}));
+    answered(&mut d, "variables", true, json!({"variables": [
+        {"name": "v", "value": "*main.visitor {name: \"Ada\"}", "type": "*main.visitor", "evaluateName": "v", "variablesReference": 1001},
+        {"name": "~r0", "value": "\"\"", "type": "string", "evaluateName": "", "variablesReference": 0}]}));
+    let rows = d.variable_rows();
+    assert_eq!(rows.iter().map(|r| r.expression.as_deref()).collect::<Vec<_>>(), [None, Some("v"), None]);
+    d.toggle(&rows[1].key);
+    answered(&mut d, "variables", true, json!({"variables": [{"name": "name", "value": "\"Ada\"", "type": "string", "evaluateName": "(*(*\"main.visitor\")(0xc0)).name", "variablesReference": 0}]}));
+    assert_eq!(d.variable_rows()[2].expression.as_deref(), Some("(*(*\"main.visitor\")(0xc0)).name"));
+}
+
+#[test]
+fn a_pointer_opens_straight_to_what_it_points_to() {
+    let mut d = delve(json!([{"id": 1000, "name": "main.main", "line": 4}]));
+    answered(&mut d, "scopes", true, json!({"scopes": [{"name": "Locals", "variablesReference": 1000}]}));
+    answered(&mut d, "variables", true, json!({"variables": [{"name": "v", "value": "*main.visitor {}", "evaluateName": "v", "variablesReference": 1001}]}));
+    let key = d.variable_rows()[1].key.clone();
+    d.toggle(&key);
+    // Delve puts what a pointer points to in one child without a name.
+    answered(&mut d, "variables", true, json!({"variables": [{"name": "", "value": "main.visitor {}", "evaluateName": "(*v)", "variablesReference": 1002}]}));
+    let asked = answered(&mut d, "variables", true, json!({"variables": [{"name": "name", "value": "\"Ada\"", "evaluateName": "(*v).name", "variablesReference": 0}]}));
+    assert_eq!(asked["arguments"]["variablesReference"], 1002);
+    let rows = d.variable_rows();
+    assert_eq!(rows.iter().map(|r| (r.depth, r.name.as_str())).collect::<Vec<_>>(), [(0, "Locals"), (1, "v"), (2, "name")]);
+    assert_eq!(rows[2].key, ["Locals", "v", "name"]);
 }

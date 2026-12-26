@@ -17,9 +17,13 @@ fn marks(s: &Session) -> Vec<(usize, char)> {
 }
 
 /// `settle`, saying on timeout what the debugger, the messages and the terminal show.
-fn wait(s: &mut Session, what: &str, done: impl Fn(&Session) -> bool) {
+pub(super) fn wait(s: &mut Session, what: &str, done: impl Fn(&Session) -> bool) {
+    wait_for(s, 15, what, done)
+}
+
+pub(super) fn wait_for(s: &mut Session, seconds: u64, what: &str, done: impl Fn(&Session) -> bool) {
     let rx = s.completions();
-    let until = std::time::Instant::now() + Duration::from_secs(15);
+    let until = std::time::Instant::now() + Duration::from_secs(seconds);
     while !done(s) {
         if std::time::Instant::now() > until {
             let console: Vec<String> = s.state().debug().map(|d| d.debugger.console().map(|l| l.text.clone()).collect()).unwrap_or_default();
@@ -191,7 +195,7 @@ fn configure(root: &Path, commands: &[(&str, &str)]) {
 }
 
 #[cfg(target_os = "linux")]
-fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String, bool)> {
+pub(super) fn run_tabs(s: &Session) -> Vec<(crate::terminal::Id, String, bool)> {
     s.state().terminal().view(crate::terminal::Panel::Run).tabs().map(|t| (t.id(), t.label().to_owned(), t.running())).collect()
 }
 
@@ -203,7 +207,7 @@ fn start(s: &mut Session, name: &str) {
 }
 
 #[cfg(target_os = "linux")]
-fn lines(file: &Path) -> Vec<String> {
+pub(super) fn lines(file: &Path) -> Vec<String> {
     std::fs::read_to_string(file).unwrap_or_default().lines().map(str::to_owned).collect()
 }
 
@@ -465,10 +469,10 @@ fn a_second_stop_ends_a_program_whose_debugger_does_not_answer() {
 }
 
 #[cfg(target_os = "linux")]
-struct Adapter {
-    input: BufReader<std::os::unix::net::UnixStream>,
-    output: std::os::unix::net::UnixStream,
-    seq: i64,
+pub(super) struct Adapter {
+    pub(super) input: BufReader<std::os::unix::net::UnixStream>,
+    pub(super) output: std::os::unix::net::UnixStream,
+    pub(super) seq: i64,
 }
 
 #[cfg(target_os = "linux")]
@@ -480,12 +484,12 @@ impl Adapter {
             other => panic!("adapter: {other:?}"),
         }
     }
-    fn send(&mut self, mut v: Value) {
+    pub(super) fn send(&mut self, mut v: Value) {
         self.seq += 1;
         v["seq"] = json!(self.seq);
         debug_core::wire::write_message(&mut self.output, &v).unwrap();
     }
-    fn reply(&mut self, request: &Value, body: Value) {
+    pub(super) fn reply(&mut self, request: &Value, body: Value) {
         self.send(json!({"type": "response", "request_seq": request["seq"], "command": request["command"], "success": true, "body": body}));
     }
     /// Read a request, check its command, answer it.
@@ -660,15 +664,15 @@ fn breakpoints_are_saved_for_the_project_and_restored_when_it_opens_again() {
 
 /// A stand-in debug gem that answers every request by its command, records them, and stops where it is told.
 #[cfg(target_os = "linux")]
-struct AutoAdapter {
+pub(super) struct AutoAdapter {
     requests: Arc<std::sync::Mutex<Vec<Value>>>,
-    stops: std::sync::mpsc::Sender<u32>,
+    pub(super) stops: std::sync::mpsc::Sender<u32>,
 }
 
 #[cfg(target_os = "linux")]
 impl AutoAdapter {
     /// `verified`: whether it sets the breakpoints it is given.
-    fn serve(socket: PathBuf, file: PathBuf, verified: bool) -> Self {
+    pub(super) fn serve(socket: PathBuf, file: PathBuf, verified: bool) -> Self {
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let (stops, told) = std::sync::mpsc::channel::<u32>();
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -710,11 +714,11 @@ impl AutoAdapter {
         Self { requests, stops }
     }
 
-    fn commands(&self) -> Vec<String> {
+    pub(super) fn commands(&self) -> Vec<String> {
         self.requests.lock().unwrap().iter().map(|r| r["command"].as_str().unwrap().to_owned()).collect()
     }
 
-    fn breakpoint_lines(&self) -> Vec<Vec<u64>> {
+    pub(super) fn breakpoint_lines(&self) -> Vec<Vec<u64>> {
         self.requests.lock().unwrap().iter().filter(|r| r["command"] == "setBreakpoints")
             .map(|r| r["arguments"]["breakpoints"].as_array().unwrap().iter().map(|b| b["line"].as_u64().unwrap()).collect()).collect()
     }
@@ -920,7 +924,7 @@ fn values_show_on_hover_inline_and_on_the_caret_line_and_the_option_hides_them()
 
 #[test]
 fn ruby_names_are_the_names_a_line_reads() {
-    fn names(t: &str) -> Vec<&str> { super::super::run_debug::ruby_names(t).into_iter().map(|(_, n)| n).collect() }
+    fn names(t: &str) -> Vec<&str> { (crate::run_config::ruby::RDBG.names)(t).into_iter().map(|(_, n)| n).collect() }
     assert_eq!(names("total = @items.sum(&:price) + $tax + @@rate"), ["total", "@items", "$tax", "@@rate"]);
     assert_eq!(names("render json: user, status: :ok # user again"), ["render", "user"]);
     assert_eq!(names("puts \"#{name}: 'quoted'\", 'name', User::Admin, valid?(x)"), ["puts", "name", "x"]);
@@ -1025,7 +1029,7 @@ fn the_run_configurations_dialog_edits_adds_copies_and_removes_them_and_applies_
 }
 
 /// Two entries this Lenz cannot use, around one it can.
-const PARTLY_BROKEN: &str = "[[configuration]]\nname = \"API\"\nkind = \"go\"\npackage = \"./cmd/api\"  # theirs\n\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n[[configuration]]\nname = \"Typo\"\nkind = \"rake\"\ntaks = \"x\"\n";
+const PARTLY_BROKEN: &str = "[[configuration]]\nname = \"API\"\nkind = \"zig\"\npackage = \"./cmd/api\"  # theirs\n\n[[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\n\n[[configuration]]\nname = \"Typo\"\nkind = \"rake\"\ntaks = \"x\"\n";
 
 #[test]
 fn a_configuration_lenz_cannot_use_says_why_where_it_is_listed_run_and_chosen() {
@@ -1040,9 +1044,9 @@ fn a_configuration_lenz_cannot_use_says_why_where_it_is_listed_run_and_chosen() 
     settle(&mut s, |s| s.state().navigation().is_some_and(|n| !n.pending));
     let rows: Vec<_> = s.state().navigation().unwrap().rows.iter().map(|r| (r.label.clone(), r.detail.clone(), r.disabled)).collect();
     let fix = Some("Fix it in .lenz/run.toml first");
-    assert_eq!(rows, [("Seed".into(), "rake db:seed".into(), None), ("Ruby: app/x.rb".into(), "ruby app/x.rb".into(), None), ("API".into(), "Lenz does not know the kind “go”".into(), fix), ("Typo".into(), "“taks” is not a field of Rake task".into(), fix)]);
+    assert_eq!(rows, [("Seed".into(), "rake db:seed".into(), None), ("Ruby: app/x.rb".into(), "ruby app/x.rb".into(), None), ("API".into(), "Lenz does not know the kind “zig”".into(), fix), ("Typo".into(), "“taks” is not a field of Rake task".into(), fix)]);
     s.dispatch(Command::Launch { name: "API".into(), debug: false });
-    assert_eq!(s.state().messages.iter().last().unwrap(), "“API” cannot run: Lenz does not know the kind “go”");
+    assert_eq!(s.state().messages.iter().last().unwrap(), "“API” cannot run: Lenz does not know the kind “zig”");
     // The chosen one becomes unreadable (a newer Lenz wrote it): Run says why.
     std::fs::write(&file, PARTLY_BROKEN.replace("kind = \"rake\"\ntask", "kind = \"node\"\ntask")).unwrap();
     s.dispatch(Command::LaunchSelected { debug: false });
@@ -1061,7 +1065,7 @@ fn the_dialog_lists_a_configuration_lenz_cannot_use_and_can_only_remove_it() {
     assert_eq!(tree(&s), [(0, "Rake".into()), (1, "Seed".into()), (0, "Not understood".into()), (1, "API".into()), (1, "Typo".into())]);
     assert!(dialog(&s).tree().iter().skip(2).all(|r| r.broken && r.kind.is_none()));
     select(&mut s, "API");
-    let why = "Lenz does not know the kind “go”";
+    let why = "Lenz does not know the kind “zig”";
     assert_eq!((dialog(&s).fields().len(), dialog(&s).broken(), dialog(&s).kind()), (0, Some(why), None));
     for b in [DialogButton::Run, DialogButton::Debug] { assert_eq!(dialog(&s).disabled(b).as_deref(), Some(why)) }
     assert_eq!(dialog(&s).disabled(DialogButton::Ok), None, "the others can still be written");
@@ -1095,7 +1099,7 @@ fn rails_in(root: &Path, dir: &str) {
     std::fs::set_permissions(root.join(dir).join("bin/rails"), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn choices(s: &mut Session, scope: crate::navigation::Scope) -> Vec<crate::navigation::Row> {
+pub(super) fn choices(s: &mut Session, scope: crate::navigation::Scope) -> Vec<crate::navigation::Row> {
     s.dispatch(Command::SearchEverywhere { scope, query: String::new() });
     settle(s, |s| s.state().navigation().is_some_and(|n| !n.pending));
     s.state().navigation().unwrap().rows.clone()
@@ -1146,7 +1150,7 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
     let shown = |s: &Session| dialog(s).choices().iter().map(|c| (c.heading, c.label())).collect::<Vec<_>>();
     let ruby = ["Rails server", "Rails console", "Rake task", "Ruby script", "RSpec", "Minitest"];
     let mut expected = vec![(Some("In this project"), "Rails server · backend".to_owned()), (None, "Rails console · backend".to_owned())];
-    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
+    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Go"), "Go program".to_owned()), (None, "go test".to_owned()), (Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
     expected.extend(all.iter().cloned());
     assert_eq!(shown(&s), expected);
     assert!(dialog(&s).offers_import());
@@ -1154,11 +1158,15 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
     s.dispatch(Command::RunDialog(DialogCommand::Add { kind: first.kind, folder: first.folder }));
     assert_eq!((field(&s, "name").value.as_str(), field(&s, "cwd").value.as_str(), dialog(&s).kind()), ("Unnamed", "backend", Some(&crate::run_config::ruby::RAILS_SERVER)));
 
-    // Without Ruby its frameworks are still there to choose, and nothing imports from RubyMine.
+    // Without Ruby its frameworks are still there to choose, and nothing imports from RubyMine. Go's two programs are one
+    // choice.
     let d = tempfile::tempdir().unwrap();
-    let mut s = project_with(d.path(), &[("go.mod", "module x\n"), ("x.py", "def x(): pass\n")], "x.py");
+    let mut s = project_with(d.path(), &[("go.mod", "module x\n"), ("cmd/a/main.go", "package main\n"), ("cmd/b/main.go", "package main\n"), ("x.py", "def x(): pass\n")], "x.py");
+    wait(&mut s, "the module", |s| s.state().run_selected().is_some());
     s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
-    assert_eq!(shown(&s), all);
+    let mut expected = vec![(Some("In this project"), "Go program".to_owned()), (None, "go test".to_owned())];
+    expected.extend(all);
+    assert_eq!(shown(&s), expected);
     assert!(!dialog(&s).offers_import());
     s.dispatch(Command::RunDialog(DialogCommand::ImportRubyMine));
     assert_eq!(dialog(&s).notice, None, "not offered, not done");
@@ -1166,7 +1174,8 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
 
 #[test]
 fn a_menu_with_headings_keeps_the_highlighted_row_in_view() {
-    use crate::session::{Choice, menu_rows};
+    use crate::session::Choice;
+    let menu_rows = |choices: &[Choice], at, room| { let (rows, first) = crate::session::menu_rows(choices, at, None, room); rows.into_iter().skip(first).take(room).collect::<Vec<_>>() };
     let choice = |heading| Choice { heading, kind: &crate::run_config::COMMAND, folder: None };
     let choices = [choice(Some("A")), choice(None), choice(Some("B"))];
     assert_eq!(menu_rows(&choices, 0, 9), [Err("A"), Ok(0), Ok(1), Err("B"), Ok(2)]);
@@ -1180,11 +1189,11 @@ fn a_menu_with_headings_keeps_the_highlighted_row_in_view() {
 #[test]
 fn only_files_a_debugger_reads_take_breakpoints() {
     let d = tempfile::tempdir().unwrap();
-    let files = [("app/x.rb", SCRIPT), ("main.go", "package main\n\nfunc main() {}\n"), ("app/show.html.erb", "<p>\n<%= 1 %>\n</p>\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n")];
+    let files = [("app/x.rb", SCRIPT), ("main.py", "import os\n\ndef main(): pass\n"), ("app/show.html.erb", "<p>\n<%= 1 %>\n</p>\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n")];
     let mut s = project_with(d.path(), &files, "app/x.rb");
     let column = |s: &Session| s.state().has_debug_column(s.state().active().unwrap().id());
-    open_file(&mut s, &d.path().join("main.go"));
-    for id in [CommandId::ToggleBreakpoint, CommandId::EditBreakpointCondition] { assert_eq!(s.disabled(id), Some("Lenz has no debugger for Go yet")) }
+    open_file(&mut s, &d.path().join("main.py"));
+    for id in [CommandId::ToggleBreakpoint, CommandId::EditBreakpointCondition] { assert_eq!(s.disabled(id), Some("Lenz has no debugger for Python yet")) }
     s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
     assert!(s.state().breakpoints().is_empty() && !column(&s));
     // A template takes them, but a click on its line number still selects the line until it has one.
@@ -1203,10 +1212,10 @@ fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
     let mut s = project_with_fake_rdbg(&root);
-    std::fs::write(root.join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+    std::fs::write(root.join("main.py"), "import os\n\ndef main(): pass\n").unwrap();
     std::fs::write(root.join("bin/worker"), "#!/usr/bin/env ruby\nputs 1\n").unwrap();
     // As restored from a Lenz that set them in any file.
-    for (name, line) in [("bin/worker", 1), ("app/x.rb", 1), ("main.go", 2)] {
+    for (name, line) in [("bin/worker", 1), ("app/x.rb", 1), ("main.py", 2)] {
         open_file(&mut s, &root.join(name));
         let doc = s.state().source(s.state().active().unwrap().id()).unwrap().clone();
         s.state.breakpoints.toggle(&root.join(name), &doc, line);
@@ -1225,10 +1234,10 @@ fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
     let tab = s.state().active().unwrap().id();
     assert!(s.state().has_debug_column(tab), "its mark needs the column");
     assert_eq!(s.state().debug_marks(tab, 0..10), [(2, DebugMark::Breakpoint { verified: None, conditional: false, enabled: true, muted: true })]);
-    assert_eq!(s.state().debug_mark_tooltip(tab, 2).as_deref(), Some("Breakpoint (not used: Lenz has no debugger for Go yet); click to remove"));
+    assert_eq!(s.state().debug_mark_tooltip(tab, 2).as_deref(), Some("Breakpoint (not used: Lenz has no debugger for Python yet); click to remove"));
     s.dispatch(Command::Debug(DebugCommand::Tab(crate::session::DebugTab::Breakpoints)));
     let listed: Vec<(String, bool)> = s.state().debug_pane().into_iter().filter_map(|r| match r { crate::session::PaneRow::Breakpoint { place, used, .. } => Some((place, used)), _ => None }).collect();
-    assert_eq!(listed.iter().map(|(p, used)| (p.as_str(), *used)).collect::<std::collections::BTreeSet<_>>(), [("app/x.rb:2", true), ("bin/worker:2", true), ("main.go:3", false)].into());
+    assert_eq!(listed.iter().map(|(p, used)| (p.as_str(), *used)).collect::<std::collections::BTreeSet<_>>(), [("app/x.rb:2", true), ("bin/worker:2", true), ("main.py:3", false)].into());
     s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
     assert_eq!(s.state().breakpoints().all().len(), 3, "no new one there");
     s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
@@ -1279,6 +1288,49 @@ fn debug_without_a_bundle_or_rdbg_says_what_installs_it_and_starts_nothing() {
 }
 
 #[test]
+fn run_current_file_reads_what_kind_of_go_file_it_is() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [("go.mod", "module x\n"), ("main.go", "package main\n\nfunc main() {}\n"), ("store/cart.go", "package store\n"), ("store/cart_test.go", "package store\n"), ("x.py", "def x(): pass\n")];
+    let mut s = project_with(d.path(), &files, "x.py");
+    open_file(&mut s, &d.path().join("main.go"));
+    assert_eq!(s.disabled(CommandId::RunCurrentFile), None);
+    let offered = |s: &mut Session| choices(s, crate::navigation::Scope::Run).into_iter().any(|r| r.label.starts_with("Go: "));
+    assert!(offered(&mut s));
+    s.dispatch(Command::CloseSearchEverywhere);
+    for (file, why) in [("store/cart.go", "Only a Go file of package main can be run"), ("store/cart_test.go", "This file holds tests: Run Tests in File runs them")] {
+        open_file(&mut s, &d.path().join(file));
+        assert_eq!(s.disabled(CommandId::RunCurrentFile), Some(why));
+        s.dispatch(Command::LaunchFile { debug: false });
+        assert_eq!(s.state().messages.last().map(String::as_str), Some(why));
+        assert!(!offered(&mut s), "{file}");
+        s.dispatch(Command::CloseSearchEverywhere);
+    }
+    assert!(s.state().terminal().active().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn go_missing_from_path_is_said_before_anything_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut s = project_with(d.path(), &[("go.mod", "module x\n"), ("cmd/api/main.go", "package main\n\nfunc main() {}\n"), ("x.py", "def x(): pass\n")], "x.py");
+    wait(&mut s, "the module", |s| s.state().run_selected().is_some());
+    super::test_runs::provider_env(&mut s, d.path(), "gopls", json!({"PATH": d.path().join("none")}));
+    s.dispatch(Command::Launch { name: "api".into(), debug: false });
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Go is not on PATH. Install it, or set PATH in the environment of providers.gopls"));
+    assert!(s.state().terminal().active().is_none());
+    let go = d.path().join("tools/go");
+    std::fs::create_dir_all(d.path().join("tools")).unwrap();
+    std::fs::write(&go, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&go, std::fs::Permissions::from_mode(0o755)).unwrap();
+    super::test_runs::provider_env(&mut s, d.path(), "gopls", json!({"PATH": d.path().join("tools")}));
+    s.dispatch(Command::Launch { name: "api".into(), debug: false });
+    assert!(s.state().messages.iter().any(|m| m.contains(&format!("api (Go from providers.gopls: {})", go.display()))), "{:?}", s.state().messages);
+    let program = s.state().terminal().active().unwrap().program().unwrap().clone();
+    assert_eq!((program.program, program.args), (go.into(), vec!["run".into(), "./cmd/api".into()]));
+}
+
+#[test]
 fn nothing_of_ruby_shows_in_a_project_without_it() {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join(".lenz")).unwrap();
@@ -1289,7 +1341,7 @@ fn nothing_of_ruby_shows_in_a_project_without_it() {
     wait(&mut s, "main.go", |s| s.state().current_source().is_some_and(|d| d.source() == go));
     wait(&mut s, "the names", |s| s.state().run_selected().is_some());
     for id in [CommandId::AttachToDebugger, CommandId::ImportRunConfigurations] { assert!(s.state().hidden(id), "{id:?}") }
-    for id in [CommandId::RunCurrentFile, CommandId::DebugCurrentFile] { assert_eq!(s.disabled(id), Some("Lenz cannot run this kind of file yet")) }
+    assert_eq!(s.disabled(CommandId::RunCurrentFile), None);
     let mut said: Vec<String> = Vec::new();
     for group in [crate::actions::CommandGroup::Run, crate::actions::CommandGroup::Debug] {
         for id in CommandId::ALL.iter().copied().filter(|id| id.group() == group && !s.state().hidden(*id)) {
@@ -1406,7 +1458,7 @@ fn the_evaluate_line_answers_as_a_tree_and_watches_join_the_variables() {
 
 #[test]
 fn a_frames_place_is_short_naming_its_gem_or_ruby() {
-    use crate::session::run_debug::frame_place;
+    fn frame_place(path: Option<&Path>, line: u32, root: Option<&Path>) -> String { crate::session::run_debug::frame_place(path, line, root, crate::run_config::ruby::RDBG.library) }
     use std::path::Path;
     let root = Path::new("/work/blog");
     let gem = Path::new("/usr/local/bundle/gems/actionpack-8.1.4.1/lib/action_controller/metal/rendering.rb");
@@ -1588,10 +1640,10 @@ fn programs_run_apart_from_the_shells_and_the_terminal_run_and_debug_windows_tak
 
 #[test]
 fn a_variables_expression_reads_it_from_its_parents_and_its_menu_copies_watches_and_evaluates_it() {
-    use crate::session::{run_debug::row_expression, PaneRow, VarSource};
-    let v = |depth: u16, name: &str, source: VarSource| PaneRow::Variable { depth, name: name.into(), value: "x".into(), kind: Some("T".into()), fold: debug_core::Fold::Leaf, key: vec![], source };
+    use crate::session::{PaneRow, VarSource};
+    let v = |depth: u16, name: &str, source: VarSource| PaneRow::Variable { depth, name: name.into(), value: "x".into(), kind: Some("T".into()), fold: debug_core::Fold::Leaf, key: vec![], source, expression: None, tidy: true };
     let rows = vec![
-        PaneRow::Variable { depth: 0, name: "Local variables".into(), value: String::new(), kind: None, fold: debug_core::Fold::Open, key: vec![], source: VarSource::Scope },
+        PaneRow::Variable { depth: 0, name: "Local variables".into(), value: String::new(), kind: None, fold: debug_core::Fold::Open, key: vec![], source: VarSource::Scope, expression: None, tidy: true },
         v(1, "custom_reports", VarSource::Scope),
         v(2, "0", VarSource::Scope),
         v(3, "\"group\"", VarSource::Scope),
@@ -1602,7 +1654,7 @@ fn a_variables_expression_reads_it_from_its_parents_and_its_menu_copies_watches_
         v(0, "user.posts", VarSource::Evaluated),
         v(1, "1", VarSource::Evaluated),
     ];
-    let e = |at| row_expression(&rows, at);
+    let e = |at| (crate::run_config::ruby::RDBG.expression)(&rows, at);
     assert_eq!(e(1).as_deref(), Some("custom_reports"));
     assert_eq!(e(2).as_deref(), Some("custom_reports[0]"));
     assert_eq!(e(3).as_deref(), Some("custom_reports[0][\"group\"]"));
@@ -1675,12 +1727,12 @@ fn session_of(s: &Session, name: &str) -> u64 {
 
 /// Whether the active file is `file` with the caret on its 1-based `line`.
 #[cfg(target_os = "linux")]
-fn at(s: &Session, file: &Path, line: usize) -> bool {
+pub(super) fn at(s: &Session, file: &Path, line: usize) -> bool {
     s.state().active().is_some_and(|t| t.source == file && s.caret_line(t) == Some(line - 1))
 }
 
 #[cfg(target_os = "linux")]
-fn said(s: &Session) -> &str {
+pub(super) fn said(s: &Session) -> &str {
     s.state().messages.last().map_or("", String::as_str)
 }
 
@@ -1973,12 +2025,12 @@ fn a_compound_starts_every_program_it_lists_and_says_what_it_could_not() {
     let mut s = project_running(d.path(), &[("rails", "exec sleep 30"), ("api", "exec sleep 30"), ("web", "exec sleep 30")]);
     wait(&mut s, "what the project offers", |s| s.state().runs.has("Rails server"));
     let file = d.path().join(crate::run_config::FILE);
-    let more = "[[configuration]]\nname = \"new\"\nkind = \"go\"\n[[configuration]]\nname = \"Unit tests\"\nkind = \"rspec\"\n";
+    let more = "[[configuration]]\nname = \"new\"\nkind = \"zig\"\n[[configuration]]\nname = \"Unit tests\"\nkind = \"rspec\"\n";
     std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + more).unwrap();
     add_compounds(&mut s, d.path(), &[("All", &["api", "web", "api", "old", "Rails server", "new", "Unit tests", "Both"]), ("Both", &["api"])]);
     start(&mut s, "web");
     s.dispatch(Command::Launch { name: "All".into(), debug: false });
-    let parts = ["running api", "web was already running", "“old” is not in .lenz/run.toml", "“Rails server” is not in .lenz/run.toml", "“new”: Lenz does not know the kind “go”",
+    let parts = ["running api", "web was already running", "“old” is not in .lenz/run.toml", "“Rails server” is not in .lenz/run.toml", "“new”: Lenz does not know the kind “zig”",
         "“Unit tests” runs tests, which a compound does not start", "“Both” is a compound, which a compound does not start"];
     assert_eq!(said(&s), parts.join(" · "));
     assert_eq!(s.state().run_selected(), Some("All"), "the choice stays the compound");
@@ -2088,13 +2140,13 @@ fn a_compounds_members_are_ticked_from_the_projects_programs() {
     let mut s = project_running(d.path(), &[("rails", "exec sleep 30"), ("api", "exec sleep 30"), ("web", "exec sleep 30")]);
     wait(&mut s, "what the project offers", |s| s.state().runs.has("Rails server"));
     let file = d.path().join(crate::run_config::FILE);
-    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "[[configuration]]\nname = \"Unit tests\"\nkind = \"rspec\"\n[[configuration]]\nname = \"new\"\nkind = \"go\"\n").unwrap();
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + "[[configuration]]\nname = \"Unit tests\"\nkind = \"rspec\"\n[[configuration]]\nname = \"new\"\nkind = \"zig\"\n").unwrap();
     add_compounds(&mut s, d.path(), &[("All", &["web", "old", "Unit tests", "Both", "new"]), ("Both", &["api"])]);
     s.dispatch(Command::RunDialog(DialogCommand::Open(Some("All".into()))));
     assert_eq!(dialog(&s).fields().iter().map(|f| (f.label, f.input)).collect::<Vec<_>>(), [("Name", FieldInput::Text), ("Configurations", FieldInput::Members)]);
     // The programs in the tree's order, then what it lists and does not start, each with its reason.
     let not = |why: &str| Some(why.to_owned());
-    let lost = [("old", not("is not in .lenz/run.toml")), ("Unit tests", not("runs tests, which a compound does not start")), ("Both", not("is a compound, which a compound does not start")), ("new", not("Lenz does not know the kind “go”"))]
+    let lost = [("old", not("is not in .lenz/run.toml")), ("Unit tests", not("runs tests, which a compound does not start")), ("Both", not("is a compound, which a compound does not start")), ("new", not("Lenz does not know the kind “zig”"))]
         .map(|(n, why)| (n.to_owned(), true, why));
     let programs = |ticked: &[&str]| ["Rails server", "Rails console", "rails", "api", "web"].map(|n| (n.to_owned(), ticked.contains(&n), None)).to_vec();
     assert_eq!(members(&s), [programs(&["web"]), lost.to_vec()].concat());

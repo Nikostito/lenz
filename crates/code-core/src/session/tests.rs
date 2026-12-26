@@ -4,6 +4,10 @@ mod test_items;
 #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 mod test_runs;
 #[cfg(unix)]
+mod go_tests;
+#[cfg(target_os = "linux")]
+mod go_debug;
+#[cfg(unix)]
 mod run_debug;
 mod explorer_history;
 mod explorer;

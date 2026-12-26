@@ -181,6 +181,8 @@ fn create_test_writes_the_generators_test_and_opens_it() {
     assert_eq!(std::fs::read_to_string(&made).unwrap(), "require \"rails_helper\"\n\nRSpec.describe Admin::UserProfile do\nend\n");
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == made));
     assert!(!s.state().active().unwrap().untitled());
+    settle(&mut s, |s| s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("RSpec.describe Admin::UserProfile do"), "where its first test goes: {:?}", before_caret(&s));
     assert_eq!(s.state().tree_reveal().map(|(path, _)| path), Some("spec/models/admin/user_profile_spec.rb".into()));
     assert!(s.state().notices().iter().any(|m| m == "Created test spec/models/admin/user_profile_spec.rb"));
 
@@ -191,6 +193,47 @@ fn create_test_writes_the_generators_test_and_opens_it() {
     // Running it again creates nothing: the test now exists.
     s.dispatch(Command::CreateTest);
     assert!(s.state().notices().iter().any(|m| m.contains("already has a test, spec/models/admin/user_profile_spec.rb")), "{:?}", s.state().notices());
+}
+
+/// The text before the caret, once the new file has the keys.
+fn before_caret(s: &Session) -> String {
+    let doc = s.state().current_source().unwrap();
+    let at = s.state().selection().map_or(0, |s| s.head);
+    doc.range(0..at).unwrap().into_owned()
+}
+
+#[test]
+fn create_test_makes_a_go_test_beside_its_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    // Neither language has declarations to wait for.
+    let open = |s: &mut Session, path: &Path| {
+        s.dispatch(Command::Open(path.to_owned()));
+        settle(s, |s| s.state().current_source().is_some_and(|d| d.source() == path));
+    };
+    let source = "// Package store sells.\npackage store\n\nfunc Get() {}\n";
+    let mut s = project_with(&root, &[("x.py", "def x(): pass\n"), ("api/go.mod", "module m\n"), ("api/store/http_client.go", source), ("api/store/cart.zig", "\n"), ("api/store/empty.go", "\n")], "x.py");
+    open(&mut s, &root.join("api/store/http_client.go"));
+    assert_eq!(s.disabled(CommandId::CreateTest), None);
+    let text = |package: &str| format!("package {package}\n\nimport \"testing\"\n\nfunc TestHttpClient(t *testing.T) {{\n\t\n}}\n");
+    assert_eq!(s.create_test_proposal(), Ok(("api/store/http_client_test.go".to_owned(), text("store"))));
+    // What the editor holds counts, saved or not.
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    let at = source.find("store\n").unwrap();
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: at..at + 5, text: "shop".into() }], kind: crate::text::EditKind::Paste });
+    assert_eq!(s.create_test_proposal().unwrap().1, text("shop"));
+    for (bad, why) in [("api/store/client.go", "A Go test's name ends with _test.go"), ("api/store/client_test.rb", "A Go test's name ends with _test.go")] { assert_eq!(s.create_test_refusal(bad).as_deref(), Some(why)) }
+    s.dispatch(Command::CreateTest);
+    let made = root.join("api/store/http_client_test.go");
+    assert_eq!(std::fs::read_to_string(&made).unwrap(), text("shop"));
+    settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == made));
+    settle(&mut s, |s| s.state().selection().is_some());
+    assert!(before_caret(&s).ends_with("{\n\t"), "in the function: {:?}", before_caret(&s));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("This file is a test"));
+    open(&mut s, &root.join("api/store/empty.go"));
+    assert_eq!(s.create_test_proposal(), Err("no test can be proposed for this file".to_owned()));
+    open(&mut s, &root.join("api/store/cart.zig"));
+    assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
 }
 
 #[test]

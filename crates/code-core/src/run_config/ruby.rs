@@ -4,35 +4,55 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use lenz_content::highlight::Language;
 use serde_json::json;
 
-use super::{Configuration, Debugger, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, Part, Place, Tests, args}, quote_arg};
-use crate::{test_items::ruby_test_file, test_run::{self, Plan}};
+use super::{Configuration, Debugger, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use crate::{session::{PaneRow, VarSource}, test_items::ruby_test_file, test_scaffold::{self, NewTest}, test_run::{self, Plan, Selector}};
 
 pub static GROUP: Group = Group {
     name: "Ruby",
     frameworks: &[&RAILS_SERVER, &RAILS_CONSOLE, &RAKE, &RUBY, &RSPEC, &MINITEST],
     manifests: &["Gemfile", "gems.rb", "bin/rails"],
     file: |path| path.ends_with(".rb"),
+    test_path: |path| path.ends_with(".rb") && test_scaffold::is_test_path(path),
+    new_test: Some(&NewTests { ending: ".rb", refusal: "A Ruby test's name ends with .rb", propose: new_test }),
     // A Rails app's server and console.
     offers: |dir| {
         if !crate::preferences::runnable(&dir.join("bin/rails")) { return Vec::new() }
         [&RAILS_SERVER, &RAILS_CONSOLE].map(|kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) }).into()
     },
-    open_file: |path| path.ends_with(".rb").then(|| Configuration::new("", &RUBY).with("script", Value::Text(path.to_owned()))),
-    env: crate::semantics::provider::ruby_provider_env,
+    open_file: |file| file.path.ends_with(".rb").then(|| Ok(Configuration::new("", &RUBY).with("script", Value::Text(file.path.to_owned())))),
+    tool: Some(Tool { program: "ruby", provider: "ruby-lsp" }),
     debugger: Some(&RDBG),
 };
+
+/// The test Rails' or RSpec's generators would write, where they would put it in the source's project: the nearest folder
+/// above it holding a `Gemfile`, else the opened one.
+fn new_test(source: &Source) -> Option<NewTest> {
+    let gemfiles: std::collections::HashSet<&str> = source.files.iter().filter_map(|p| {
+        let (dir, name) = p.rsplit_once('/').unwrap_or(("", p));
+        crate::semantics::provider::GEMFILES.contains(&name).then_some(dir)
+    }).collect();
+    // A relative path's ancestors end at "", the opened folder.
+    let prefix = Path::new(source.rel).ancestors().skip(1).filter_map(Path::to_str).find(|d| gemfiles.contains(d)).unwrap_or("");
+    let inner = |p| if prefix.is_empty() { Some(p) } else { str::strip_prefix(p, prefix).and_then(|r| r.strip_prefix('/')) };
+    let layout = test_scaffold::Layout::of(source.files.iter().filter_map(|p| inner(p)));
+    let new = test_scaffold::new_test(inner(source.rel)?, layout)?;
+    Some(if prefix.is_empty() { new } else { NewTest { path: format!("{prefix}/{}", new.path), ..new } })
+}
 
 /// The `debug` gem.
 pub static RDBG: Debugger = Debugger {
     adapter: debug_core::Adapter {
         id: "rdbg",
         // Lenz starts the program itself: `launch` runs it without stopping at its first line.
-        launch: || json!({}),
+        begin: "launch",
+        launch: |_| json!({}),
+        lingers: false,
         attach: || json!({"nonstop": true}),
         name: "debug gem",
         update: "update it (gem \"debug\")",
@@ -40,7 +60,16 @@ pub static RDBG: Debugger = Debugger {
     },
     languages: &[Language::Ruby],
     templates: &["erb", "haml", "slim", "jbuilder", "builder", "arb", "rabl"],
-    exceptions: &["any"],
+    exceptions: Ok(&["any"]),
+    always: &[],
+    scripts: true,
+    wait: Duration::from_secs(120),
+    names,
+    asked: |name| name.starts_with(['@', '$']) || name == "self",
+    fence: "ruby",
+    expression,
+    tidy: true,
+    library,
     hint: " (`,info` runs a debugger command)",
     start: debug,
 };
@@ -106,8 +135,34 @@ pub static RUBY: Framework = Framework {
 };
 
 /// Both run by the same rules ([`crate::test_run`]); a file is one's or the other's.
-static RSPEC_TESTS: Tests = Tests { file: |rel| ruby_test_file(rel) == Some(&RSPEC), home: test_run::home, plan: test_run::plan, report: test_run::report };
-static MINITEST_TESTS: Tests = Tests { file: |rel| ruby_test_file(rel) == Some(&MINITEST), ..RSPEC_TESTS };
+pub(crate) static RSPEC_TESTS: Tests = Tests {
+    file: |rel| ruby_test_file(rel) == Some(&RSPEC),
+    left_out: |_| false,
+    home: test_run::home,
+    // Its line does.
+    select: |_, _| None,
+    named: |_| None,
+    plan: test_run::plan,
+    covers: |c| {
+        let mut path = c.text("path").unwrap_or_default();
+        while let Some((file, line)) = path.rsplit_once(':') && line.parse::<u32>().is_ok() { path = file; }
+        Some((path.to_owned(), true))
+    },
+    apart: &[' ', '#', ':', '.'],
+    exact: false,
+    report: |plan, report| {
+        std::fs::create_dir_all(&report.cache).map_err(|e| e.to_string())?;
+        let reporter = crate::test_report::install(&report.cache).map_err(|e| e.to_string())?;
+        test_run::report(plan, &reporter, &report.file);
+        Ok(())
+    },
+};
+static MINITEST_TESTS: Tests = Tests {
+    file: |rel| ruby_test_file(rel) == Some(&MINITEST),
+    select: crate::test_items::minitest_selector,
+    named: |name| name.rsplit_once('#').map(|(_, method)| Selector::Method(method.to_owned())),
+    ..RSPEC_TESTS
+};
 
 pub static RSPEC: Framework = Framework {
     id: "rspec",
@@ -312,4 +367,86 @@ pub fn debug(plan: Plan, root: &Path, socket: &Path) -> Result<Plan, String> {
     // The program's own output stays in the terminal tab; the debugger's goes over the socket without colours.
     env.push(("RUBY_DEBUG_NO_COLOR".into(), "1".into()));
     Ok(Plan { program, args, env, label: format!("Debug {}", plan.label), ..plan })
+}
+/// The names a line of Ruby reads, in order, with their byte ranges: locals and methods (`count`), and `@ivar`,
+/// `@@cvar` and `$global`. Not a method called on something (`.count`), a constant or `Scope::Name`, a symbol
+/// (`:count`), a keyword argument's label (`count:`), words inside strings (but inside `#{…}`) or a comment.
+fn names(text: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    let mut names = Vec::new();
+    let bytes = text.as_bytes();
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    // The open quote, while in a string; whether in a `#{…}` of a double-quoted one.
+    let (mut quote, mut interpolating) = (None::<u8>, false);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote && !interpolating {
+            if b == b'\\' { i += 2; continue }
+            if b == q { quote = None } else if q == b'"' && b == b'#' && bytes.get(i + 1) == Some(&b'{') { interpolating = true; i += 1 }
+            i += 1;
+            continue;
+        }
+        if interpolating && b == b'}' { interpolating = false; i += 1; continue }
+        if !interpolating && (b == b'"' || b == b'\'') { quote = Some(b); i += 1; continue }
+        if b == b'#' { break }
+        let start = i;
+        let mut j = i;
+        if b == b'$' { j += 1 } else { while j < bytes.len() && bytes[j] == b'@' && j - i < 2 { j += 1 } }
+        let Some(first) = text.get(j..).and_then(|t| t.chars().next()) else { break };
+        if !(first.is_alphabetic() || first == '_') {
+            i = start + text.get(start..).and_then(|t| t.chars().next()).map_or(1, char::len_utf8);
+            continue;
+        }
+        let end = j + text.get(j..).unwrap_or_default().find(|c: char| !ident(c)).unwrap_or(text.len() - j);
+        i = end;
+        let before = text.get(..start).and_then(|t| t.chars().next_back());
+        let after = text.get(end..).unwrap_or_default();
+        let plain = j == start;
+        let called = before.is_some_and(|c| c == '.' || c == ':' || ident(c));
+        let label = plain && after.starts_with(':') && !after.starts_with("::");
+        let constant = plain && first.is_uppercase();
+        let predicate = plain && (after.starts_with('?') || after.starts_with('!')) ;
+        if !(called || label || constant || predicate) {
+            names.push((start..end, text.get(start..end).unwrap_or_default()));
+        }
+    }
+    names
+}
+
+/// The Ruby expression that reads the variable of row `at`: its parents' expression and how a child is reached from
+/// it (`custom_reports[0]["group"]`, `user.instance_variable_get(:@name)`, `name.length` for the gem's `#length`).
+/// None where Ruby cannot name it (a method's return value, a raised exception).
+fn expression(rows: &[PaneRow], at: usize) -> Option<String> {
+    let (depth, name, source) = match rows.get(at)? {
+        PaneRow::Variable { depth, name, source, .. } => (*depth, name.as_str(), source),
+        _ => return None,
+    };
+    // A scope's variables (under their scope's heading at depth 0) are named by themselves; an evaluation's or a
+    // watch's top row by its expression.
+    let base = if matches!(source, VarSource::Scope) { 1 } else { 0 };
+    if depth == base {
+        return match name { "return value" | "raised exception" => None, _ => Some(name.to_owned()) };
+    }
+    if depth < base { return None }
+    let parent = rows[..at].iter().rposition(|r| matches!(r, PaneRow::Variable { depth: d, .. } if *d == depth - 1))?;
+    let parent = expression(rows, parent)?;
+    let quoted = name.len() >= 2 && name.starts_with('"') && name.ends_with('"');
+    Some(if name.starts_with('@') {
+        format!("{parent}.instance_variable_get(:{name})")
+    } else if let Some(method) = name.strip_prefix('#').filter(|m| !m.is_empty() && m.chars().all(|c| c.is_alphanumeric() || c == '_')) {
+        format!("{parent}.{method}")
+    } else if name.parse::<i64>().is_ok() || quoted || name.starts_with(':') {
+        format!("{parent}[{name}]")
+    } else {
+        return None;
+    })
+}
+
+/// A gem's name (`actionpack-8.1.4.1` is `actionpack`), or `ruby` for its own files.
+fn library(path: &str) -> Option<String> {
+    if let Some((_, rest)) = path.rsplit_once("/gems/") {
+        let dir = rest.split('/').next().unwrap_or_default();
+        return Some(match dir.rsplit_once('-') { Some((name, version)) if version.starts_with(|c: char| c.is_ascii_digit()) => name, _ => dir }.to_owned());
+    }
+    (path.contains("/lib/ruby/") || path.starts_with("<internal:")).then(|| "ruby".to_owned())
 }

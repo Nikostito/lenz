@@ -1,5 +1,7 @@
-//! How the debugger's values, threads and lines read, the same in both adapters: what the gem sends, without what
-//! nobody reads (object addresses, runs of spaces, a path where a name will do).
+//! How a debugger's values, threads and lines read, the same in both adapters: what it sends, without what nobody reads
+//! (a path where a name will do, and where the debugger is `tidy` object addresses and runs of spaces).
+
+use std::borrow::Cow;
 
 use lenz_content::theme::{mix, readable, Palette};
 
@@ -15,12 +17,12 @@ pub fn inline_value_color(p: &Palette) -> u32 {
     readable(mix(p.ink(ground).secondary, p.accent, 0.35), ground, p.fg, 4.5)
 }
 
-/// `value` on one line as it is read: a run of blanks is one space, and an object's address goes
+/// `value` on one line as it is read; with `tidy` a run of blanks is one space, and an object's address goes
 /// (`#<Order:0x00007f15 @id=1>` reads `#<Order @id=1>`). Copy Value still copies the whole value.
-pub fn plain_value(value: &str) -> String { plain_start(value, usize::MAX) }
+pub fn plain_value(value: &str, tidy: bool) -> String { plain_start(value, usize::MAX, tidy) }
 
 /// The start of [`plain_value`], at most `max` characters: a row reads no more of a long value than it shows.
-fn plain_start(value: &str, max: usize) -> String {
+fn plain_start(value: &str, max: usize, tidy: bool) -> String {
     let mut out = String::with_capacity(value.len().min(256));
     let mut rest = value;
     let mut chars = rest.chars();
@@ -29,11 +31,11 @@ fn plain_start(value: &str, max: usize) -> String {
         if c.is_whitespace() {
             out.push(' ');
             count += 1;
-            rest = rest.trim_start();
+            rest = if tidy { rest.trim_start() } else { chars.as_str() };
             chars = rest.chars();
             continue;
         }
-        if let Some(address) = rest.strip_prefix(":0x") {
+        if tidy && let Some(address) = rest.strip_prefix(":0x") {
             let after = address.trim_start_matches(|c: char| c.is_ascii_hexdigit());
             // An address of a pointer's length, not a symbol or a hash's `a:0x1f`.
             if address.len() - after.len() >= 8 { rest = after; chars = rest.chars(); continue }
@@ -46,23 +48,26 @@ fn plain_start(value: &str, max: usize) -> String {
 }
 
 /// [`plain_value`] in at most `max` characters; one that is cut says so before its closing mark (`["a", "b…]`).
-pub fn brief_value(value: &str, max: usize) -> String {
-    let plain = plain_start(value, max.saturating_add(1));
+pub fn brief_value(value: &str, max: usize, tidy: bool) -> String {
+    let plain = plain_start(value, max.saturating_add(1), tidy);
     if plain.chars().count() <= max { return plain }
     let close = match plain.chars().next() { Some('"') => "\"", Some('[') => "]", Some('{') => "}", Some('#') if plain.starts_with("#<") => ">", _ => "" };
     let kept: String = plain.chars().take(max.saturating_sub(1 + close.len())).collect();
     format!("{}…{close}", kept.trim_end())
 }
 
-/// The type to show before a value, where the value does not say it: not `{Integer} 12`, `{Array} [1]` or
-/// `{Order} #<Order …>`.
-pub fn shown_type<'a>(kind: Option<&'a str>, value: &str) -> Option<&'a str> {
-    let kind = kind.filter(|k| !k.is_empty() && *k != "error")?;
-    let said = match kind {
-        "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" => true,
+/// The type to show before a value, where the value does not say it: not `{Integer} 12`, `{Array} [1]`,
+/// `{Order} #<Order …>` or `{[]int} []int len: 1…`. A Go type is written as in its code: `store.Level`, without the path
+/// of its package.
+pub fn shown_type<'a>(kind: Option<&'a str>, value: &str) -> Option<Cow<'a, str>> {
+    let kind = kind.filter(|k| !k.is_empty() && *k != debug_core::FAILED)?;
+    let in_path = |c: char| c.is_alphanumeric() || "_.-~%+/".contains(c);
+    let kind = if kind.contains('/') { Cow::Owned(kind.split_inclusive(|c| !in_path(c)).map(|name| name.rsplit_once('/').map_or(name, |(_, last)| last)).collect()) } else { Cow::Borrowed(kind) };
+    let said = match &*kind {
+        "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" => true,
         "Array" => value.starts_with('['),
         "Hash" => value.starts_with('{'),
-        _ => value.strip_prefix("#<").and_then(|v| v.strip_prefix(kind)).is_some_and(|v| !v.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
+        _ => value.strip_prefix("#<").unwrap_or(value).strip_prefix(&*kind).is_some_and(|v| !v.starts_with(|c: char| c.is_alphanumeric() || c == '_')),
     };
     (!said).then_some(kind)
 }
@@ -81,8 +86,12 @@ pub fn value_color(value: &str, p: &Palette) -> Option<u32> {
 }
 
 /// A thread's name as it reads: the gem names one without a name by its place (`#1 /srv/shop/bin/shop.rb:8:in
-/// '<main>'`), of which the main thread reads `#1 main` and another `#3 worker.rb:12`.
+/// '<main>'`), of which the main thread reads `#1 main` and another `#3 worker.rb:12`. Delve names a goroutine by what
+/// it runs (`* [Go 1] main.greet (Thread 812)`): `Go 1 main.greet`.
 pub fn thread_label(name: &str) -> String {
+    if let Some((number, runs)) = name.trim_start_matches("* ").strip_prefix('[').and_then(|n| n.split_once("] ")) {
+        return format!("{number} {}", runs.split(" (Thread ").next().unwrap_or(runs));
+    }
     let (number, place) = match name.split_once(' ') { Some((n, rest)) if n.starts_with('#') => (Some(n), rest), _ => (None, name) };
     if !place.starts_with('/') { return name.to_owned() }
     let place = if place.contains("<main>") { "main" } else {
@@ -98,24 +107,52 @@ mod tests {
 
     #[test]
     fn values_read_on_one_line_without_addresses_and_say_when_they_are_cut() {
-        assert_eq!(plain_value("#<Order:0x00007f154aca7bd0 @id=1,\n  @book=#<Book:0x00007f154aca7b08>>"), "#<Order @id=1, @book=#<Book>>");
-        assert_eq!(plain_value("{a: :b, c:0x1f}"), "{a: :b, c:0x1f}", "a short number is no address");
-        assert_eq!(brief_value("[\"The Little Schemer      2\"]", 40), "[\"The Little Schemer 2\"]");
-        assert_eq!(brief_value("\"abcdefghij\"", 8), "\"abcde…\"");
-        assert_eq!(brief_value("[1, 2, 3, 4]", 8), "[1, 2,…]");
-        assert_eq!(brief_value("#<Order:0x00007f154aca7bd0 @id=1, @lines=[]>", 14), "#<Order @id=…>");
-        assert_eq!(plain_start(&"ab  ".repeat(100_000), 6), "ab ab ", "a long value is read no further than it shows");
-        assert_eq!((brief_value("", 5), brief_value("été été", 5)), (String::new(), "été…".to_owned()));
+        assert_eq!(plain_value("#<Order:0x00007f154aca7bd0 @id=1,\n  @book=#<Book:0x00007f154aca7b08>>", true), "#<Order @id=1, @book=#<Book>>");
+        assert_eq!(plain_value("{a: :b, c:0x1f}", true), "{a: :b, c:0x1f}", "a short number is no address");
+        assert_eq!(brief_value("[\"The Little Schemer      2\"]", 40, true), "[\"The Little Schemer 2\"]");
+        assert_eq!(brief_value("\"abcdefghij\"", 8, true), "\"abcde…\"");
+        assert_eq!(brief_value("[1, 2, 3, 4]", 8, true), "[1, 2,…]");
+        assert_eq!(brief_value("#<Order:0x00007f154aca7bd0 @id=1, @lines=[]>", 14, true), "#<Order @id=…>");
+        assert_eq!(plain_start(&"ab  ".repeat(100_000), 6, true), "ab ab ", "a long value is read no further than it shows");
+        assert_eq!((brief_value("", 5, true), brief_value("été été", 5, true)), (String::new(), "été…".to_owned()));
     }
 
     #[test]
     fn a_type_shows_only_where_the_value_does_not_say_it() {
-        for (kind, value) in [("Integer", "12"), ("NilClass", "nil"), ("Array", "[1]"), ("Hash", "{}"), ("Order", "#<Order:0x00007f154aca7bd0>"), ("error", "NameError")] {
+        for (kind, value) in [("Integer", "12"), ("NilClass", "nil"), ("Array", "[1]"), ("Hash", "{}"), ("Order", "#<Order:0x00007f154aca7bd0>")] {
             assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}");
         }
-        assert_eq!(shown_type(Some("Order"), "#<OrderLine>"), Some("Order"), "another class's name");
-        assert_eq!(shown_type(Some("Time"), "2026-10-04 12:00:00"), Some("Time"));
+        assert_eq!(shown_type(Some("Order"), "#<OrderLine>").as_deref(), Some("Order"), "another class's name");
+        assert_eq!(shown_type(Some("Time"), "2026-10-04 12:00:00").as_deref(), Some("Time"));
         assert_eq!(shown_type(None, "1"), None);
+    }
+
+    #[test]
+    fn go_values_are_shown_as_sent() {
+        let value = "map[string]string [\"a\": \"x  y\",\n]";
+        assert_eq!(plain_value(value, false), "map[string]string [\"a\": \"x  y\", ]");
+        assert_eq!(plain_value("*main.node {next:0xc000012345}", false), "*main.node {next:0xc000012345}");
+        assert_eq!(brief_value("\"abcdefghij\"", 8, false), "\"abcde…\"");
+    }
+
+    #[test]
+    fn a_go_type_shows_only_where_the_value_does_not_say_it() {
+        for (kind, value) in [("[]float64", "[]float64 len: 1, cap: 1, [1.5]"), ("string", "\"x\""), ("int", "2"), ("bool", "true"), ("float64", "3.75"), ("*main.visitor", "*main.visitor nil"), ("error", "error nil")] {
+            assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}");
+        }
+        for (kind, value) in [("int32", "2"), ("main.Level", "High (2)")] { assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind)) }
+        // Delve names a type by its package's whole path, and a value by the package's name.
+        for (kind, value) in [("*example.com/shop/api/store.Cart", "*store.Cart {Owner: \"Ada\"}"), ("[]example.com/shop/store.Item", "[]store.Item len: 0, cap: 0, nil"), ("map[example.com/a.Key]*example.com/b-c/d.Node", "map[a.Key]*d.Node nil")] {
+            assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}");
+        }
+        assert_eq!(shown_type(Some("example.com/shop/api/store.Level"), "Gold (1)").as_deref(), Some("store.Level"));
+        assert_eq!(shown_type(Some(debug_core::FAILED), "could not find symbol value for nope"), None);
+    }
+
+    #[test]
+    fn goroutines_are_named_by_what_they_run() {
+        assert_eq!(thread_label("* [Go 1] main.greet (Thread 812)"), "Go 1 main.greet");
+        assert_eq!(thread_label("[Go 19] time.Sleep"), "Go 19 time.Sleep");
     }
 
     #[test]
