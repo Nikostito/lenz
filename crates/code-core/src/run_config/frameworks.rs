@@ -319,6 +319,9 @@ pub type Folders = HashMap<PathBuf, (Vec<Kind>, bool)>;
 pub type FindOwn = fn(&Path, &Path, &Settings, &mut Vec<(String, String)>) -> Result<Option<Own>, String>;
 
 impl Group {
+    /// Whether the user can choose what its projects run on.
+    pub fn has_tools(&self) -> bool { self.environment.is_some() || super::both(self).is_some() }
+
     /// The frameworks that the user can choose from for its tests.
     pub fn runners(&self) -> impl Iterator<Item = Kind> {
         self.frameworks.iter().copied().filter(|k| self.runner.is_some() && k.tests.is_some())
@@ -357,7 +360,7 @@ impl std::fmt::Debug for Group {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.name) }
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &super::rust::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &super::rust::GROUP, &super::cpp::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {

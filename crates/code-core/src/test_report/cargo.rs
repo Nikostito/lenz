@@ -482,7 +482,7 @@ impl Said {
 }
 
 /// `line` without the terminal's codes for colours, links and progress.
-fn plain(line: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn plain(line: &str) -> std::borrow::Cow<'_, str> {
     if !line.contains('\x1b') { return line.into() }
     let mut out = String::with_capacity(line.len());
     let mut rest = line;

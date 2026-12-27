@@ -1,7 +1,7 @@
 //! The *Tools* of the Run/Debug Configurations dialog, through the real mouse and keys.
 use super::*;
 use crate::run_dialog::RunFocus;
-use code_core::session::{DialogButton, DialogCommand, ENVIRONMENT, FieldId, RUNNER};
+use code_core::session::{DEBUGGER, DialogButton, DialogCommand, ENVIRONMENT, FieldId, RUNNER};
 use ratatui::layout::Rect;
 use std::os::unix::fs::PermissionsExt;
 
@@ -388,4 +388,27 @@ fn choose(shop: &Shop, a: &mut App) {
     std::fs::remove_dir_all(shop.home.join(".nvm")).unwrap();
     key(a, KeyCode::Char('a'), KeyModifiers::ALT);
     press(a, KeyCode::Esc);
+}
+
+/// C has no version to choose, and on Linux a debugger.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_terminal_chooses_the_debugger_of_a_language() {
+    let (shop, mut a) = opened();
+    let a = &mut a;
+    std::fs::write(shop.root.join("tool.c"), "int main(void) { return 0; }\n").unwrap();
+    a.dispatch(Command::OpenRetained(shop.root.join("tool.c")));
+    settle(a, |a| a.session.state().current_source().is_some_and(|d| d.source().ends_with("tool.c")));
+    a.run(CommandId::ChooseTools);
+    let screen = lines(a, 120, 30);
+    assert!(screen.iter().any(|l| l.contains("Debugger") && l.contains("Automatic · LLDB")), "{screen:#?}");
+    assert_eq!(fields(a), [("Debugger", "Automatic · LLDB".to_owned())]);
+    press(a, KeyCode::F(4));
+    assert_eq!(list(a), (DEBUGGER, ["Automatic", "LLDB", "GDB"].map(str::to_owned).to_vec()));
+    for _ in 0..2 { press(a, KeyCode::Down); }
+    press(a, KeyCode::Enter);
+    key(a, KeyCode::Char('a'), KeyModifiers::ALT);
+    assert_eq!(fields(a), [("Debugger", "GDB".to_owned())]);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(config(shop.dir.path()).providers).unwrap()).unwrap();
+    assert_eq!(saved["providers"]["cpp"], serde_json::json!({ "debugger_name": "gdb" }));
 }

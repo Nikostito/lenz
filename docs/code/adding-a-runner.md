@@ -111,7 +111,8 @@ A runner uses its language's debugger (`Group.debugger`) and needs nothing of it
 program and arguments. `Plan.debugged` holds what must be added then: pytest turns its workers off there. A runner that
 builds a program first, as `go test` does, says so in `Plan.build`: the debugger then builds with the
 language's own tool and starts the program that comes out. Check there that it finds your runner's tests. `cargo test`
-builds and starts them itself, and the debugger takes over each program as Cargo starts it (`run_config/rust/debug.rs`). One that
+builds and starts them itself, and the debugger takes over each program as Cargo starts it (`run_config/rust/debug.rs`); C's and C++'s script does the same (`run_config/cpp/debug.rs`). A second debugger of a language is a line
+in `TWO` in `run_config/debuggers.rs`: the *Tools* then offer both. One that
 needs another debugger names it in `Plan.under`, as Bun does.
 
 ## The tests

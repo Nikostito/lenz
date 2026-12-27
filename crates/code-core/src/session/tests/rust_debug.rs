@@ -87,6 +87,7 @@ fn a_held_program_starts_under_its_debugger() {
     let launch = lldb.asked("launch").remove(0);
     assert_eq!((&launch["program"], &launch["cwd"]), (&json!(root.join("tools/web")), &json!(root.join("shop"))));
     assert_eq!((&launch["runInTerminal"], &launch["console"], launch.to_string().contains("secret")), (&json!(true), &json!("integratedTerminal"), false));
+    assert_eq!(launch["initCommands"][1], "lenz_rust");
     assert!(launch["initCommands"][0].as_str().unwrap().starts_with("command script import \"") && launch["initCommands"][0].as_str().unwrap().ends_with("/lenz_lldb.py\""));
     // The program became the launcher's, with its arguments whole and without what was for the script.
     wait(&mut s, "its arguments", |_| lines(&root.join("tab")).len() == 8);
@@ -325,15 +326,20 @@ fn installed(dir: &Path, more: &[(&str, &str)]) -> Option<(Session, PathBuf)> {
         ("core/Cargo.toml", "[package]\nname = \"shop-core\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"), ("core/src/lib.rs", CART), ("core/tests/api.rs", "#[test]\nfn api() {\n    let none = shop_core::Cart::default().total();\n    assert_eq!(none, 0.0);\n}\n")];
     files.extend(more);
     let mut s = project_with(&root, &files, "app/src/main.rs");
+    lldb(&mut s, &root, "rust-analyzer");
+    Some((s, root))
+}
+
+/// Has the programs of `server`'s language debugged by the LLDB that `LENZ_LLDB` names.
+pub(super) fn lldb(s: &mut Session, root: &Path, server: &str) {
     if let Some(lldb) = std::env::var_os("LENZ_LLDB").map(PathBuf::from) {
         // One that is unpacked and not installed finds neither its libraries nor its Python.
         let lib = lldb.join("lib");
         let python = std::fs::read_dir(&lib).unwrap().flatten().map(|e| e.path()).find(|p| p.join("site-packages").is_dir() || p.join("encodings").is_dir()).expect("its Python");
         let own = if python.join("encodings").is_dir() { ("PYTHONHOME", lldb.clone()) } else { ("PYTHONPATH", python.join("site-packages")) };
-        super::test_runs::provider(&mut s, &root, "rust-analyzer", "debugger", json!(lldb.join("bin/lldb-dap")));
-        super::test_runs::provider_env(&mut s, &root, "rust-analyzer", json!({"LD_LIBRARY_PATH": lib, (own.0): own.1}));
+        super::test_runs::provider(s, root, server, "debugger", json!(lldb.join("bin/lldb-dap")));
+        super::test_runs::provider_env(s, root, server, json!({"LD_LIBRARY_PATH": lib, (own.0): own.1}));
     }
-    Some((s, root))
 }
 
 fn step(s: &mut Session, step: debug_core::Step) { go(s, DebugCommand::Step(step)) }
@@ -345,7 +351,7 @@ fn rows_by_expression(s: &mut Session) -> (Vec<String>, Vec<String>) {
     let rows = |s: &Session| {
         let all = s.state().debug_pane();
         (0..all.len()).filter_map(|at| match &all[at] {
-            PaneRow::Variable { depth, name, value, fold, key, source: VarSource::Scope, .. } if *depth > 0 && key.first().is_some_and(|scope| scope == "Locals") => Some((name.clone(), value.clone(), *fold, key.clone(), (crate::run_config::rust::debug::LLDB.expression)(&all, at))),
+            PaneRow::Variable { depth, name, value, fold, key, source: VarSource::Scope, .. } if *depth > 0 && key.first().is_some_and(|scope| scope == "Locals") => Some((name.clone(), value.clone(), *fold, key.clone(), (s.state().debug().unwrap().with.expression)(&all, at))),
             _ => None,
         }).collect::<Vec<_>>()
     };
@@ -674,5 +680,56 @@ fn the_installed_lldb_debugs_an_async_test() {
     go(&mut s, DebugCommand::Resume);
     slow(&mut s, "its end", |s| over(s) && !s.state().test_results().running());
     assert_eq!(said(&s), "Debug cargo test: waits: 1 passed, 0 failed");
+    all_gone(&mut s, d.path());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_installed_gdb_debugs_a_program_and_tests() {
+    let d = tempfile::tempdir().unwrap();
+    let Some((mut s, root)) = installed(d.path(), &[]) else { return };
+    super::test_runs::provider(&mut s, &root, "rust-analyzer", "debugger", serde_json::Value::Null);
+    super::cpp_debug::gdb(&mut s, &root, "rust-analyzer");
+    let (cart, main) = (root.join("core/src/lib.rs"), root.join("app/src/main.rs"));
+    mark(&mut s, &cart, 12, |b| b.condition = Some("count == 4".into()));
+    mark(&mut s, &main, 12, |_| {});
+    s.set_stop_on_exceptions(true);
+    s.dispatch(Command::Launch { name: "room".into(), debug: true });
+    stopped(&mut s, &main, 12);
+    let shown = ["name", "total", "cart", "none"].map(|name| value(&s, name).unwrap_or_default());
+    assert_eq!(shown, ["\"tea\"", "3.5", "{…}", "{…}"]);
+    let (read, _) = rows_by_expression(&mut s);
+    assert!(["cart.items", "total"].iter().all(|e| read.iter().any(|r| r == e)), "{read:?}");
+    assert_eq!(["total * 2.0", "cart.items[0]"].map(|e| evaluate(&mut s, e)), ["7", "In Rust GDB reads fields and variables, and no item of a list by its index"]);
+    evaluate(&mut s, "total = 10.5");
+    slow(&mut s, "the changed number", |s| value(s, "total").as_deref() == Some("10.5"));
+    go(&mut s, DebugCommand::Resume);
+    stopped(&mut s, &cart, 12);
+    step(&mut s, debug_core::Step::Over);
+    stopped(&mut s, &cart, 13);
+    slow(&mut s, "the sum", |s| value(s, "sum").as_deref() == Some("8"));
+    s.clear_breakpoints();
+    go(&mut s, DebugCommand::Resume);
+    slow(&mut s, "the panic", |s| title(s) == "Paused on an exception: panic");
+    stopped(&mut s, &main, 26);
+    go(&mut s, DebugCommand::Resume);
+    slow(&mut s, "its end", over);
+    let text = tab_text(&s);
+    assert!(text.contains(r#"total 10.5 None {"tea": 3} 5 Some("a b") secret"#) && text.contains("no room"), "{text}");
+    assert_eq!(said(&s), "Debug room ended: Exited with status 101");
+    assert!(!console(&s).iter().any(|l| ["Breakpoint", "[New", "No symbol", "No source"].iter().any(|own| l.contains(own))), "{:?}", console(&s));
+    all_gone(&mut s, d.path());
+    s.dispatch(Command::Launch { name: "serve".into(), debug: true });
+    slow(&mut s, "serving", |s| tab_text(s).contains("serving"));
+    s.dispatch(Command::StopLaunch(On::Focus));
+    slow(&mut s, "its end, stopped", over);
+    all_gone(&mut s, d.path());
+    mark(&mut s, &cart, 23, |_| {});
+    s.dispatch(Command::DebugTests(RunScope::Line(20)));
+    stopped(&mut s, &cart, 23);
+    slow(&mut s, "six", |s| value(s, "six").as_deref() == Some("6"));
+    go(&mut s, DebugCommand::Resume);
+    slow(&mut s, "its end", |s| over(s) && !s.state().test_results().running());
+    assert_eq!(said(&s), "Debug cargo test: tests::prices: 1 passed, 0 failed");
     all_gone(&mut s, d.path());
 }

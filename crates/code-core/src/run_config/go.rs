@@ -84,7 +84,7 @@ pub static DLV: Debugger = Debugger {
         update: "update it (go install github.com/go-delve/delve/cmd/dlv@latest)",
         threads: "it is running",
         terminal: false,
-        no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+        no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Go],
     templates: &[],

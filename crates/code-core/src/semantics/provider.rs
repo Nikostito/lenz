@@ -1094,7 +1094,11 @@ pub fn ruby_provider_env(settings: &Settings, dir: &Path) -> Vec<(String, String
 
 /// The environment the settings of language server `id` give; empty when they set none.
 pub fn provider_env(settings: &Settings, id: &str) -> Vec<(String, String)> {
-    PROVIDERS.iter().find(|p| p.id == id).map(|p| settings.launch(p).env).unwrap_or_default()
+    match PROVIDERS.iter().find(|p| p.id == id) {
+        Some(p) => settings.launch(p).env,
+        // A language whose server Lenz does not run has an entry for its tools alone (`cpp`).
+        None => settings.providers.get(id).map(|s| s.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default(),
+    }
 }
 
 /// The `PATH` in `env`, as [`find_executable`] takes it.
@@ -1204,9 +1208,12 @@ pub struct ProviderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PathBuf>,
     /// Java: Microsoft's java-debug, a jar that Eclipse JDT LS runs. JavaScript and TypeScript: js-debug's `dapDebugServer.js`.
-    /// Rust: LLDB's `lldb-dap`.
+    /// Rust, C and C++: LLDB's `lldb-dap`, or GDB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debugger: Option<PathBuf>,
+    /// `gdb`: Rust's, or C's and C++'s, programs are debugged by GDB in place of LLDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debugger_name: Option<String>,
     /// Arguments instead of the provider's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -1629,6 +1636,19 @@ pub fn save_tools(file: &Path, edits: &[(PathBuf, &str, Tools, Tools)]) -> Resul
             if languages.is_empty() { folders.remove(folder); }
             if folders.is_empty() { settings.remove("tools"); }
         }
+        Ok(())
+    })
+}
+
+/// Write which debugger is the one of `entry`, in place of `was`. The path of another one does not stay.
+pub fn save_debugger(file: &Path, entry: &str, name: Option<&str>, another: bool) -> Result<(), String> {
+    change_settings(file, "debugger", |settings| {
+        let providers = object_in(settings, "providers", "providers")?;
+        let own = object_in(providers, entry, &format!("{entry} settings"))?;
+        set(own, "debugger_name", name);
+        if another { own.remove("debugger"); }
+        if own.is_empty() { providers.remove(entry); }
+        if providers.is_empty() { settings.remove("providers"); }
         Ok(())
     })
 }

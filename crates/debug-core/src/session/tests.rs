@@ -2,7 +2,7 @@ use super::*;
 
 static GEM: Adapter = Adapter {
     id: "rdbg", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
-    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 fn paths() -> Paths {
@@ -540,7 +540,7 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
 
 #[test]
 fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
-    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None };
+    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None };
     for (mut d, command, arguments) in [(Debugger::new(&X, &paths(), json!({})), "launch", json!({"mode": "exec"})), (Debugger::attach(&X, &paths()), "attach", json!({"pid": 7}))] {
         let mut f = Fake::new();
         f.hits = false;
@@ -558,7 +558,7 @@ fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
 /// Delve 1.28: it starts the program itself and serves until it is told to go. The messages below are its own.
 static DLV: Adapter = Adapter {
     id: "go", begin: "attach", launch: |p| json!({"mode": "remote", "substitutePath": [{"from": p.opened, "to": p.real}]}), lingers: true,
-    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 /// Answer the newest request of `command`, which is taken from the outbox.
@@ -694,7 +694,7 @@ fn a_pointer_opens_straight_to_what_it_points_to() {
 /// debugpy 1.8.23, started by Lenz: it asks for the program's terminal. The messages below are its own.
 static PY: Adapter = Adapter {
     id: "debugpy", begin: "launch", launch: |p| json!({"console": "integratedTerminal", "pathMappings": [{"localRoot": p.opened, "remoteRoot": p.real}]}), lingers: true,
-    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]), one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]), one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 fn debugpy() -> (Debugger, Fake) {
@@ -834,7 +834,7 @@ fn ports_other_programs_can_use_end_the_session() {
 
 static JAVA: Adapter = Adapter {
     id: "java", begin: "attach", launch: |_| json!({"hostName": "127.0.0.1"}), lingers: false, attach: || json!({}), name: "java-debug", update: "install version 0.53.1",
-    threads: "it is running", terminal: false, no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+    threads: "it is running", terminal: false, no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 /// A Java program that runs, with the threads 1 (`main`) and 6.
@@ -1070,7 +1070,7 @@ fn a_lazy_value_is_read_at_once_and_opens_to_its_children() {
 /// LLDB, with the commands of Lenz's script. The messages below are its own.
 static LLDB: Adapter = Adapter {
     id: "lldb-dap", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({}), name: "LLDB", update: "update it", threads: "it is running",
-    terminal: true, no_errors: None, one_thread: false, exit_code: false, settle: Some("`lenz_once"), exceptions: Some(Caught { set: "`set panics", remove: "`delete panics", name: "panic", library: |path| path.starts_with("/std/") }), old_threads: true,
+    terminal: true, no_errors: None, one_thread: false, exit_code: false, settle: Some("`lenz_once"), exceptions: Some(Caught { set: "`set panics", remove: "`delete panics", name: "panic" }), library: Some(|path| path.starts_with("/std/")), old_threads: true,
     evaluates: Some(["Expression evaluation in Rust not supported", "LLDB knows names, not calls"]), context: "watch", names: false, quiet: &["Attached to", "(lldb) "],
     written: Some(|name, value, kind| (name != "user").then(|| (value.trim_start_matches('<').into(), format!("&{kind}")))),
 };
@@ -1308,4 +1308,55 @@ fn a_long_refusal_becomes_one_line() {
     d.pending.insert(900, Pending::Variables { generation: d.generation, reference: 5 });
     d.handle(&json!({"type": "response", "request_seq": 900, "command": "variables", "success": true, "body": {"variables": [{"name": "[0]", "value": "3", "evaluateName": "*([0])", "variablesReference": 0}]}}));
     assert!(matches!(&d.nodes[&5], Children::Loaded(v) if v[0].expression.is_none()));
+}
+
+#[test]
+fn a_project_behind_a_link_shows_its_own_paths() {
+    let paths = Paths { opened: "/link".into(), real: "/real".into() };
+    let mut d = Debugger::new(&GEM, &paths, Value::Null);
+    d.frames.clear();
+    d.status = Status::Stopped;
+    d.stop = Some(Stop { thread: 1, reason: "breakpoint".into(), description: None });
+    let _ = d.take_outbox();
+    d.request("stackTrace", json!({}), Pending::StackTrace { generation: d.generation, start: 0, thread: 1 });
+    let seq = d.take_outbox().last().unwrap()["seq"].clone();
+    d.handle(&json!({"type": "response", "request_seq": seq, "command": "stackTrace", "success": true, "body": {"stackFrames": [{"id": 1, "name": "a", "line": 1, "source": {"path": "/real/src/a.c"}}, {"id": 2, "name": "b", "line": 1, "source": {"path": "/reality/b.c"}}]}}));
+    assert_eq!(d.frames().iter().map(|f| f.path.clone().unwrap()).collect::<Vec<_>>(), [PathBuf::from("/link/src/a.c"), "/reality/b.c".into()]);
+}
+
+/// GDB says of a `throw` or a panic only that one of its own breakpoints was hit.
+#[test]
+fn a_breakpoint_that_waits_for_exceptions_is_no_breakpoint_of_the_users() {
+    static CPP: Adapter = Adapter { exceptions: None, settle: None, ..LLDB_LIKE };
+    static RUST: Adapter = Adapter { exceptions: Some(Caught { set: "panics", remove: "no_panics", name: "panic" }), settle: None, ..LLDB_LIKE };
+    const LLDB_LIKE: Adapter = Adapter {
+        id: "gdb", begin: "launch", launch: |_| json!({}), attach: || json!({}), lingers: false, name: "GDB", update: "", threads: "", terminal: true, no_errors: None, one_thread: false, exit_code: true,
+        settle: None, exceptions: None, library: Some(|path| path.starts_with("/usr/")), old_threads: false, evaluates: None, context: "watch", names: false, quiet: &[], written: None,
+    };
+    for (adapter, said) in [(&CPP, None), (&RUST, Some("Function \"rust_panic\" not defined.\nBreakpoint 9 (rust_panic) pending.\n")), (&RUST, Some("Breakpoint 9 at 0x1234: file x.rs, line 3.\n"))] {
+        let (mut d, mut f) = (Debugger::new(adapter, &paths(), json!({})), Fake::new());
+        d.set_exception_filters(vec![if said.is_some() { "panic" } else { "throw" }.into()]);
+        let first = d.take_outbox();
+        f.reply(&mut d, &first[0], true, json!({"supportsConfigurationDoneRequest": true, "exceptionBreakpointFilters": [{"filter": "throw", "label": "throw"}]}));
+        f.event(&mut d, "initialized", json!({}));
+        for r in d.take_outbox() {
+            match r["command"].as_str().unwrap() {
+                "setExceptionBreakpoints" => f.reply(&mut d, &r, true, json!({"breakpoints": if said.is_none() { json!([{"id": 9, "verified": true}]) } else { json!([]) }})),
+                "evaluate" => f.reply(&mut d, &r, true, json!({"result": said.unwrap(), "variablesReference": 0})),
+                _ => f.answer(&mut d, &r),
+            }
+        }
+        f.run(&mut d);
+        for (number, reason) in [(9, "exception"), (3, "breakpoint")] {
+            f.event(&mut d, "stopped", json!({"reason": "breakpoint", "threadId": 1, "hitBreakpointIds": [number], "allThreadsStopped": true}));
+            let out = d.take_outbox();
+            f.reply(&mut d, out.iter().find(|r| r["command"] == "stackTrace").unwrap(), true, json!({"totalFrames": 2, "stackFrames": [
+                {"id": 1, "name": "__cxa_throw", "line": 1, "source": {"path": "/usr/lib/throw.cc"}}, {"id": 2, "name": "main", "line": 22, "source": {"path": "/shop/main.cpp"}}]}));
+            assert_eq!(d.stop().unwrap().reason, reason, "{said:?} {number}");
+            if number == 9 { assert_eq!(d.selected_frame().unwrap().name, "main", "{said:?}") }
+            f.run(&mut d);
+            d.resume();
+            f.run(&mut d);
+        }
+    }
 }

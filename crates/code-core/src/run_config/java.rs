@@ -70,7 +70,7 @@ pub static JAVA_DEBUG: Debugger = Debugger {
         update: "install version 0.53.1 with Install Language Server…",
         threads: "it is running",
         terminal: false,
-        no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+        no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Java],
     templates: &[],

@@ -1183,7 +1183,7 @@ impl Session {
     /// For the test runner: put `plan`, `kind`'s, under its debugger ([`Self::reach`]); its debug session starts once the
     /// run started.
     pub(super) fn reach_tests(&mut self, kind: run_config::Kind, plan: &mut crate::test_run::Plan, site: Site) -> Result<(&'static run_config::Debugger, u64, Reach), String> {
-        let with = match plan.under { Some(with) => with, None => run_config::for_kind(kind, &self.state.found)? };
+        let with = match plan.under { Some(with) => with, None => run_config::chosen(run_config::for_kind(kind, &self.state.found)?, self.state.semantics.settings()) };
         self.launches.next += 1;
         let id = self.launches.next;
         Ok((with, id, self.reach(with, id, plan, site)?))
@@ -1318,7 +1318,7 @@ impl Session {
     }
 
     pub(super) fn debug_connected(&mut self, id: u64, result: Result<Arc<Connection>, String>) -> Effect {
-        let program = self.folder_of(id).and_then(|folder| held::program(&folder));
+        let program = self.folder_of(id).and_then(|folder| held::whole(&folder).or_else(|| Some(serde_json::json!({"program": held::program(&folder)?}))));
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
         match result {
             // Stopped before that: the adapter goes with its connection.
@@ -1326,7 +1326,7 @@ impl Session {
             Ok(c) => {
                 d.connection = Some(c);
                 d.debugger.note("Connected");
-                if let Some(program) = program { d.debugger.set_launch(serde_json::json!({"program": program})) }
+                if let Some(program) = program { d.debugger.set_launch(program) }
                 self.flush_debugger();
             }
             Err(e) if d.held() => { let why = self.no_adapter(id, &e); self.held_in_vain(id, why) }
@@ -1383,12 +1383,15 @@ impl Session {
 
     /// Session `id` ended, its adapter's last `words` read: one without a tab to say so is over, and an adapter goes.
     fn debug_over(&mut self, id: u64, words: &str) -> Effect {
+        let folder = self.folder_of(id);
         if self.awaits_tab(id) { let why = self.no_adapter(id, words); return self.program_over(id, true, &why) }
         if self.state.session_mut(id).is_some_and(|d| d.held()) { let why = self.no_adapter(id, words); self.held_in_vain(id, why); return Effect::default() }
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
         // What started the stopped program would go on with its next one, as Cargo with the documentation's tests.
         if d.stopping && matches!(d.with.way, Way::Held { .. }) && let Some((tab, _)) = d.program { self.stop_terminal(tab) }
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
+        // The program was the debugger's: its tab does not know how it ended.
+        if let (Some(code), Some(folder)) = (d.debugger.exit_code(), folder.filter(|f| f.join("args").exists())) { held::finish(folder, code, d.cancel.clone()) }
         if d.with.adapter.terminal && d.connection.take().is_some() && let (Some(why), Some((tab, _))) = (d.debugger.failure(), d.program) {
             self.state.messages.push(why.to_owned());
             self.stop_terminal(tab);

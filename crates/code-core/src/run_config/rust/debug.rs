@@ -9,18 +9,18 @@ use super::tests::tested;
 use crate::{run_config::{debuggers::plain_names, Aid, Begin, Debugger, Way}, session::{PaneRow, VarSource}, test_run::Plan};
 
 /// What Lenz teaches LLDB: Rust's formatters, one stop for each line, steps that pass by the standard library.
-const SCRIPT: (&str, &str) = ("lenz_lldb.py", include_str!("../../../lldb/lenz_lldb.py"));
+pub(in crate::run_config) const SCRIPT: (&str, &str) = ("lenz_lldb.py", include_str!("../../../lldb/lenz_lldb.py"));
+
+pub(in crate::run_config) const LLDB_QUIET: &[&str] = &["To get started with the debug console", "For more information visit https://lldb", "Running initCommands", "Running preRunCommands", "(lldb) ", "Executable binary set to", "Attached to process", "-- Thread ",
+    "warning: this version of LLDB has no plugin for the language \"rust\""];
+
+pub(in crate::run_config) const NONE: &str = "Cargo started no program of this computer's own: is the project built for another target?";
 
 pub static LLDB: Debugger = Debugger {
     adapter: debug_core::Adapter {
         id: "lldb-dap",
         begin: "launch",
-        launch: |paths| {
-            let mut launch = json!({"runInTerminal": true, "console": "integratedTerminal"});
-            // Rust writes real paths into a program. `sourceMap` would take the place of the script's own.
-            if paths.real != paths.opened { launch["preRunCommands"] = json!([format!("settings append target.source-map {} {}", quoted(&paths.real), quoted(&paths.opened))]) }
-            launch
-        },
+        launch: lldb_launch,
         // Lenz lists no running programs to attach to.
         attach: || json!({}),
         lingers: false,
@@ -35,16 +35,15 @@ pub static LLDB: Debugger = Debugger {
             set: "`breakpoint set -N lenz_panics -r (^|::)rust_panic$",
             remove: "`breakpoint delete lenz_panics",
             name: "panic",
-            library: |path| library(path).is_some(),
         }),
+        library: Some(|path| library(path).is_some()),
         old_threads: true,
         // The compiler's words, which are about C++.
         evaluates: Some(["<user expression", "No calls, and no items in a calculation: in Rust LLDB reads cart.items[0].price and total * 2.0"]),
         // In `repl` a name that is also a command of LLDB's runs that.
         context: "watch",
         names: false,
-        quiet: &["To get started with the debug console", "For more information visit https://lldb", "Running initCommands", "Running preRunCommands", "(lldb) ", "Executable binary set to", "Attached to process", "-- Thread ",
-            "warning: this version of LLDB has no plugin for the language \"rust\""],
+        quiet: LLDB_QUIET,
         written: Some(written),
     },
     languages: &[Language::Rust],
@@ -60,8 +59,15 @@ pub static LLDB: Debugger = Debugger {
     tidy: false,
     library,
     hint: " (numbers can be changed: `x = 1`)",
-    way: Way::Held { hold, begin, none: "Cargo started no program of this computer's own: is the project built for another target?" },
+    way: Way::Held { hold, begin, none: NONE },
 };
+
+pub(in crate::run_config) fn lldb_launch(paths: &debug_core::Paths) -> serde_json::Value {
+    let mut launch = json!({"runInTerminal": true, "console": "integratedTerminal"});
+    // The compiler writes real paths into a program. `sourceMap` would take the place of the script's own.
+    if paths.real != paths.opened { launch["preRunCommands"] = json!([format!("settings append target.source-map {} {}", quoted(&paths.real), quoted(&paths.opened))]) }
+    launch
+}
 
 /// The variables that name Cargo's runner for programs of this computer's own: they win over every setting of a project, and
 /// cause no new build.
@@ -72,7 +78,7 @@ pub(crate) fn runners() -> Vec<String> {
 }
 
 /// Cargo starts the programs of `plan` by `script`.
-fn hold(plan: &mut Plan, script: &Path) -> Result<(), String> {
+pub(in crate::run_config) fn hold(plan: &mut Plan, script: &Path) -> Result<(), String> {
     let Some(script) = script.to_str().filter(|s| !s.contains(char::is_whitespace)) else {
         // Cargo splits a runner at its blanks.
         return Err("Debug needs a temporary folder without blanks in its path, and TMPDIR has one".into());
@@ -87,9 +93,15 @@ fn hold(plan: &mut Plan, script: &Path) -> Result<(), String> {
 /// `lldb-dap`, told of all but the program: that is not built yet.
 fn begin(plan: &Plan, aid: &Aid) -> Result<Begin, String> {
     one_program(plan)?;
-    let lldb = lldb(plan, aid)?;
+    lldb_begin(plan, aid, ["rust-analyzer", "Rust"], &["lenz_rust"])
+}
+
+/// `lldb-dap` for programs of the language of `[its server, its name]`, with Lenz's script and `more` commands after it.
+pub(in crate::run_config) fn lldb_begin(plan: &Plan, aid: &Aid, of: [&str; 2], more: &[&str]) -> Result<Begin, String> {
+    let lldb = lldb(plan, aid, of)?;
     let script = crate::test_report::install(aid.cache, SCRIPT, |_| false).map_err(|e| format!("Lenz cannot keep its script for the debugger: {e}"))?;
-    let launch = json!({"cwd": plan.cwd.to_string_lossy(), "initCommands": [format!("command script import {}", quoted(&script))]});
+    let commands: Vec<String> = std::iter::once(format!("command script import {}", quoted(&script))).chain(more.iter().map(|&c| c.to_owned())).collect();
+    let launch = json!({"cwd": plan.cwd.to_string_lossy(), "initCommands": commands});
     Ok(Begin { program: Some(lldb.into()), args: Vec::new(), without: &[], launch })
 }
 
@@ -111,14 +123,14 @@ pub(in crate::run_config) fn one_program(plan: &Plan) -> Result<(), String> {
 
 /// The `lldb-dap` that the settings name, else the one on `plan`'s `PATH`, or of those with a version in their name the
 /// newest; on macOS also where Apple's tools and Homebrew keep it.
-fn lldb(plan: &Plan, aid: &Aid) -> Result<PathBuf, String> {
-    if let Some(own) = aid.settings.providers.get("rust-analyzer").and_then(|p| p.debugger.as_ref()) {
-        return if own.is_file() { Ok(own.clone()) } else { Err(format!("The debugger of rust-analyzer in providers.json is not there: {}", own.display())) };
+fn lldb(plan: &Plan, aid: &Aid, [server, language]: [&str; 2]) -> Result<PathBuf, String> {
+    if let Some(own) = aid.settings.providers.get(server).and_then(|p| p.debugger.as_ref()) {
+        return if own.is_file() { Ok(own.clone()) } else { Err(format!("The debugger of {server} in providers.json is not there: {}", own.display())) };
     }
     let path = plan.env.iter().rev().find(|(name, _)| name == "PATH").map(|(_, v)| v.clone()).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let elsewhere: &[&str] = if cfg!(target_os = "macos") { &["/Library/Developer/CommandLineTools/usr/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"] } else { &[] };
     newest(&path).or_else(|| elsewhere.iter().map(|dir| Path::new(dir).join("lldb-dap")).find(|p| p.is_file()))
-        .ok_or_else(|| "Debugging Rust needs LLDB 18 or newer: install the package lldb (on macOS, Xcode's command line tools), or set the path of lldb-dap as debugger of rust-analyzer in providers.json".to_owned())
+        .ok_or_else(|| format!("Debugging {language} needs LLDB 18 or newer: install the package lldb (on macOS, Xcode's command line tools), or set the path of lldb-dap as debugger of {server} in providers.json"))
 }
 
 /// `lldb-dap` of the folders of `path`, else the newest `lldb-dap-<version>` there.
@@ -131,7 +143,7 @@ fn newest(path: &OsStr) -> Option<PathBuf> {
 }
 
 /// The crate of a file that is not the project's: one of the standard library's, or one that Cargo downloaded.
-fn library(path: &str) -> Option<String> {
+pub(in crate::run_config) fn library(path: &str) -> Option<String> {
     let first = |rest: &str| rest.split('/').next().filter(|name| !name.is_empty()).map(str::to_owned);
     if let Some((_, rest)) = path.split_once("/rustlib/src/rust/library/") { return first(rest) }
     if path.starts_with("/rustc/") && let Some((_, rest)) = path.split_once("/library/") { return first(rest) }
@@ -145,7 +157,7 @@ fn library(path: &str) -> Option<String> {
 }
 
 /// A value and its type in Rust's words, of LLDB's, which are C++'s. An `async fn` has variables that only the compiler knows.
-fn written(name: &str, value: &str, kind: &str) -> Option<(String, String)> {
+pub(in crate::run_config) fn written(name: &str, value: &str, kind: &str) -> Option<(String, String)> {
     if ["(anonymous)", "_task_context", "__arg", "__awaitee"].iter().any(|own| name.starts_with(own)) { return None }
     let value = match value.split_once(' ') {
         // The address before what a reference leads to, and the number of a `char`.
@@ -170,6 +182,8 @@ fn type_name(kind: &str) -> String {
     // A type nested this deep is a compiler's own.
     if !number.is_empty() || kind.len() > 2000 { return if number.is_empty() { kind } else { number }.to_owned() }
     if let Some(to) = kind.strip_suffix('*') { return format!("&{}", type_name(to)) }
+    // As GDB writes them.
+    for before in ["*mut ", "*const "] { if let Some(to) = kind.strip_prefix(before) { return format!("&{}", type_name(to)) } }
     for before in ["&", "dyn "] { if let Some(rest) = kind.strip_prefix(before) { return format!("{before}{}", type_name(rest)) } }
     // Some names LLDB takes whole from Rust, and there `char` is Rust's.
     let all = |list: &str| parts(list).filter(|p| !NOT_SAID.contains(p)).map(|p| if p == "char" { p.to_owned() } else { type_name(p) }).collect::<Vec<_>>().join(", ");
@@ -190,7 +204,7 @@ fn type_name(kind: &str) -> String {
 }
 
 /// What stands between the commas of `list` itself.
-fn parts(list: &str) -> impl Iterator<Item = &str> {
+pub(in crate::run_config) fn parts(list: &str) -> impl Iterator<Item = &str> {
     let (mut depth, mut before) = (0i32, ' ');
     list.split(move |c| {
         match c { '<' | '(' | '[' => depth += 1, ')' | ']' => depth -= 1, '>' if before != '-' => depth -= 1, _ => {} }
@@ -263,7 +277,7 @@ mod unit {
     fn values_and_types_are_as_rust_writes_them() {
         for (kind, own) in [("int", "i32"), ("unsigned int", "u32"), ("unsigned char", "u8"), ("char", "i8"), ("char32_t", "char"), ("long", "i64"), ("unsigned long", "u64"), ("unsigned __int128", "u128"), ("double", "f64"), ("void", "()"), ("bool", "bool"),
             ("alloc::string::String", "String"), ("&str", "&str"), ("&[t::Item]", "&[Item]"), ("&dyn core::fmt::Debug", "&dyn Debug"), ("int[2]", "[i32; 2]"), ("unsigned char[3][2]", "[[u8; 2]; 3]"),
-            ("shop_core::Cart *", "&Cart"), ("alloc::vec::Vec<t::Item, alloc::alloc::Global> **", "&&Vec<Item>"), ("alloc::vec::Vec<t::Item *, alloc::alloc::Global>", "Vec<&Item>"),
+            ("shop_core::Cart *", "&Cart"), ("*mut alloc::string::String", "&String"), ("alloc::vec::Vec<t::Item, alloc::alloc::Global> **", "&&Vec<Item>"), ("alloc::vec::Vec<t::Item *, alloc::alloc::Global>", "Vec<&Item>"),
             ("core::option::Option<u64>", "Option<u64>"), ("core::option::Option<char>", "Option<char>"), ("(alloc::string::String, u32)", "(String, u32)"), ("(i32, &str, f64)", "(i32, &str, f64)"), ("t::Life<2>", "Life<2>"),
             ("std::collections::hash::map::HashMap<alloc::string::String, alloc::vec::Vec<unsigned int, alloc::alloc::Global>, std::hash::random::RandomState, alloc::alloc::Global>", "HashMap<String, Vec<u32>>"),
             ("alloc::boxed::Box<dyn core::ops::function::Fn(i32) -> i32, alloc::alloc::Global>", "Box<dyn Fn(i32) -> i32>"), ("t::deep::Global", "Global"), ("t::main::{closure_env#0}", "{closure_env#0}"), ("", ""), ("a<b", "a<b"), ("a>", "a>"), ("(", "("), ("*", "&"), ("x[", "x[")] {

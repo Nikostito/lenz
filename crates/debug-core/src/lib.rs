@@ -8,4 +8,4 @@ pub mod session;
 pub mod wire;
 
 pub use connection::{ConnectError, Connection, Incoming};
-pub use session::{FAILED, Adapter, Answer, Breakpoint, Caught, ConsoleKind, ConsoleLine, Debugger, Fold, Frame, Inspected, OPEN_PORT, Paths, Peek, RunRequest, Slot, Spec, Status, Step, Stop, Thread, VariableRow, Watch};
+pub use session::{FAILED, Adapter, Answer, Breakpoint, Caught, Written, ConsoleKind, ConsoleLine, Debugger, Fold, Frame, Inspected, OPEN_PORT, Paths, Peek, RunRequest, Slot, Spec, Status, Step, Stop, Thread, VariableRow, Watch};

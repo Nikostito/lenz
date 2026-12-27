@@ -680,10 +680,10 @@ fn a_file_lenz_cannot_test_says_so_without_naming_a_language() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("proj");
     std::fs::create_dir_all(&root).unwrap();
-    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.c", "int x;\n")], "app/x.rb");
+    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.lua", "x = 1\n")], "app/x.rb");
     assert_eq!((s.disabled(CommandId::RunTestAtCaret), s.disabled(CommandId::RunTestsInFile)), (Some("No tests in this file"), None));
-    s.dispatch(Command::OpenRetained(root.join("x.c")));
-    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.c") && s.state().current_source().is_some());
+    s.dispatch(Command::OpenRetained(root.join("x.lua")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.lua") && s.state().current_source().is_some());
     for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::DebugTestAtCaret] { assert_eq!(s.disabled(id), Some("Lenz has no test runner for this kind of file yet"), "{id:?}") }
     assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));

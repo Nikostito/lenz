@@ -37,6 +37,8 @@ mod java_tests;
 mod js_debug;
 mod js_tests;
 #[cfg(target_os = "linux")]
+mod cpp_debug;
+#[cfg(target_os = "linux")]
 mod rust_debug;
 mod rust_tests;
 mod json;

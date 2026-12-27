@@ -18,7 +18,7 @@ use debug_core::{Adapter, Answer, Connection, ConsoleKind, Debugger, Incoming, P
 use serde_json::{Value, json};
 
 static DEBUGPY: Adapter = Adapter {
-    id: "debugpy", begin: "launch", attach: || json!({}), lingers: true, name: "debugpy", update: "update it", threads: "it is running", terminal: true, no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+    id: "debugpy", begin: "launch", attach: || json!({}), lingers: true, name: "debugpy", update: "update it", threads: "it is running", terminal: true, no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     launch: |p| {
         let shown = json!({"special": "hide", "function": "hide", "class": "hide", "protected": "inline"});
         let mut args = json!({"console": "integratedTerminal", "subProcess": false, "redirectOutput": false, "justMyCode": false, "variablePresentation": shown});

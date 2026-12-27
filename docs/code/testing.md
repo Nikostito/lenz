@@ -1,7 +1,7 @@
 # Running tests
 
 Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java),
-[JavaScript's and TypeScript's](#javascript-and-typescript), and [Rust's](#rust) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
+[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), and [C++'s](#c-and-c) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
 
@@ -31,7 +31,7 @@ a test file runs whole, a source file runs its test, as Go to Test finds it, and
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
 Lenz recognises (the other languages' are below: [Go](#go), [Python](#python), [Java](#java), [JavaScript and
-TypeScript](#javascript-and-typescript), [Rust](#rust)):
+TypeScript](#javascript-and-typescript), [Rust](#rust), [C++](#c-and-c)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
   `example` / `scenario` / `its` examples, with their `x` and `f` forms. `shared_examples` bodies get no control.
@@ -84,7 +84,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun or `cargo test` is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test` or C++ Tests is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
@@ -412,6 +412,23 @@ Lenz reads the results from the run's own text in its tab, so nothing is added t
 `cargo test` prints. With `--nocapture` a test may print a line that looks like a result; Lenz then waits for each program's end and goes
 by the list of failures there. Benchmarks and cargo-nextest are not run.
 
+## C and C++
+
+Lenz runs the tests of **GoogleTest** and **Catch2** in CMake projects. A C++ file whose name says test (`cart_test.cpp`,
+`test_cart.cpp`, `CartTest.cpp`) or that is in a folder such as `tests/`, and that includes one of the two, has a control
+beside every `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` and the like.
+
+- Lenz builds the test program that the file belongs to, runs it with the tests chosen (`--gtest_filter=Cart.Adds`, or the
+  name of a Catch2 test) and reads the results from a file that the program writes.
+- A test with parameters or types counts as all of its cases.
+- **Show Test Difference** works for a failed `EXPECT_EQ` or `REQUIRE(a == b)`.
+- A program that ends in the middle of a test (a crash, `abort`) is a failure of that test.
+- A build that fails is one error at the compiler's line.
+- [Create Test](README.md) makes `cart_test.cpp` where the project keeps its tests, for the library that the others use. Add the
+  file to a program in `CMakeLists.txt` yourself.
+- A project that is built by something else than CMake has no controls that run: use a
+  [C/C++ Program](debugging.md#c-and-c) configuration. doctest and Boost.Test are not known.
+
 ## Limits
 
 - Ruby code lenses from `ruby-lsp` are not shown; controls come from Lenz's own syntax tree, so they work without
@@ -426,5 +443,5 @@ by the list of failures there. Benchmarks and cargo-nextest are not run.
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
   to 3.14 on Linux; unittest with Python 3.8 and 3.14, Django 6.1. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
   3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. JavaScript's: Vitest 3 to 5,
-  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. Other versions and native macOS are
+  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. C++'s: GoogleTest 1.18, Catch2 3. Other versions and native macOS are
   unverified.

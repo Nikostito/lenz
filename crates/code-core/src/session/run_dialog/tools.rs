@@ -9,6 +9,8 @@ use crate::semantics::{provider::{self, Chosen, PROVIDERS, Provider, Settings, T
 /// a test framework, and is what that one's command begins with.
 pub const ENVIRONMENT: FieldId = "environment";
 pub const RUNNER: FieldId = "runner";
+/// Which of its debuggers a language has, for all projects.
+pub const DEBUGGER: FieldId = "debugger";
 
 const AUTOMATIC: &str = "Automatic";
 
@@ -16,7 +18,11 @@ const AUTOMATIC: &str = "Automatic";
 #[derive(Clone, Debug)]
 pub(super) struct Tool {
     group: &'static Group,
-    environment: &'static Environment,
+    environment: Option<&'static Environment>,
+    /// Its name in the settings of the tools.
+    key: &'static str,
+    /// Which debugger the settings name for the language, and which they get on Apply. Its rows all have the same.
+    debugger: [Option<String>; 2],
     /// The project's folder in the opened one, and as the settings name it, its links resolved.
     dir: String,
     folder: PathBuf,
@@ -34,7 +40,10 @@ pub(super) struct Tool {
 }
 
 impl Tool {
-    fn changed(&self) -> bool { self.now != self.saved }
+    fn changed(&self) -> bool { self.now != self.saved || self.debugger[0] != self.debugger[1] }
+
+    /// A file name of the language, for the icon.
+    fn file(&self) -> &'static str { self.environment.map_or("main.cpp", |e| e.file) }
 
     fn is_of(&self, group: &Group) -> bool { std::ptr::eq(self.group, group) }
 
@@ -69,6 +78,8 @@ pub(super) enum Pick {
     Version(Option<Chosen>),
     /// The same for what runs its tests, by its id.
     Runner(Option<String>),
+    /// The same for the debugger of its language, by the name it has in the settings.
+    Debugger(Option<String>),
     /// Turns the filter into the path of a program.
     Program,
     /// Nothing: it says why a path cannot be taken.
@@ -78,7 +89,7 @@ pub(super) enum Pick {
 /// The language of `file` and its project's folder in the opened folder `root`.
 fn project_of(file: &Path, root: &Path) -> Option<(&'static Group, String)> {
     let name = file.file_name()?.to_str()?;
-    let group = GROUPS.iter().find(|g| g.environment.is_some() && ((g.file)(name) || g.manifests.contains(&name)))?;
+    let group = GROUPS.iter().find(|g| g.has_tools() && ((g.file)(name) || g.manifests.contains(&name)))?;
     let inside = |d: &&Path| d.strip_prefix(root).is_ok_and(|dir| !dir.iter().any(|part| part == "node_modules" || part == "testdata"));
     let home = file.ancestors().skip(1).filter(inside).find(|d| group.manifests.iter().any(|m| d.join(m).is_file())).unwrap_or(root);
     Some((group, home.strip_prefix(root).ok()?.to_str()?.to_owned()))
@@ -114,15 +125,16 @@ pub(super) fn list(found: &Found, settings: &Settings, root: &Path, asked: Optio
     projects.dedup_by(|a, b| std::ptr::eq(a.0, b.0) && a.1 == b.1);
     let mut tools: Vec<Tool> = Vec::new();
     for (group, dir) in projects {
-        let Some(environment) = group.environment else { continue };
+        let key = group.environment.map_or("", |e| e.key);
         let folder = real.join(&dir);
         let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
         let outer = tools.iter().rposition(|t| t.is_of(group) && Path::new(&dir).starts_with(&t.dir));
-        let saved = settings.own_tools(environment.key, &folder);
-        let above = real.parent().filter(|_| outer.is_none()).and_then(|d| settings.environment(environment.key, d))
+        let saved = settings.own_tools(key, &folder);
+        let above = real.parent().filter(|_| outer.is_none()).and_then(|d| settings.environment(key, d))
             .filter(|(_, chosen)| matches!(chosen, Chosen::At(_))).map(|(of, chosen)| (name(of), chosen));
         let named = if dir.is_empty() { name(root) } else { name(Path::new(&dir)) };
-        tools.push(Tool { group, environment, dir, folder, name: named, outer, above, open: false, now: saved.clone(), saved });
+        let named_debugger = run_config::both(group).and_then(|(entry, _)| settings.providers.get(entry)?.debugger_name.clone());
+        tools.push(Tool { group, environment: group.environment, key, debugger: [named_debugger.clone(), named_debugger], dir, folder, name: named, outer, above, open: false, now: saved.clone(), saved });
     }
     // A choice of its own is not folded away.
     for i in 0..tools.len() {
@@ -239,13 +251,21 @@ fn place<'a>(root: &'a Path, dir: &'a Path, home: &'a Path) -> Look<'a> {
     if cfg!(any(test, feature = "test-support")) { Look { system: home, var: &|name| std::env::var_os(name).filter(|_| name == "PATH"), ..here } } else { here }
 }
 
+/// How the debugger is called that the settings name so; `None` for Automatic.
+fn debugger_name(group: &Group, name: Option<&str>) -> Option<&'static str> {
+    let (_, [first, second]) = run_config::both(group)?;
+    match name? { run_config::GDB => Some(second.adapter.name), run_config::LLDB => Some(first.adapter.name), _ => None }
+}
+
+fn is_gdb(name: &Option<String>) -> bool { name.as_deref() == Some(run_config::GDB) }
+
 impl RunDialog {
     /// The *Tools* row in use, in place of a configuration.
     pub fn tool(&self) -> Option<usize> { self.tool }
 
     /// The heading over that row's field, and what a file of its language may be called, for the icon.
     pub fn tool_heading(&self) -> Option<(String, &'static str)> {
-        self.tools.get(self.tool?).map(|t| (t.title(), t.environment.file))
+        self.tools.get(self.tool?).map(|t| (t.title(), t.file()))
     }
 
     /// Takes configuration `entry`, or else row `tool`, in use.
@@ -263,7 +283,7 @@ impl RunDialog {
                 None => (t.title(), 1),
             };
             let holds = t.outer.is_none() && self.tools.iter().any(|inner| inner.outer == Some(i));
-            TreeRow { tool: Some(i), open: holds.then_some(t.open), changed: t.changed(), file: Some(t.environment.file), ..row(label, depth) }
+            TreeRow { tool: Some(i), open: holds.then_some(t.open), changed: t.changed(), file: Some(t.file()), ..row(label, depth) }
         }).collect();
         if shown.is_empty() { shown } else { std::iter::once(row("Tools".into(), 0)).chain(shown).collect() }
     }
@@ -318,7 +338,7 @@ impl RunDialog {
         let own = self.tools.get(i)?;
         match own.outer {
             Some(o) => Some((self.tools.get(o)?.name.clone(), self.runner(o, settings, root))),
-            None => settings.runner(own.environment.key, above(root)?.as_path()).filter(|(_, id)| *id != provider::AUTOMATIC).map(|(of, id)| (name(of), Some(id))),
+            None => settings.runner(own.key, above(root)?.as_path()).filter(|(_, id)| *id != provider::AUTOMATIC).map(|(of, id)| (name(of), Some(id))),
         }
     }
 
@@ -348,8 +368,11 @@ impl RunDialog {
     fn say(&self, i: usize, settings: &Settings, look: &Look) -> Option<Vec<FieldView>> {
         let t = self.tools.get(i)?;
         let field = |id, label, value, input, placeholder: String, note| FieldView { id, label, value, input, placeholder: placeholder.into(), error: None, part: Part::What, narrow: false, note };
-        let (version, note) = self.say_version(i, settings, look)?;
-        let mut fields = vec![field(ENVIRONMENT, t.environment.row, version, FieldInput::Listed, String::new(), note)];
+        let mut fields = Vec::new();
+        if let Some(environment) = t.environment {
+            let (version, note) = self.say_version(i, environment, settings, look)?;
+            fields.push(field(ENVIRONMENT, environment.row, version, FieldInput::Listed, String::new(), note));
+        }
         let mut kinds: Vec<Kind> = t.group.frameworks.to_vec();
         if let Some(usual) = usual(t.group, settings, look) {
             let shown = |id: Option<&str>| match id.filter(|id| *id != provider::AUTOMATIC) {
@@ -370,10 +393,33 @@ impl RunDialog {
             let usual = (starts.shown)(look.dir, look.root);
             if usual.is_none() && !t.now.starts_with.contains_key(kind.id) { continue }
             let around = self.outer(i).find_map(|t| t.now.starts_with.get(kind.id).cloned())
-                .or_else(|| settings.starts_with(t.environment.key, kind.id, above(look.root)?.as_path()).map(|(_, text)| text.to_owned()));
+                .or_else(|| settings.starts_with(t.key, kind.id, above(look.root)?.as_path()).map(|(_, text)| text.to_owned()));
             fields.push(field(kind.id, starts.row, String::new(), FieldInput::Text, around.or(usual).unwrap_or_default(), None));
         }
+        if let Some((entry, [first, _])) = run_config::both(t.group) {
+            let [was, now] = &t.debugger;
+            let mut value = debugger_name(t.group, now.as_deref()).map_or_else(|| format!("{AUTOMATIC} · {}", first.adapter.name), str::to_owned);
+            // The path of the other one goes on Apply.
+            let path = settings.providers.get(entry).and_then(|p| p.debugger.as_ref()).filter(|_| is_gdb(was) == is_gdb(now));
+            if let Some(path) = path { value = format!("{value} · {}", shown_path(path)) }
+            fields.push(field(DEBUGGER, "Debugger", value, FieldInput::Listed, String::new(), Some(format!("For all {} projects on this computer", t.group.name))));
+        }
         Some(fields)
+    }
+
+    /// The list of the debuggers of the row in use, and which is chosen.
+    fn debuggers(&self) -> Option<(usize, Vec<FieldOption>)> {
+        let t = self.tools.get(self.tool?)?;
+        let (_, [first, second]) = run_config::both(t.group)?;
+        let list = [(AUTOMATIC, first.adapter.name, None), (first.adapter.name, "", Some(run_config::LLDB)), (second.adapter.name, "", Some(run_config::GDB))];
+        let at = list.iter().position(|(.., id)| *id == t.debugger[1].as_deref()).unwrap_or(0);
+        Some((at, list.map(|(label, note, id)| FieldOption { value: label.into(), label: label.into(), note: note.into(), pick: Pick::Debugger(id.map(Into::into)), ..FieldOption::default() }).to_vec()))
+    }
+
+    /// Has `name` debug the language of the row in use, in all its projects.
+    pub(super) fn choose_debugger(&mut self, name: Option<String>) {
+        let Some(group) = self.tool.and_then(|i| self.tools.get(i)).map(|t| t.group) else { return };
+        for t in self.tools.iter_mut().filter(|t| t.is_of(group)) { t.debugger[1].clone_from(&name) }
     }
 
     /// The list of row `i`'s runners: what is around it, Automatic with the one that takes, and those that run here.
@@ -401,42 +447,42 @@ impl RunDialog {
     }
 
     /// What the first field of row `i` shows, and what is to know about it.
-    fn say_version(&self, i: usize, settings: &Settings, look: &Look) -> Option<(String, Option<String>)> {
+    fn say_version(&self, i: usize, environment: &Environment, settings: &Settings, look: &Look) -> Option<(String, Option<String>)> {
         let t = self.tools.get(i)?;
         let joined = |v: Installed| if v.from.is_empty() { v.name } else { format!("{} · {}", v.name, v.from) };
-        let found = Some(self.chosen(i)).filter(|c| !matches!(c, Some(Chosen::At(_)))).map(|_| automatic(t.group, t.environment, settings, look));
+        let found = Some(self.chosen(i)).filter(|c| !matches!(c, Some(Chosen::At(_)))).map(|_| automatic(t.group, environment, settings, look));
         let (found, why) = match found { Some(Ok((what, _))) => (format!("{AUTOMATIC} · {what}"), None), Some(Err(why)) => (AUTOMATIC.into(), Some(why)), None => Default::default() };
         let value = match (&t.now.environment, self.follows(i)) {
-            (Some(Chosen::At(path)), _) => joined(t.environment.entry(path, look)),
+            (Some(Chosen::At(path)), _) => joined(environment.entry(path, look)),
             (Some(Chosen::Automatic), _) | (None, None) => found,
-            (None, Some((name, Some(Chosen::At(path))))) => format!("As in {name} · {}", t.environment.entry(path, look).name),
+            (None, Some((name, Some(Chosen::At(path))))) => format!("As in {name} · {}", environment.entry(path, look).name),
             (None, Some((name, _))) => format!("As in {name} · {found}"),
         };
-        Some((value, why.or_else(|| self.note(i, settings, look))))
+        Some((value, why.or_else(|| self.note(i, environment, settings, look))))
     }
 
     /// What the user should know about the version of row `i`: it is gone, or its language server does not take it.
-    fn note(&self, i: usize, settings: &Settings, look: &Look) -> Option<String> {
+    fn note(&self, i: usize, environment: &Environment, settings: &Settings, look: &Look) -> Option<String> {
         let t = self.tools.get(i)?;
         let path = |chosen: Option<&Chosen>| match chosen { Some(Chosen::At(path)) => Some(path.clone()), _ => None };
         let mine = path(self.chosen(i));
-        let home = match mine.as_ref().map(|path| t.environment.at(path).map_err(|why| t.environment.missing(path, look.root, why))) { Some(Err(why)) => return Some(why), home => home.and_then(Result::ok) };
-        let (provider, top) = server(t.environment, settings, look.root, look.dir)?;
+        let home = match mine.as_ref().map(|path| environment.at(path).map_err(|why| environment.missing(path, look.root, why))) { Some(Err(why)) => return Some(why), home => home.and_then(Result::ok) };
+        let (provider, top) = server(environment, settings, look.root, look.dir)?;
         let real = std::fs::canonicalize(&top).unwrap_or_else(|_| top.clone());
         if real != t.folder {
             let theirs = match self.tools.iter().position(|other| other.is_of(t.group) && other.folder == real) {
                 Some(other) => path(self.chosen(other)),
-                None => path(settings.environment(t.environment.key, &real).map(|(_, chosen)| chosen).as_ref()),
+                None => path(settings.environment(environment.key, &real).map(|(_, chosen)| chosen).as_ref()),
             };
             let name = real.file_name().unwrap_or(real.as_os_str()).to_string_lossy();
-            if theirs != mine { return Some(format!("{} runs once for {name} and takes that project's {}", provider.name, t.environment.row)) }
+            if theirs != mine { return Some(format!("{} runs once for {name} and takes that project's {}", provider.name, environment.row)) }
         }
         let home = home?;
-        if matches!(t.environment.server.as_ref()?.takes, Takes::Setting(_)) && let Some(file) = python::names_environment(&top, look.root) {
+        if matches!(environment.server.as_ref()?.takes, Takes::Setting(_)) && let Some(file) = python::names_environment(&top, look.root) {
             return Some(format!("{} keeps the environment that {} names", provider.name, file.file_name()?.to_string_lossy()));
         }
         let of = std::iter::once(t).chain(self.outer(i)).find(|t| t.now.environment.is_some()).unwrap_or(t);
-        if settings.withholds(t.environment, &of.folder, &mine?, &home, &real, look.home) {
+        if settings.withholds(environment, &of.folder, &mine?, &home, &real, look.home) {
             return Some(format!("{} gets it only in a folder you trust: Trust Project Tools in This Folder", provider.name));
         }
         settings.lacks(provider, &home, &Look { root: &top, dir: &top, ..*look })
@@ -444,18 +490,18 @@ impl RunDialog {
 
     /// The list of row `i`: what is around it, Automatic with what that takes, the version in use, those `installed` once
     /// they are known, and any other program.
-    fn versions(&self, i: usize, look: &Look, automatic: String, installed: Option<Vec<Installed>>) -> Vec<FieldOption> {
+    fn versions(&self, i: usize, environment: &Environment, look: &Look, automatic: String, installed: Option<Vec<Installed>>) -> Vec<FieldOption> {
         let Some(t) = self.tools.get(i) else { return Vec::new() };
         let option = |label: String, note: String, pick| FieldOption { label, note, pick, ..FieldOption::default() };
         let version = |v: Installed| option(v.name, v.from, Pick::Version(Some(Chosen::At(v.path))));
         let follows = self.follows(i);
         let mut list = Vec::new();
         if let Some((name, chosen)) = follows {
-            let what = match chosen { Some(Chosen::At(path)) => t.environment.entry(path, look).name, _ => AUTOMATIC.into() };
+            let what = match chosen { Some(Chosen::At(path)) => environment.entry(path, look).name, _ => AUTOMATIC.into() };
             list.push(option(format!("As in {name}"), what, Pick::Version(None)));
         }
         list.push(option(AUTOMATIC.into(), automatic, Pick::Version(follows.map(|_| Chosen::Automatic))));
-        if let Some(Chosen::At(path)) = &t.now.environment && !installed.iter().flatten().any(|v| v.path == *path) { list.push(version(t.environment.entry(path, look))) }
+        if let Some(Chosen::At(path)) = &t.now.environment && !installed.iter().flatten().any(|v| v.path == *path) { list.push(version(environment.entry(path, look))) }
         let done = installed.is_some();
         list.extend(installed.into_iter().flatten().map(version));
         if done { list.push(option("Choose a program…".into(), String::new(), Pick::Program)) }
@@ -490,10 +536,11 @@ impl Session {
     pub(super) fn open_versions(&mut self, root: &Path) {
         let Some(d) = self.state.run_dialog.as_mut() else { return };
         let Some((i, t)) = d.tool.and_then(|i| Some((i, d.tools.get(i)?))) else { return };
-        let (group, environment, dir) = (t.group, t.environment, root.join(&t.dir));
+        let Some(environment) = t.environment else { return };
+        let (group, dir) = (t.group, root.join(&t.dir));
         let (settings, home) = (self.state.semantics.settings().clone(), self.home.clone().unwrap_or_default());
         let here = place(root, &dir, &home);
-        let options = d.versions(i, &here, automatic(group, environment, &settings, &here).map(|(what, _)| what).unwrap_or_default(), None);
+        let options = d.versions(i, environment, &here, automatic(group, environment, &settings, &here).map(|(what, _)| what).unwrap_or_default(), None);
         let at = options.iter().position(|o| o.pick == Pick::Version(t.now.environment.clone())).unwrap_or(0);
         self.tools_request += 1;
         d.picker = Some(Picker { at, versions: Some(environment), waiting: true, ..Picker::of(ENVIRONMENT, options) });
@@ -514,13 +561,20 @@ impl Session {
         d.picker = Some(Picker { at, ..Picker::of(RUNNER, options) });
     }
 
+    /// Opens the list of the debuggers of the row in use.
+    pub(super) fn open_debuggers(&mut self) {
+        let Some(d) = self.state.run_dialog.as_mut() else { return };
+        if let Some((at, options)) = d.debuggers() { d.picker = Some(Picker { at, ..Picker::of(DEBUGGER, options) }) }
+    }
+
     /// The versions for list `request` were found: they go into it if it is still the open one.
     pub(in crate::session) fn tools_seen(&mut self, request: u64, seen: Seen) -> Effect {
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
         let Some(d) = self.state.run_dialog.as_mut().filter(|d| request == self.tools_request && d.picker.as_ref().is_some_and(|p| p.waiting)) else { return Effect::default() };
         let Some((i, t)) = d.tool.and_then(|i| Some((i, d.tools.get(i)?))) else { return Effect::default() };
         let (dir, home) = (root.join(&t.dir), self.home.clone().unwrap_or_default());
-        let options = d.versions(i, &place(&root, &dir, &home), seen.automatic, Some(seen.installed));
+        let Some(environment) = t.environment else { return Effect::default() };
+        let options = d.versions(i, environment, &place(&root, &dir, &home), seen.automatic, Some(seen.installed));
         if let Some(p) = d.picker.as_mut() {
             let was = p.shown().into_iter().nth(p.at).map(|o| o.pick);
             (p.options, p.waiting) = (options, false);
@@ -538,11 +592,19 @@ impl Session {
         }
         if !d.tools_changed() { return Ok(None) }
         if self.state.runtime_saving.is_some() || self.state.provider_saves > 0 { return Err("Language server settings are being saved. Try again in a moment".into()) }
-        let edits: Vec<_> = d.tools.iter().filter(|t| t.changed()).map(|t| (t.folder.clone(), t.environment.key, t.saved.clone(), t.now.clone())).collect();
-        save_tools(self.state.semantics.settings_file(), &edits)?;
+        let edits: Vec<_> = d.tools.iter().filter(|t| t.now != t.saved).map(|t| (t.folder.clone(), t.key, t.saved.clone(), t.now.clone())).collect();
+        if !edits.is_empty() { save_tools(self.state.semantics.settings_file(), &edits)? }
+        let mut debugged: Vec<&str> = Vec::new();
+        for t in d.tools.iter().filter(|t| t.debugger[0] != t.debugger[1]) {
+            let Some((entry, _)) = run_config::both(t.group).filter(|(entry, _)| !debugged.contains(entry)) else { continue };
+            debugged.push(entry);
+            let [was, now] = &t.debugger;
+            provider::save_debugger(self.state.semantics.settings_file(), entry, now.as_deref(), is_gdb(was) != is_gdb(now))?;
+        }
         let mut names: Vec<String> = Vec::new();
         for t in d.tools.iter_mut().filter(|t| t.changed()) {
             t.saved = t.now.clone();
+            t.debugger[0] = t.debugger[1].clone();
             let name = if t.dir.is_empty() { &t.name } else { &t.dir };
             if !names.contains(name) { names.push(name.clone()) }
         }

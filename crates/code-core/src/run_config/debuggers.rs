@@ -4,7 +4,7 @@ use std::{ffi::OsString, ops::Range, path::{Path, PathBuf}, time::Duration};
 
 use lenz_content::highlight::{self, Language};
 
-use super::{COMPOUND, Configuration, Contents, Found, GROUPS, Kind, Origin, frameworks::group_of};
+use super::{COMPOUND, Configuration, Contents, Found, GROUPS, Group, Kind, Origin, frameworks::group_of};
 use crate::{semantics::provider::Settings, session::PaneRow, test_run::Plan};
 
 /// The names a line of a language reads, in order, with their byte ranges.
@@ -153,6 +153,26 @@ pub fn for_kind(kind: Kind, found: &Found) -> Result<&'static Debugger, &'static
     }
 }
 
+/// What the settings call GDB and LLDB.
+pub const GDB: &str = "gdb";
+pub const LLDB: &str = "lldb";
+
+/// Those with a second one that the user may choose, and the entry of the settings that says so.
+static TWO: &[(&Debugger, &str, &Debugger)] = &[(&super::rust::debug::LLDB, "rust-analyzer", &super::gdb::RUST), (&super::cpp::debug::LLDB, "cpp", &super::gdb::C)];
+
+/// For a language with two debuggers on this computer: the entry of the settings that says which, and both, the one that
+/// Automatic takes first. macOS lets no GDB debug.
+pub fn both(group: &Group) -> Option<(&'static str, [&'static Debugger; 2])> {
+    let first = group.debugger.filter(|_| cfg!(target_os = "linux"))?;
+    TWO.iter().find(|(d, ..)| *d == first).map(|&(d, entry, second)| (entry, [d, second]))
+}
+
+/// The debugger that the user has in place of `with`, on this computer and for all projects.
+pub fn chosen(with: &'static Debugger, settings: &Settings) -> &'static Debugger {
+    let gdb = |entry: &str| settings.providers.get(entry).is_some_and(|p| p.debugger_name.as_deref() == Some(GDB));
+    TWO.iter().find(|(first, entry, _)| *first == with && cfg!(target_os = "linux") && gdb(entry)).map_or(with, |(_, _, second)| second)
+}
+
 /// The names `text` reads: not a field or a call on something (`.count`), nor words in strings, which open and close with
 /// one of `quotes`, or after `comment`. Whether each is a variable, the stopped frame says.
 pub(crate) fn plain_names<'a>(text: &'a str, comment: &str, quotes: &str) -> Vec<(Range<usize>, &'a str)> {
@@ -240,7 +260,7 @@ mod tests {
         for p in ["app/x.rb", "bin/worker", "show.html.erb", "go.mod"] { assert!(!go::DLV.takes(Path::new(p)), "{p}") }
         assert!(python::DEBUGPY.takes(Path::new("main.py")) && !python::DEBUGPY.takes(Path::new("bin/worker")));
         assert!(java::JAVA_DEBUG.takes(Path::new("Main.java")) && !java::JAVA_DEBUG.takes(Path::new("pom.xml")));
-        assert_eq!(unused(Path::new("main.c")), Some("Lenz has no debugger for this kind of file"));
+        assert_eq!(unused(Path::new("main.lua")), Some("Lenz has no debugger for this kind of file"));
     }
 
     #[test]

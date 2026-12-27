@@ -117,7 +117,7 @@ pub static DEBUGPY: Debugger = Debugger {
         threads: "it is running",
         terminal: true,
         // How programs, tests and tasks end that did not fail.
-        no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+        no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Python],
     templates: &[],

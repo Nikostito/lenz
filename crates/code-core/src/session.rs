@@ -79,7 +79,7 @@ pub use launches::{On, RunWidget, Running};
 pub mod debug_text;
 mod run_dialog;
 pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, SessionRow, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RUNNER, RunDialog, TreeRow, first_row, menu_rows};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, DEBUGGER, RUNNER, RunDialog, TreeRow, first_row, menu_rows};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;

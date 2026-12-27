@@ -1,7 +1,7 @@
 //! The *Tools* of the Run/Debug Configurations dialog, through real clicks and keys.
 use super::*;
 use crate::run_dialog::{RunDialogLayout, RunFocus};
-use code_core::session::{DialogButton, DialogCommand, ENVIRONMENT, FieldId, RUNNER};
+use code_core::session::{DEBUGGER, DialogButton, DialogCommand, ENVIRONMENT, FieldId, RUNNER};
 use std::os::unix::fs::PermissionsExt;
 
 const JS: &str = "shop · JavaScript, TypeScript";
@@ -418,4 +418,27 @@ fn gui_three_fields_fit_a_narrow_window(cx: &mut TestAppContext) {
     }
     v.simulate_resize(size(px(1.0), px(1.0)));
     draw(v);
+}
+
+/// C has no version to choose, and on Linux a debugger.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_the_debugger_of_a_language_is_chosen(cx: &mut TestAppContext) {
+    let (shop, mut v) = shop(cx);
+    let v = &mut v;
+    std::fs::write(shop.root.join("tool.c"), "int main(void) { return 0; }\n").unwrap();
+    shop.f.view.update(v, |r, cx| r.open(shop.root.join("tool.c"), cx));
+    settle(v, &shop.f, active_is("tool.c"));
+    shop.open(v);
+    assert_eq!(shop.tree(v).1.as_deref(), Some("shop · C, C++"));
+    assert_eq!(shop.fields(v), [("Debugger", "Automatic · LLDB".to_owned())]);
+    let l = shop.layout(v);
+    shop.click(v, l.fields[0].field);
+    assert_eq!(shop.list(v), (DEBUGGER, ["Automatic", "LLDB", "GDB"].map(str::to_owned).to_vec()));
+    let gdb = shop.layout(v).picker.unwrap().rows[2].0;
+    shop.click(v, gdb);
+    shop.press(v, DialogButton::Apply);
+    assert_eq!(shop.fields(v), [("Debugger", "GDB".to_owned())]);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(shop.f.dir.path().join("config/lenz-code/providers.json")).unwrap()).unwrap();
+    assert_eq!(saved["providers"]["cpp"], serde_json::json!({ "debugger_name": "gdb" }));
 }

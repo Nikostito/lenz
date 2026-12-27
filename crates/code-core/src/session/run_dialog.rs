@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::run_config::{self, environment::Environment, CWD, Configuration, ENV, Field, Input, Kind, NAME, Origin, Part, Place, Value};
 
 mod tools;
-pub use tools::{ENVIRONMENT, RUNNER, Seen};
+pub use tools::{DEBUGGER, ENVIRONMENT, RUNNER, Seen};
 use tools::{Pick, Tool};
 
 /// A field of a configuration in the dialog, by its key in the project's file.
@@ -645,6 +645,7 @@ impl Session {
             DialogCommand::ToggleMember(n) => d.toggle_member(n),
             DialogCommand::OpenPicker(ENVIRONMENT) if d.tool.is_some() => self.open_versions(&root),
             DialogCommand::OpenPicker(RUNNER) if d.tool.is_some() => self.open_runners(&root),
+            DialogCommand::OpenPicker(DEBUGGER) if d.tool.is_some() => self.open_debuggers(),
             DialogCommand::OpenPicker(id) => if let Some(i) = d.selected() {
                 let e = &d.entries[i];
                 let current = e.text(id).trim().to_owned();
@@ -690,13 +691,14 @@ impl Session {
                     Some(Pick::Version(version)) => { d.picker = None; d.choose_version(version) }
                     Some(Pick::Program) => (p.filter, p.typed, p.at) = ("/".into(), tools::typed(environment, "/", None), 0),
                     // It stays open, for the versions to come or a corrected path.
-                    Some(Pick::Refused | Pick::Value | Pick::Runner(_)) | None => {}
+                    Some(Pick::Refused | Pick::Value | Pick::Runner(_) | Pick::Debugger(_)) | None => {}
                 }
             }
             DialogCommand::PickerChoose(n) => if let Some(p) = d.picker.take() {
                 match (p.shown().into_iter().nth(n.unwrap_or(p.at)), d.selected()) {
                     (Some(o), Some(i)) => d.entries[i].set(p.field, o.value),
                     (Some(FieldOption { pick: Pick::Runner(id), .. }), None) => d.choose_runner(id),
+                    (Some(FieldOption { pick: Pick::Debugger(name), .. }), None) => d.choose_debugger(name),
                     _ => {}
                 }
             },

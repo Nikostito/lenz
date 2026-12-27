@@ -12,7 +12,8 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
 | [Java](#java) | Main classes and Spring Boot applications, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
 | [JavaScript, TypeScript](#javascript-and-typescript) | Scripts of `package.json`, files with Node or Bun, tests (Vitest, Jest, Node's, Bun's) | [Vitest, Jest, Node's and Bun's](testing.md#javascript-and-typescript) | js-debug; Bun's own |
-| [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB |
+| [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB or GDB |
+| [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB or GDB |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -21,7 +22,7 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 
 **Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
 Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's programs
-and tests, a Django project's server, a Spring Boot application, a package's `dev` script, a Cargo workspace's binaries), and the list ends with the open file, when Lenz can
+and tests, a Django project's server, a Spring Boot application, a package's `dev` script, a Cargo workspace's binaries, a CMake project's programs), and the list ends with the open file, when Lenz can
 run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
@@ -62,7 +63,7 @@ The tree ends with the project's [**Tools**](#choosing-the-tools): which Ruby, N
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
 `Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt` or
-the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java, a `package.json` for JavaScript, a `Cargo.toml` for Rust), in the project's file list, so ignored
+the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java, a `package.json` for JavaScript, a `Cargo.toml` for Rust, a `CMakeLists.txt` for C and C++), in the project's file list, so ignored
 folders are left out. What one in a subfolder offers carries the folder's name, `backend: Rails server`, and runs from
 there; at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
@@ -128,6 +129,11 @@ configurations = ["API", "web"]
 | `vitest`, `jest`, `node-test`, `bun-test` | `path`, `test` |
 | `cargo` | `bin` or `example`, `package`, `cargo_args` |
 | `cargo-test` | `package`, `target`, `test`, `cargo_args` |
+| `cmake` | `target` or `file`, `cmake_args`, `build_dir` |
+| `cpp-test` | `target`, `test`, `cmake_args`, `build_dir` |
+| `ctest` | `cmake_args`, `build_dir` |
+| `c-file` | `file`, `compiler_args` |
+| `c-program` | `program`, `build` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -178,7 +184,14 @@ was started with them. What a choice does:
   home folder aside), only in [a folder you trust](providers.md#project-tools-and-folder-trust). Until then the row says
   so.
 
-A choice is yours alone. It is saved [in `providers.json`](providers.md#the-tools-chosen-for-a-project), never in the
+#### LLDB or GDB
+
+The rows of Rust and of C and C++ have a **Debugger** on Linux: **LLDB** or **GDB**. It is one choice for all your projects in that
+language. **Automatic** is LLDB, and Lenz never takes GDB by itself. On macOS there is LLDB alone. What differs is said
+[for Rust](#gdb-for-rust) and [for C and C++](#lldb-and-gdb). The path of a debugger that is not on the `PATH` is
+[written by hand](providers.md#debugging-rust); choosing the other one here takes that path away.
+
+A version or a runner that you choose is yours alone. It is saved [in `providers.json`](providers.md#the-tools-chosen-for-a-project), never in the
 project, and for the project's folder: another worktree or clone has its own. An open window of Lenz Code takes over
 what another one saves.
 
@@ -196,7 +209,7 @@ are not tried yet.
 
 The program runs in a tab of the **Run** window, in its working folder, with the tools [chosen](#choosing-the-tools) for
 its project. When none are, it runs with the environment its language server's settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; JavaScript's and
-TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
+TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; C's and C++'s: `providers.cpp`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -254,7 +267,7 @@ in place without sending it. **Show Debugger** lists every breakpoint (with no d
 its line.
 
 **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one [leaves the
-project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, JavaScript and TypeScript, and at every [panic](#lldb) in Rust. Go has no such choice: it always
+project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, JavaScript and TypeScript, at every [panic](#lldb) in Rust, and at every `throw` in C++. Go has no such choice: it always
 stops at a [panic that ends the program](#delve).
 
 ## Debugging
@@ -806,5 +819,72 @@ Xcode's command line tools on macOS. Lenz takes `lldb-dap` on the `PATH`, else t
   you can open.
 - Not yet: attaching to a running program, programs for another kind of computer, a `.rs` file without a `Cargo.toml`.
 
+#### GDB for Rust
+
+**GDB 14 or newer** can be chosen [under Tools](#lldb-or-gdb). It is told apart from LLDB by this:
+
+- It shows `String`, `Vec` and `HashMap` with the help of the printers that `rustc` brings.
+- Evaluate, watches and conditions know names, fields and numbers, and no item of a list by its index (`cart.items[0]`).
+- GDB starts the program itself, in the same tab. Ctrl+C there ends it, and the program is not told when the tab changes its size.
+
 Tested on Linux with Rust 1.100 and LLDB 18, 20, 21, 22 and 23, on an axum service, tokio's tests and a workspace of ten
-packages. Native macOS and older versions of Rust are unverified.
+packages. Native macOS and older versions of Rust are unverified. GDB: 18.1.
+
+## C and C++
+
+Lenz builds and runs **CMake** projects by itself. Each folder with a `CMakeLists.txt` that belongs to no project around it
+offers its programs and its tests, read from the text of those files; nothing runs for that. A target that a macro makes is
+not in the list: type its name.
+
+```toml
+[[configuration]]
+name = "Shop"
+kind = "cmake"
+target = "shop"                  # or file = "src/main.cpp": the program built from it
+args = ["--port", "8080"]
+cmake_args = ["-DWITH_TLS=ON"]
+build_dir = "build"
+
+[[configuration]]
+name = "Cart tests"
+kind = "cpp-test"                # GoogleTest or Catch2
+target = "cart_test"             # all test programs when it is left out
+test = "Cart.*"
+
+[[configuration]]
+name = "Tool"
+kind = "c-program"               # for Make, Meson, Ninja, Bazel and others
+build = "make tool"
+program = "out/tool"
+```
+
+- **The build folder** is the one that CMake was already run in: `build`, or another folder with `build` in its name, one for
+  debugging before others. Where there is none, Lenz makes `build` with `CMAKE_BUILD_TYPE=Debug` and keeps it out of Git by a
+  `.gitignore` inside it. Lenz puts one empty file into the folder (`.cmake/api/v1/query/client-lenz`), by which CMake says
+  what it builds. The generator, the compiler and the kind of build stay as they are.
+- **Run Current File** runs the program that the open file is built into. A file with a `main` outside a CMake project
+  is compiled by itself (`cc` or `c++`, or your `CC` and `CXX`) and run: **C/C++ File**, with Compiler arguments such as
+  `-std=c++23 -lm`.
+- **CTest** runs `ctest` in the build folder. Its results are in the tab only.
+- Programs start in the project's folder. CTest starts tests in the build folder, so a test that reads files by a relative
+  path may need a Working directory.
+- `cmake` and the compiler are those on the `PATH`, or on that of `providers.cpp` ([settings](providers.md#c-and-c)).
+- Not read: `CMakePresets.json` (its options can be typed as CMake arguments). CMake 3.20 or newer is needed.
+
+### LLDB and GDB
+
+C and C++ are debugged with [LLDB](https://lldb.llvm.org) 18 or newer, found as [for Rust](#lldb), or on Linux with GDB 14 or
+newer when you [choose it](#lldb-or-gdb).
+
+- **Lenz builds the program first**, as without the debugger, and the tab shows the build and its errors.
+- **A build without debug information** (`Release`, or no kind at all) is said in the tab: breakpoints do not stop there.
+  Add `-DCMAKE_BUILD_TYPE=Debug` to the CMake arguments, best with a Build folder of its own.
+- **Evaluate**, watches and conditions take C++ expressions, with calls (`cart.items.size()`, `name == "tea"`), and `x = 1`
+  changes a value.
+- **Stop on Exceptions** stops at every `throw`, also of one that is caught, at the project's own line.
+- **A test** is debugged by its button or Debug Test at Caret. Of several test programs the debugger takes the first, and the
+  tab says so: choose a Target. CTest configurations are not debugged, since CTest starts the programs itself.
+- With GDB, Ctrl+C in the tab ends the program, and the program is not told when the tab changes its size.
+- Not yet: attaching to a running program, core files, programs for another kind of computer.
+
+Tested on Linux with CMake 4, GCC 16, GoogleTest 1.18, Catch2 3, LLDB 23 and GDB 18.1. Native macOS is unverified.

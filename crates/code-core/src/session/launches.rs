@@ -569,7 +569,7 @@ impl Session {
         if self.busy(&c.name).is_some() { return Err(format!("“{}” is already running", c.name)) }
         let with = match run_config::for_kind(c.kind, &self.state.found) {
             Err(why) if debug => return Err(why.to_owned()),
-            with => with.ok().filter(|_| debug),
+            with => with.ok().filter(|_| debug).map(|with| run_config::chosen(with, self.state.semantics.settings())),
         };
         let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root), &c.env)?;
         let mut plan = run_config::plan(&c, &root, &env, &self.index_cache_dir)?;

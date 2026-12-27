@@ -2,7 +2,7 @@
 
 use super::*;
 use super::run_debug::{choose_tool, dialog, fake_node, field};
-use crate::session::{DialogButton, DialogCommand, ENVIRONMENT, FieldInput, Picker, RUNNER};
+use crate::session::{DialogButton, DialogCommand, DEBUGGER, ENVIRONMENT, FieldInput, Picker, RUNNER};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 
@@ -619,7 +619,8 @@ fn a_row_shows_its_runner_and_how_it_starts() {
     assert_eq!(labels(&mut s, "gem"), ["Ruby"]);
     assert_eq!(labels(&mut s, "tool · Go"), ["Go", "go test starts with"]);
     assert_eq!(labels(&mut s, "app · Java"), ["JDK"]);
-    assert_eq!(labels(&mut s, "crate · Rust")[1..], ["cargo test starts with"]);
+    let two = if cfg!(target_os = "linux") { &["cargo test starts with", "Debugger"][..] } else { &["cargo test starts with"] };
+    assert_eq!(&labels(&mut s, "crate · Rust")[1..], two);
 }
 
 fn unfolded(s: &mut Session, label: &str) {
@@ -747,4 +748,51 @@ fn a_runner_of_a_newer_lenz_is_shown_and_kept() {
     begin(&mut s, "vitest", "pnpm vitest");
     press(&mut s, DialogCommand::Press(DialogButton::Apply));
     assert_eq!(saved(&s)[shop.root.to_str().unwrap()]["javascript"]["runner"], "nextest");
+}
+
+fn debuggers(s: &mut Session) -> Vec<(String, String)> {
+    press(s, DialogCommand::OpenPicker(DEBUGGER));
+    rows(s)
+}
+
+fn choose_debugger(s: &mut Session, label: &str) {
+    let at = debuggers(s).iter().position(|(l, _)| l == label).unwrap();
+    press(s, DialogCommand::PickerChoose(Some(at)));
+}
+
+fn rust_settings(s: &Session) -> Value {
+    let all: Value = serde_json::from_slice(&std::fs::read(s.state.semantics.settings_file()).unwrap()).unwrap();
+    all["providers"]["rust-analyzer"].clone()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rust_and_c_have_two_debuggers_for_all_projects() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("a/Cargo.toml", "[package]\nname = \"a\"\n"), ("b/Cargo.toml", "[package]\nname = \"b\"\n"), ("c/CMakeLists.txt", "project(c)\n"), ("c/main.c", ""), ("go/go.mod", "module x\n"), ("a/x.rs", "")], "a/x.rs");
+    super::test_runs::provider(&mut s, &shop.root, "rust-analyzer", "debugger", json!("/opt/lldb-dap"));
+    settle(&mut s, |s| s.state.found.projects().len() == 4);
+    open_tools(&mut s);
+    assert_eq!(labels(&mut s, "c · C, C++"), ["Debugger"]);
+    assert_eq!(field(&s, DEBUGGER).value, "Automatic · LLDB");
+    assert_eq!(field(&s, DEBUGGER).note.as_deref(), Some("For all C, C++ projects on this computer"));
+    assert_eq!(labels(&mut s, "go · Go"), ["Go", "go test starts with"], "one debugger is no choice");
+    assert_eq!(labels(&mut s, "a · Rust").last(), Some(&"Debugger"));
+    assert_eq!(field(&s, DEBUGGER).value, "Automatic · LLDB · /opt/lldb-dap");
+    assert_eq!(debuggers(&mut s), [row("Automatic", "LLDB"), row("LLDB", ""), row("GDB", "")]);
+    assert_eq!(picker(&s).at, 0);
+    choose_debugger(&mut s, "GDB");
+    assert_eq!((field(&s, DEBUGGER).value.as_str(), marked(&s)), ("GDB", vec!["a · Rust".to_owned(), "b · Rust".to_owned()]));
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    assert_eq!((rust_settings(&s), marked(&s).len()), (json!({ "debugger_name": "gdb", "executable": "/nonexistent/rust-analyzer" }), 0), "LLDB's path is not GDB's");
+    assert_eq!(saved(&s), Value::Null, "nothing is written for a project");
+    assert_eq!(s.state.semantics.settings().providers["rust-analyzer"].debugger_name.as_deref(), Some("gdb"), "in use from now on");
+    select(&mut s, "b · Rust");
+    assert_eq!(field(&s, DEBUGGER).value, "GDB");
+    debuggers(&mut s);
+    assert_eq!(picker(&s).at, 2);
+    press(&mut s, DialogCommand::ClosePicker);
+    choose_debugger(&mut s, "Automatic");
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    assert_eq!(rust_settings(&s), json!({ "executable": "/nonexistent/rust-analyzer" }));
 }

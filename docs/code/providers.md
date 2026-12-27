@@ -409,7 +409,17 @@ under `providers.rust-analyzer` names another one:
 { "providers": { "rust-analyzer": { "debugger": "/opt/llvm/bin/lldb-dap" } } }
 ```
 
-The `env` there is what programs and tests run with too: its `PATH` chooses `cargo` and `lldb-dap`.
+The `env` there is what programs and tests run with too: its `PATH` chooses `cargo` and `lldb-dap`. With `"debugger_name": "gdb"` beside
+it, which [the Debugger row](debugging.md#lldb-or-gdb) writes, Rust is debugged with GDB, and `debugger` is the path of `gdb`.
+
+### C and C++
+
+Lenz has no language server for C and C++. The entry `providers.cpp` is only for running, testing and debugging: `env` for
+programs and tests (its `PATH` chooses `cmake`, the compiler and the debugger), `debugger` and `debugger_name` as for Rust.
+
+```json
+{ "providers": { "cpp": { "env": { "CC": "clang", "CXX": "clang++" }, "debugger_name": "gdb" } } }
+```
 
 ## gopls (Go)
 

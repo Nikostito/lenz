@@ -128,7 +128,7 @@ pub static RDBG: Debugger = Debugger {
         update: "update it (gem \"debug\")",
         threads: "the debug gem reads a thread's stack only while it is paused in Ruby code, not while it waits in a blocking call (a queue, IO, sleep); debug 1.9 and older read only the thread that stopped",
         terminal: false,
-        no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
+        no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Ruby],
     templates: &["erb", "haml", "slim", "jbuilder", "builder", "arb", "rabl"],

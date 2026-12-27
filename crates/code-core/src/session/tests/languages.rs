@@ -6,13 +6,14 @@ use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCom
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 6] = [
+const WORDS: [(&str, &[&str]); 7] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
     ("Java", &["Java", "java", "JDT", "JDK", "Maven", "mvn", "pom.xml", "Gradle", "gradle", "JUnit", "Spring"]),
     ("JavaScript", &["JavaScript", "TypeScript", "Node", "node ", "npm", "package.json", "Vitest", "Jest", "Bun", "js-debug"]),
     ("Rust", &["Rust", "rust", "Cargo", "cargo", "LLDB", "lldb", ".rs"]),
+    ("C, C++", &["C++", "CMake", "cmake", "ctest", "CTest", "GoogleTest", "Catch2", "LLDB", "lldb", ".cpp"]),
 ];
 
 /// Whether `text` has `word`, which is part of another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`, `go test` in
@@ -91,8 +92,10 @@ impl Said {
     fn only(mut self, s: &Session, own: &str, debugger: &str) {
         self.0.extend(s.state().messages.iter().cloned());
         assert!(self.0.iter().any(|t| t.contains(debugger)) && self.0.len() > 200, "{}", self.0.len());
+        // Rust and C++ have the same debugger.
+        let its = WORDS.iter().find(|(language, _)| *language == own).map_or(&[][..], |(_, words)| words);
         for (_, words) in WORDS.iter().filter(|(language, _)| *language != own) {
-            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| names(t, w))).collect();
+            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| !its.contains(w) && names(t, w))).collect();
             assert!(named.is_empty(), "{words:?}: {named:#?}");
         }
     }
@@ -278,6 +281,25 @@ fn a_rust_project_says_nothing_of_the_others() {
         for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); all.0.push(said(&s).to_owned()); }
     }
     all.only(&s, "Rust", "LLDB");
+}
+
+#[test]
+fn a_c_project_says_nothing_of_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let files = [("README.md", "# Shop\n"), ("CMakeLists.txt", "project(shop)\nadd_executable(shop src/main.cpp)\nfind_package(GTest REQUIRED)\nadd_executable(cart_test tests/cart_test.cpp)\ntarget_link_libraries(cart_test GTest::gtest_main)\n"),
+        ("src/main.cpp", "#include <cstdio>\nint main() {\n    int x = 1;\n    std::printf(\"%d\", x);\n}\n"), ("tests/cart_test.cpp", "#include <gtest/gtest.h>\n\nTEST(Cart, Total) {\n    EXPECT_EQ(1, 1);\n}\n"), ("tool.c", "int main(void) {\n    int x = 1;\n    x++;\n    return x;\n}\n")];
+    let mut s = project_with(&root, &files, "README.md");
+    let (main, test) = (root.join("src/main.cpp"), root.join("tests/cart_test.cpp"));
+    let mut all = Said::project(&mut s, &root.join("README.md"), [&main, &test]);
+    // Without any of its tools.
+    let none = root.join("none");
+    provider_env(&mut s, &root, "cpp", json!({"PATH": none, "HOME": none}));
+    for file in [&main, &test, &root.join("tool.c")] {
+        open_go(&mut s, file);
+        for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); all.0.push(said(&s).to_owned()); }
+    }
+    all.only(&s, "C, C++", "CMake");
 }
 
 /// A Rust workspace and a front end whose `dev` is Vite's.

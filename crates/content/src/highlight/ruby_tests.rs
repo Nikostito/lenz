@@ -29,6 +29,10 @@ pub enum TestStyle {
     Script,
     /// A Rust test function or a module of them, from its file on (`tests::adds`).
     Rust,
+    /// A GoogleTest test by its suite and name (`CartTest.Total`).
+    GoogleTest,
+    /// A Catch2 test case by its title.
+    Catch2,
 }
 
 /// Whether an item holds other tests or is one.
@@ -53,7 +57,7 @@ pub struct TestItem {
     pub name: String,
     /// A unit test's method name, for runners that select tests by name (`test "a b"` is `test_a_b`); `None` for
     /// groups, spec-style examples, and `test` blocks named with interpolation. A Rust test's function, unless it runs once
-    /// for each of several values.
+    /// for each of several values; so for GoogleTest's. None for a Catch2 test that runs only when it is asked for.
     pub method: Option<String>,
     /// The innermost enclosing group's index in [`TestItems::items`].
     pub parent: Option<u32>,
@@ -349,7 +353,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Rust, _) => 'R', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Rust, _) => 'R', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T', _ => '?' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }

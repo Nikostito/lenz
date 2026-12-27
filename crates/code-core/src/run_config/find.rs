@@ -32,7 +32,7 @@ impl Found {
         self.groups.contains(&group.name)
     }
 
-    /// The projects of each language with an environment, in the order of the languages, then of their folders.
+    /// The projects of each language whose tools can be chosen, in the order of the languages, then of their folders.
     pub fn projects(&self) -> &[Project] {
         &self.projects
     }
@@ -55,7 +55,7 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>, settings:
     let mut list: Vec<(&str, Configuration)> = Vec::new();
     for (group, has, folders) in seen {
         if has { found.groups.push(group.name) }
-        if has && group.environment.is_some() {
+        if has && group.has_tools() {
             let own = folders.is_empty() || group.manifests.iter().any(|m| root.join(m).is_file());
             let mut dirs: Vec<&str> = own.then_some("").into_iter().chain(folders.iter().map(|&(_, dir)| dir).take(SUBPROJECTS)).collect();
             dirs.sort_unstable_by_key(|dir| dir.split('/').collect::<Vec<_>>());

@@ -239,6 +239,8 @@ pub enum Peek<'a> {
 struct Scope {
     name: String,
     reference: i64,
+    /// It holds variables of the frame itself.
+    own: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -297,8 +299,8 @@ pub struct Debugger {
     unscripted: bool,
     /// The stop of [`Adapter::exceptions`] is set.
     catching: bool,
-    /// Its number among the adapter's breakpoints.
-    caught: Option<i64>,
+    /// The adapter's breakpoints that are stops on exceptions.
+    caught: Vec<i64>,
     /// Pause was asked, and no stop came since.
     pausing: bool,
     threads: Vec<Thread>,
@@ -323,6 +325,8 @@ pub struct Debugger {
     console: VecDeque<ConsoleLine>,
     watches: Vec<Watch>,
     exit_code: Option<i64>,
+    /// The project's real folder and the one it was opened as, when that is a link.
+    linked: Option<(PathBuf, PathBuf)>,
     revision: u64,
     /// Console lines ever added (the console keeps the last [`CONSOLE_LIMIT`]).
     said: u64,
@@ -405,8 +409,6 @@ pub struct Caught {
     pub remove: &'static str,
     /// What the stop is called.
     pub name: &'static str,
-    /// Whether a file is a library's: such a frame is shown as one, and a stop on an exception shows the first other.
-    pub library: fn(&str) -> bool,
 }
 
 /// What stands for a variable's name, value and type: its value and type.
@@ -444,6 +446,9 @@ pub struct Adapter {
     /// A command of Lenz's own that puts the breakpoints in order after they changed, and before the program runs.
     pub settle: Option<&'static str>,
     pub exceptions: Option<Caught>,
+    /// Whether a file is a library's, for an adapter that does not say so itself: such a frame is shown as one, and a stop on
+    /// an exception shows the first other.
+    pub library: Option<fn(&str) -> bool>,
     /// Its first `threads` after a stop may be those of the stop before: the second answer is right.
     pub old_threads: bool,
     /// What a failed evaluation says in place of the adapter's text, the second, when that holds the first.
@@ -493,11 +498,12 @@ impl Debugger {
             adapter, begin: (adapter.begin, launch),
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
-            supported_filters: Vec::new(), unsettled: false, unscripted: false, catching: false, caught: None, pausing: false, threads: Vec::new(), stop: None, waiting: Vec::new(), beside: false, held: false, stepping: None, frames: Vec::new(), total_frames: None,
+            supported_filters: Vec::new(), unsettled: false, unscripted: false, catching: false, caught: Vec::new(), pausing: false, threads: Vec::new(), stop: None, waiting: Vec::new(), beside: false, held: false, stepping: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened: HashSet::new(),
             console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false, capabilities: Capabilities::default(), thread: None, unreadable: None,
             quiet: HashMap::new(), quiet_epoch: 0, inspected: HashMap::new(), inspect_seq: 0, inspect_latest: HashMap::new(), indexed: HashMap::new(),
             run: None, run_asked: None, failure: None,
+            linked: (paths.real != paths.opened).then(|| (paths.real.clone(), paths.opened.clone())),
         };
         d.request("initialize", json!({
             "clientID": "lenz", "clientName": "Lenz", "adapterID": adapter.id, "pathFormat": "path",
@@ -943,11 +949,7 @@ impl Debugger {
 
     /// The selected frame's local `name`: its value and type.
     pub fn local(&self, name: &str) -> Option<(&str, Option<&str>)> {
-        let s = self.scopes.first()?;
-        match self.nodes.get(&s.reference) {
-            Some(Children::Loaded(children)) => children.iter().find(|c| c.name == name).map(|c| (self.text(c), c.kind.as_deref())),
-            _ => None,
-        }
+        self.own().find(|c| c.name == name).map(|c| (self.text(c), c.kind.as_deref()))
     }
 
     /// Evaluate `expression` in the selected frame (or globally while running), its result going to the console.
@@ -1146,13 +1148,15 @@ impl Debugger {
         }
     }
 
-    /// The first scope's variables (a frame's locals) as fetched: name and value. Empty until they arrive.
+    /// The variables of the frame itself, as far as they arrived: the first scope's, and those of others that say so. GDB
+    /// has the arguments and the rest apart, JavaScript each block.
+    fn own(&self) -> impl Iterator<Item = &Variable> {
+        self.scopes.iter().filter(|s| s.own).filter_map(|s| match self.nodes.get(&s.reference) { Some(Children::Loaded(children)) => Some(children), _ => None }).flatten()
+    }
+
+    /// A frame's locals as fetched: name and value. Empty until they arrive.
     pub fn locals(&self) -> Vec<(&str, &str)> {
-        let Some(s) = self.scopes.first() else { return Vec::new() };
-        match self.nodes.get(&s.reference) {
-            Some(Children::Loaded(children)) => children.iter().map(|c| (c.name.as_str(), self.text(c))).collect(),
-            _ => Vec::new(),
-        }
+        self.own().map(|c| (c.name.as_str(), self.text(c))).collect()
     }
 
     /// The variables tree as rows: each scope, and below each open node its children.
@@ -1284,14 +1288,22 @@ impl Debugger {
                 }
                 self.changed();
             }
-            Pending::Exceptions => if !ok { self.refused("setExceptionBreakpoints", &message) },
+            Pending::Exceptions => {
+                if !ok { return self.refused("setExceptionBreakpoints", &message) }
+                // GDB stops at them as at any breakpoint.
+                self.caught = body.get("breakpoints").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b.get("id")?.as_i64()).collect();
+            }
             Pending::Settle | Pending::Command => {
                 // LLDB's console answers with its error's text.
                 let said = body.get("result").and_then(Value::as_str).unwrap_or(&message);
                 if matches!(pending, Pending::Settle) {
                     if !std::mem::replace(&mut self.unscripted, said.contains("is not a valid command")) && self.unscripted { self.say(ConsoleKind::Info, NO_SCRIPTS) }
-                } else if let Some(number) = said.lines().find_map(|l| l.strip_prefix("Breakpoint ")?.split_once(':')?.0.parse().ok()) {
-                    self.caught = Some(number);
+                    return;
+                }
+                // LLDB's `Breakpoint 2: …`, GDB's `Breakpoint 2 at …` and `Breakpoint 2 (…) pending.`
+                let numbers: Vec<i64> = said.lines().filter_map(|l| l.strip_prefix("Breakpoint ")?.split([':', ' ']).next()?.parse().ok()).collect();
+                if !numbers.is_empty() {
+                    self.caught = numbers;
                 } else if said.trim_start().starts_with("error:") || !ok {
                     self.say(ConsoleKind::Error, said.trim());
                 }
@@ -1333,10 +1345,12 @@ impl Debugger {
                     line: f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
                     subtle: f.get("presentationHint").and_then(Value::as_str) == Some("subtle"),
                 })).map(|mut f| {
-                    if let Some(caught) = &self.adapter.exceptions {
+                    // GDB resolves links, whatever it is told.
+                    if let (Some((real, opened)), Some(path)) = (&self.linked, &f.path) && let Ok(rel) = path.strip_prefix(real) { f.path = Some(opened.join(rel)) }
+                    if let Some(library) = self.adapter.library {
                         // LLDB gives a function without source as a file of its assembly: `shop`main`.
                         if f.path.as_deref().and_then(Path::to_str).is_some_and(|p| p.contains('`')) { (f.path, f.line) = (None, 0) }
-                        f.subtle |= f.path.as_deref().is_none_or(|p| (caught.library)(&p.to_string_lossy()));
+                        f.subtle |= f.path.as_deref().is_none_or(|p| library(&p.to_string_lossy()));
                     }
                     f
                 }));
@@ -1366,8 +1380,9 @@ impl Debugger {
                     // JavaScript's blocks within each other have one name.
                     let same = self.scopes.iter().filter(|s| s.name.strip_prefix(&*name).is_some_and(|n| n.is_empty() || n.strip_prefix(' ').is_some_and(|n| n.parse::<usize>().is_ok()))).count();
                     if same > 0 { name = format!("{name} {}", same + 1) }
-                    if (self.scopes.is_empty() || string(s, "presentationHint").as_deref() == Some("locals")) && self.opened.insert(name.clone()) { self.expanded.insert(vec![name.clone()]); }
-                    self.scopes.push(Scope { name, reference });
+                    let own = self.scopes.is_empty() || string(s, "presentationHint").as_deref() == Some("locals");
+                    if own && self.opened.insert(name.clone()) { self.expanded.insert(vec![name.clone()]); }
+                    self.scopes.push(Scope { name, reference, own });
                 }
                 self.fetch_open();
                 self.changed();
@@ -1503,7 +1518,8 @@ impl Debugger {
                 let hit = |number: i64| body.get("hitBreakpointIds").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(number)));
                 let (reason, description) = match &self.adapter.exceptions {
                     _ if paused => ("pause".to_owned(), None),
-                    Some(caught) if self.caught.is_some_and(hit) => ("exception".to_owned(), Some(caught.name.to_owned())),
+                    Some(caught) if self.caught.iter().any(|n| hit(*n)) => ("exception".to_owned(), Some(caught.name.to_owned())),
+                    None if reason == "breakpoint" && self.caught.iter().any(|n| hit(*n)) => ("exception".to_owned(), None),
                     _ => (reason, description),
                 };
                 let stop = Stop { thread, reason, description: description.map(|d| bounded(d.trim())) };

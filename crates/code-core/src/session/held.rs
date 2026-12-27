@@ -36,11 +36,28 @@ pub(super) fn program(folder: &Path) -> Option<String> {
     std::fs::read(folder.join("program")).ok().map(|path| String::from_utf8_lossy(&path).into_owned())
 }
 
+/// All that the debugger is told of the program that waits, when the debugger starts it itself (GDB): its arguments and
+/// variables too.
+pub(super) fn whole(folder: &Path) -> Option<serde_json::Value> {
+    let list = |file: &str| Some(std::fs::read(folder.join(file)).ok()?.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect::<Vec<_>>());
+    let (mut args, vars) = (list("args")?, list("env")?);
+    // Each ends with a zero.
+    args.pop();
+    let vars: serde_json::Map<_, _> = vars.iter().filter_map(|v| v.split_once('=')).map(|(k, v)| (k.to_owned(), v.into())).collect();
+    Some(serde_json::json!({"program": program(folder)?, "args": args, "env": vars}))
+}
+
+/// The debugger's program ended with `code`: so does the script in its tab.
+pub(super) fn finish(folder: PathBuf, code: i64, cancel: Arc<AtomicBool>) { answer(folder, format!("exit {}\n", code & 0xff), cancel) }
+
 /// Makes the program that waits `launcher`'s, which are its command's words before the program. The script may be about to
 /// look for the answer: a thread waits for that, not the window.
 pub(super) fn begin(folder: PathBuf, launcher: &[OsString], cancel: Arc<AtomicBool>) {
     let words: Vec<String> = launcher.iter().map(|a| crate::run_config::quote_arg(&a.to_string_lossy())).collect();
-    let answer = format!("set -- {} \"$p\" \"$@\"\n", words.join(" "));
+    answer(folder, format!("set -- {} \"$p\" \"$@\"\n", words.join(" ")), cancel)
+}
+
+fn answer(folder: PathBuf, answer: String, cancel: Arc<AtomicBool>) {
     // Without the thread the adapter gives up by itself, and says so.
     let _ = std::thread::Builder::new().name("debug-held".into()).spawn(move || while !given(&folder.join("go"), &answer) && !cancel.load(Ordering::Relaxed) { std::thread::sleep(LOOK) });
 }

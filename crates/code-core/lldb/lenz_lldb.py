@@ -1,4 +1,5 @@
-"""What Lenz tells LLDB before a Rust program starts. LLDB imports it by its path and calls `__lldb_init_module`.
+"""What Lenz tells LLDB before a program starts. LLDB imports it by its path and calls `__lldb_init_module`; for a program in
+Rust it then has the command `lenz_rust`.
 
 Each part stands alone: one that this LLDB or this Rust does not know leaves the others working.
 """
@@ -11,20 +12,30 @@ import lldb
 STD = r"^<?&?(mut )?(dyn )?(core|std|alloc|hashbrown)::|^<(&|\[|\(|[iuf][0-9]+>|[iu]size>|str>|bool>|char>)"
 
 
-def __lldb_init_module(debugger, _):
+def runs(debugger):
     def run(line):
         result = lldb.SBCommandReturnObject()
         debugger.GetCommandInterpreter().HandleCommand(line, result)
         return result.Succeeded()
 
+    return run
+
+
+def __lldb_init_module(debugger, _):
+    run = runs(debugger)
     run(f"command script add -f {__name__}.once lenz_once")
+    run(f"command script add -f {__name__}.rust_too lenz_rust")
     run(f"target stop-hook add -P {__name__}.Taken")
     # Asks no server on the internet for symbols: the first stop would wait for its answers.
     run("settings set symbols.enable-external-lookup false")
     run('settings set plugin.symbol-locator.debuginfod.server-urls ""')
-    run(f"settings set target.process.thread.step-avoid-regexp {STD}")
     # The program's own, and no stop. LLDB would also keep the one that ends the program when its terminal goes away.
     run("process handle -p true -s false -n false SIGHUP SIGTERM SIGPIPE SIGALRM SIGUSR1 SIGUSR2")
+
+
+def rust_too(debugger, _command, _result, _dict):
+    run = runs(debugger)
+    run(f"settings set target.process.thread.step-avoid-regexp {STD}")
     # `u8` and `i8` are numbers in Rust, and characters in C.
     run('type format add -f "unsigned decimal" "unsigned char"')
     run('type format add -f decimal char "signed char"')
@@ -60,7 +71,7 @@ def char(value, _):
 
 
 def once(debugger, _command, _result, _dict):
-    """A line of `println!` or `assert!` has several places in one function: its breakpoint stops at the first. Each copy that
+    """A line of `println!`, or of a `for` in C, has several places in one function: its breakpoint stops at the first. Each copy that
     the compiler wrote into a caller is a function of its own."""
     def address(place):
         loaded = place.GetLoadAddress()

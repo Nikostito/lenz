@@ -17,7 +17,9 @@ use std::{
 
 use crate::test_run::Plan;
 
+pub mod cpp;
 mod debuggers;
+mod gdb;
 pub mod environment;
 mod find;
 mod frameworks;
@@ -30,7 +32,7 @@ pub mod rubymine;
 pub mod rust;
 mod starts;
 
-pub use debuggers::{Aid, Begin, Debugger, Way, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
+pub use debuggers::{Aid, Begin, Debugger, Way, GDB, LLDB, always_stops, both, built, chosen, debugged, for_file, for_kind, undebuggable, unused};
 pub use find::{Found, Project, SUBPROJECTS, find};
 pub(crate) use frameworks::{group_of, same_group};
 pub use frameworks::{Asked, COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, Made, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
@@ -174,7 +176,8 @@ pub fn open_file(root: &Path, file: &Path, text: &str) -> Result<Configuration, 
         let manifest = home.is_some();
         let home = home.unwrap_or_else(|| root.to_path_buf());
         let c = match (g.open_file)(&OpenFile { path: &path(file.strip_prefix(&home).unwrap_or(file)), text, manifest, folder: Some((&home, root)) })? { Ok(c) => c, Err(why) => return Some(Err(why)) };
-        let cwd = home.strip_prefix(root).ok().map(path).filter(|d| !d.is_empty());
+        // A language with projects in projects may name the outer one.
+        let cwd = c.cwd.clone().or_else(|| home.strip_prefix(root).ok().map(path)).filter(|d| !d.is_empty());
         // A language with several programs to run a file says which.
         let with = if c.name.is_empty() { g.name } else { &c.name };
         Some(Ok(Configuration { name: format!("{with}: {}", path(file.strip_prefix(root).unwrap_or(file))), cwd, origin: Origin::CurrentFile, ..c }))
@@ -625,7 +628,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "cmake", "cpp-test", "ctest", "c-file", "c-program", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);
