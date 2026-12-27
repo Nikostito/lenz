@@ -5131,7 +5131,9 @@ fn an_erb_templates_ruby_goes_to_its_server_as_a_projection_and_answers_map_back
     assert_eq!(opened(&f.log, name, "ruby").as_deref(), Some(concat!("class LenzTemplate::View_app_views_list_html_erb < ActionView::Base\ninclude ApplicationHelper\n",
         "def LenzTemplate_render(local_assigns, output_buffer, &_)\n let greeting = 1 \n gre \n bad_name \nend\nend\n")), "the template's Ruby, each tag on lines of its own, run as a Rails view");
     // Asked for its symbols right behind its opening, so Ruby LSP indexes the view's class first.
-    let log = messages(&f.log);
+    let file = f.log.clone();
+    f.settle(|_| messages(&file).last().is_some_and(|m| m["method"] != "textDocument/didOpen"));
+    let log = messages(&file);
     let open = log.iter().position(|m| m["method"] == "textDocument/didOpen" && m["params"]["textDocument"]["uri"].as_str().is_some_and(|u| u.ends_with(name))).unwrap();
     assert_eq!(log[open + 1]["method"], "textDocument/documentSymbol");
     assert_eq!(log[open + 1]["params"]["textDocument"]["uri"], log[open]["params"]["textDocument"]["uri"]);
