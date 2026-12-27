@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use crate::test_results::Extent;
 
+mod blood;
 mod bun;
 pub(crate) mod cpp;
 pub(crate) mod cargo;
@@ -27,6 +28,7 @@ mod pytest;
 #[cfg(test)]
 mod unittest;
 
+pub use blood::BloodTap;
 pub use bun::BunTap;
 pub use cpp::{CppCase, CppTap};
 pub use java::{JavaResults, JavaTap};
@@ -37,6 +39,7 @@ pub enum Tap {
     Go(GoTap),
     Java(JavaTap),
     Bun(BunTap),
+    Blood(BloodTap),
     Cargo(Box<CargoTap>),
     Cpp(CppTap),
 }
@@ -47,32 +50,34 @@ pub(crate) enum Tapped {
     Java(Box<java::JavaText>),
     /// Written once, when it is over.
     Bun(BunTap),
+    /// The same.
+    Blood(BloodTap),
     Cargo(Box<cargo::CargoText>),
     Cpp(Box<cpp::CppText>),
 }
 
 impl Tapped {
     pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
-        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()), Tap::Cpp(tap) => Self::Cpp(Box::new(cpp::CppText::new(tap)?)), Tap::Cargo(tap) => Self::Cargo(Box::new(cargo::CargoText::new(tap)?)) })
+        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()), Tap::Blood(tap) => Self::Blood(tap.clone()), Tap::Cpp(tap) => Self::Cpp(Box::new(cpp::CppText::new(tap)?)), Tap::Cargo(tap) => Self::Cargo(Box::new(cargo::CargoText::new(tap)?)) })
     }
 
     /// The next of what the program printed. An error is the report's: nothing more can be written there.
     pub(crate) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) => Ok(()), Self::Cargo(text) => text.read(bytes), Self::Cpp(text) => text.read(bytes) }
+        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) | Self::Blood(_) => Ok(()), Self::Cargo(text) => text.read(bytes), Self::Cpp(text) => text.read(bytes) }
     }
 
     /// When to [`Self::look`] next, from now, if at all.
     pub(crate) fn due(&self) -> Option<std::time::Duration> {
-        match self { Self::Go(_) | Self::Bun(_) | Self::Cargo(_) | Self::Cpp(_) => None, Self::Java(text) => text.due() }
+        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Cargo(_) | Self::Cpp(_) => None, Self::Java(text) => text.due() }
     }
 
     pub(crate) fn look(&mut self) -> std::io::Result<bool> {
-        match self { Self::Go(_) | Self::Bun(_) | Self::Cargo(_) | Self::Cpp(_) => Ok(false), Self::Java(text) => text.look() }
+        match self { Self::Go(_) | Self::Bun(_) | Self::Blood(_) | Self::Cargo(_) | Self::Cpp(_) => Ok(false), Self::Java(text) => text.look() }
     }
 
     /// The program ended.
     pub(crate) fn end(&mut self) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end(), Self::Cargo(text) => text.end(), Self::Cpp(text) => text.end() }
+        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end(), Self::Blood(tap) => tap.end(), Self::Cargo(text) => text.end(), Self::Cpp(text) => text.end() }
     }
 }
 

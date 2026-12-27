@@ -23,6 +23,7 @@ mod gdb;
 pub mod environment;
 mod find;
 mod frameworks;
+pub mod blood;
 pub mod go;
 pub mod java;
 pub mod javascript;
@@ -629,7 +630,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "kotlin", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "cmake", "cpp-test", "ctest", "c-file", "c-program", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "kotlin", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "cmake", "cpp-test", "ctest", "c-file", "c-program", "blood", "blood-test", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);

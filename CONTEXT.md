@@ -200,7 +200,7 @@ _Avoid_: test framework, test command
 **Debugger**:
 The tool that stops a program for Lenz. Most languages have one: Ruby's is the `debug` gem, Go's is Delve,
 Python's is debugpy, Java's and Kotlin's is java-debug, JavaScript's is js-debug, or Bun's own where Bun runs the program, and Rust's,
-C's and C++'s is LLDB, or GDB when the user chooses it.
+Blood's, C's and C++'s is LLDB, or GDB when the user chooses it (not for Blood).
 _Avoid_: adapter (that is a part of one), debug server
 
 **Adapter**:

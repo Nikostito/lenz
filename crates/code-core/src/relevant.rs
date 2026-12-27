@@ -81,7 +81,7 @@ fn generic_names(stem: &str, ext: &str) -> (bool, Vec<String>) {
     let scripts: &[&str] = if matches!(ext, "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs") { &["ts", "tsx", "js", "jsx", "mjs", "cjs"] } else { &[] };
     let exts: Vec<&str> = if scripts.is_empty() { vec![ext] } else { scripts.to_vec() };
     // Tests.
-    for suffix in ["_spec", "_test"] {
+    for suffix in ["_spec", "_test", "_tests"] {
         if let Some(subject) = stem.strip_suffix(suffix).filter(|s| !s.is_empty()) {
             // Elixir's tests are `.exs` scripts of `.ex` modules.
             let exts: Vec<&str> = if ext == "exs" { vec!["ex", "exs"] } else { exts.clone() };
@@ -101,6 +101,7 @@ fn generic_names(stem: &str, ext: &str) -> (bool, Vec<String>) {
     let tests = match ext {
         "py" => vec![with(&format!("test_{stem}"), ext), with(&format!("{stem}_test"), ext)],
         "go" | "rs" | "zig" | "c" | "cc" | "cpp" | "h" | "hpp" => vec![with(&format!("{stem}_test"), ext)],
+        "blood" => vec![with(&format!("{stem}_tests"), ext), with(&format!("{stem}_spec"), ext)],
         "ex" | "exs" => vec![with(&format!("{stem}_test"), "exs")],
         "java" | "kt" | "kts" | "scala" | "php" | "cs" | "swift" | "groovy" => ["Test", "Tests", "Spec"].iter().map(|s| with(&format!("{stem}{s}"), ext)).collect(),
         _ if !scripts.is_empty() => [".test", ".spec"].iter().flat_map(|s| exts.iter().map(move |e| with(&format!("{stem}{s}"), e))).collect(),

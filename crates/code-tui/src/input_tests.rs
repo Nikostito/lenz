@@ -44,6 +44,9 @@ mod trust;
 mod test_runs;
 #[path = "input_tests/run_debug.rs"]
 mod run_debug;
+#[cfg(unix)]
+#[path = "input_tests/blood.rs"]
+mod blood;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "input_tests/run_tools.rs"]
 pub(crate) mod run_tools;

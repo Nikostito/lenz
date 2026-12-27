@@ -1,12 +1,12 @@
 //! Projects of different languages: what Lenz says in one of a single language, and how two languages run side by side.
 
 use super::*;
-use super::{go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, rust_debug, test_runs::{provider, provider_env}};
+use super::{blood_tests, go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, rust_debug, test_runs::{provider, provider_env}};
 use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCommand, DebugTab, DialogButton, DialogCommand, On, RunScope}};
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 7] = [
+const WORDS: [(&str, &[&str]); 8] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
@@ -14,6 +14,7 @@ const WORDS: [(&str, &[&str]); 7] = [
     ("JavaScript", &["JavaScript", "TypeScript", "Node", "node ", "npm", "package.json", "Vitest", "Jest", "Bun", "js-debug"]),
     ("Rust", &["Rust", "rust", "Cargo", "cargo", "LLDB", "lldb", ".rs"]),
     ("C, C++", &["C++", "CMake", "cmake", "ctest", "CTest", "GoogleTest", "Catch2", "LLDB", "lldb", ".cpp"]),
+    ("Blood", &["Blood", "blood"]),
 ];
 
 /// Whether `text` has `word`, which is part of another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`, `go test` in
@@ -95,7 +96,7 @@ impl Said {
         // Rust and C++ have the same debugger.
         let its = WORDS.iter().find(|(language, _)| *language == own).map_or(&[][..], |(_, words)| words);
         for (_, words) in WORDS.iter().filter(|(language, _)| *language != own) {
-            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| !its.contains(w) && names(t, w))).collect();
+            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| !its.contains(w) && names(t, w) && (own != "Blood" || !w.eq_ignore_ascii_case("LLDB")))).collect();
             assert!(named.is_empty(), "{words:?}: {named:#?}");
         }
     }
@@ -300,6 +301,43 @@ fn a_c_project_says_nothing_of_the_others() {
         for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); all.0.push(said(&s).to_owned()); }
     }
     all.only(&s, "C, C++", "CMake");
+}
+
+#[test]
+fn a_blood_project_says_nothing_of_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = blood_tests::blood_project(&root);
+    // The project's own file of another language.
+    std::fs::remove_file(root.join("x.rs")).unwrap();
+    s.rescan();
+    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    let (main, cart) = (root.join("shop/main.blood"), root.join("shop/src/cart.blood"));
+    let mut all = Said::project(&mut s, &root.join("shop/README.md"), [&main, &cart]);
+    let lldb = Debugpy::serve(&root);
+    blood_tests::debug(&mut s, &root);
+    all.window(&mut s);
+    std::fs::write(root.join("built"), "0").unwrap();
+    wait(&mut s, "the program", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
+    lldb.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+    wait(&mut s, "the stop", |s| s.state().debug_headline().is_some_and(|(title, _)| title.starts_with("Paused")));
+    all.window(&mut s);
+    lldb.exits(1);
+    wait(&mut s, "its end", go_debug::over);
+    all.window(&mut s);
+    // What is refused: tests, a file without a program, no LLDB, no Blood.
+    std::fs::remove_file(root.join("tools/lldb-dap")).unwrap();
+    s.dispatch(Command::Launch { name: "shop".into(), debug: true });
+    all.0.push(said(&s).to_owned());
+    let none = root.join("none");
+    for step in 0..2 {
+        if step == 1 { provider_env(&mut s, &root, "blood", json!({"PATH": none, "HOME": none})) }
+        for file in [&main, &cart] {
+            open_go(&mut s, file);
+            for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); s.dispatch(Command::DebugTests(RunScope::File)); all.0.push(said(&s).to_owned()); }
+        }
+    }
+    all.only(&s, "Blood", "LLDB");
 }
 
 /// A Rust workspace and a front end whose `dev` is Vite's.

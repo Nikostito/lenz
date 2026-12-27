@@ -1,7 +1,7 @@
 # Running tests
 
 Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
-[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), and [C++'s](#c-and-c) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
+[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), and [C++'s](#c-and-c) and [Blood's](#blood) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
 
@@ -84,7 +84,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test` or C++ Tests is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test`, `blood test` or C++ Tests is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
@@ -112,6 +112,7 @@ Lenz finds by itself what runs a project's tests. **Run → Choose Tools for Thi
 | Vitest starts with, Jest starts with | `vitest`, `jest` | `pnpm vitest` |
 | Node tests start with, Bun tests start with | `node --test`, `bun test` | `tsx --test` |
 | cargo test starts with | `cargo test` | `cargo +nightly test` |
+| blood test starts with | `blood test` | `blood test --release` |
 
 Lenz puts the tests to run, and what it needs for their results, after this beginning. The message at the start of a run
 shows it (`Running pytest: tests/test_cart.py (uv run pytest)`). Java and Kotlin have no such field: Maven's or Gradle's wrapper starts the tests.
@@ -446,6 +447,37 @@ beside every `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` a
 - A project that is built by something else than CMake has no controls that run: use a
   [C/C++ Program](debugging.md#c-and-c) configuration. doctest and Boost.Test are not known.
 
+## Blood
+
+Lenz runs Blood's tests with **`blood test`**. Every `.blood` file has a control beside each `test "name" { … }`.
+
+- **The results come when all tests have run**, also in the tab: Blood writes them for a program only at the end. Until then every
+  mark shows the run. Stop ends a run without results.
+- **Show Test Difference** works for `assert a == b`, with both values as Blood prints them.
+- A trap (an index out of bounds, an overflow) and a test that does not compile are errors at their own line. A file that
+  Blood cannot read keeps the whole run from starting, and is its one error.
+- A test under `@skip` shows as skipped, with its reason.
+- For the run of a **file**, Blood itself may add tests of other files that reach the same code. They are in the list of
+  results.
+- A test whose sources did not change is not run again: Blood remembers that it passed.
+- Tests have no debugger ([why](debugging.md#debugging-blood)). On Windows the tests run in the terminal, and Lenz does not
+  read their results.
+
+[Create Test](README.md) adds a `test` to the end of the open file, with the caret where its name goes. The file is not
+saved, and one Undo takes the test back.
+
+### How a Blood run starts
+
+The run's folder is that of the nearest `package.blood` or `workspace.blood` above the test:
+
+| What runs | Command |
+| --- | --- |
+| One test | `blood test src/cart.blood -k "shop.cart.adds prices" --exact` |
+| A file | `blood test src/cart.blood` |
+
+Lenz adds `--json`, which goes to a file of its own, and then shows Blood's readable report with `blood test --last`. Nothing
+is added to your project.
+
 ## Limits
 
 - Ruby code lenses from `ruby-lsp` are not shown; controls come from Lenz's own syntax tree, so they work without
@@ -460,5 +492,5 @@ beside every `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` a
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
   to 3.14 on Linux; unittest with Python 3.8 and 3.14, Django 6.1. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
   3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. Kotlin's: Kotlin 2.4 with JUnit 5.11, Maven 3.10 and Gradle 9.2. JavaScript's: Vitest 3 to 5,
-  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. C++'s: GoogleTest 1.18, Catch2 3. Other versions and native macOS are
+  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. Blood's: Blood 0.0.25. C++'s: GoogleTest 1.18, Catch2 3. Other versions and native macOS are
   unverified.

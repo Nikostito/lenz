@@ -86,7 +86,7 @@ get these lines. Take the first one that the tool allows:
    `sitecustomize.py` loads `lenz_unittest.py` as Python starts.
 2. **The text it prints.** Go and Rust: `Plan.tap` names the reader, which gets the run's own output. Take care that a line which a test
    prints cannot pass for a result.
-3. **A file it writes.** Java and Bun: also a `Tap`, which looks for the file.
+3. **A file it writes.** Java, Bun and Blood: also a `Tap`, which looks for the file.
 
 A reporter must not change what the run prints, how it ends or how it treats the tests, may load nothing that the project
 could lack, and must do nothing in processes that the tests start. It runs on the oldest version of the language that

@@ -13,6 +13,7 @@
 //! | C++ | [tree-sitter-cpp 0.23.4](https://github.com/tree-sitter/tree-sitter-cpp) | MIT | C + C++ |
 //! | Go | [tree-sitter-go 0.25.0](https://github.com/tree-sitter/tree-sitter-go) | MIT | bundled |
 //! | Zig | [tree-sitter-zig 1.1.2](https://github.com/tree-sitter-grammars/tree-sitter-zig) | MIT | bundled |
+//! | Blood | [tree-sitter-blood 5386830](https://github.com/anomalyco/tree-sitter-blood), in `vendor/` | MIT | upstream's |
 //! | Java | [tree-sitter-java 0.23.5](https://github.com/tree-sitter/tree-sitter-java) | MIT | bundled |
 //! | Kotlin | [tree-sitter-kotlin-sg 0.4.1](https://github.com/ast-grep/tree-sitter-kotlin) | MIT | bundled |
 //! | C# | [tree-sitter-c-sharp 0.23.5](https://github.com/tree-sitter/tree-sitter-c-sharp) | MIT | bundled |
@@ -47,6 +48,7 @@ use std::{cmp::Reverse, ops::{ControlFlow, Range}, path::Path, sync::{mpsc, Arc,
 
 use tree_sitter::{ParseOptions, Parser, Query, QueryCursor, QueryCursorOptions, StreamingIterator, Tree};
 
+mod blood_tests;
 mod env;
 mod markdown;
 mod json;
@@ -64,6 +66,7 @@ mod rust_tests;
 pub use go_tests::test_prefix as go_test_prefix;
 pub use js_tests::APART as JS_APART;
 pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
+pub use blood_tests::namespace as blood_namespace;
 pub use rust_tests::is_test_attribute as is_rust_test_attribute;
 
 /// YAML holding ERB tags (Rails' `config/*.yml`) as a YAML language server should read it: the same text with each
@@ -104,6 +107,7 @@ pub enum Language {
     Cpp,
     Go,
     Zig,
+    Blood,
     Java,
     Kotlin,
     CSharp,
@@ -131,12 +135,13 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Language; 27] = [
+    pub const ALL: [Language; 28] = [
         Self::Rust,
         Self::C,
         Self::Cpp,
         Self::Go,
         Self::Zig,
+        Self::Blood,
         Self::Java,
         Self::Kotlin,
         Self::CSharp,
@@ -267,6 +272,7 @@ fn by_extension(name: &str) -> Option<Language> {
         "h" | "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "tpp" => Cpp,
         "go" => Go,
         "zig" | "zon" => Zig,
+        "blood" => Blood,
         "java" => Java,
         "kt" | "kts" => Kotlin,
         "cs" | "csx" => CSharp,
@@ -309,6 +315,7 @@ fn by_shebang(first_line: &str) -> Option<Language> {
         "php" => Php,
         "lua" | "luajit" => Lua,
         "make" | "gmake" => Makefile,
+        "blood" => Blood,
         _ => return None,
     })
 }
@@ -341,6 +348,10 @@ mod calls {
 (call_expression function: (field_expression field: (template_method name: (field_identifier) @function.call)))";
     // Go's catch-all `(identifier) @variable` follows its function patterns, so declarations and built-ins are
     // repeated here, after it.
+    /// Upstream paints a called member as a property.
+    pub const BLOOD: &str = "
+(call_expr function: (member_expr property: (identifier) @function.call))
+(generic_call_expr function: (member_expr property: (identifier) @function.call))";
     pub const GO: &str = "
 (function_declaration name: (identifier) @function)
 (method_declaration name: (field_identifier) @function)
@@ -410,6 +421,7 @@ fn config(lang: Language) -> Option<&'static Config> {
             ),
             Go => (tree_sitter_go::LANGUAGE.into(), vec![tree_sitter_go::HIGHLIGHTS_QUERY, calls::GO]),
             Zig => (tree_sitter_zig::LANGUAGE.into(), vec![tree_sitter_zig::HIGHLIGHTS_QUERY]),
+            Blood => (tree_sitter_blood::LANGUAGE.into(), vec![tree_sitter_blood::HIGHLIGHTS_QUERY, calls::BLOOD]),
             Java => (tree_sitter_java::LANGUAGE.into(), vec![tree_sitter_java::HIGHLIGHTS_QUERY, calls::JAVA]),
             Kotlin => (
                 tree_sitter_kotlin_sg::LANGUAGE.into(),
@@ -680,6 +692,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
         Language::Python if want.tests => Some(python_tests::find(text, &syntax.tree, current)?),
         Language::Java if want.tests => Some(java_tests::find(text, &syntax.tree, current)?),
         Language::Kotlin if want.tests => Some(kotlin_tests::find(text, &syntax.tree, current)?),
+        Language::Blood if want.tests => Some(blood_tests::find(text, &syntax.tree, current)?),
         Language::Rust if want.tests => Some(rust_tests::find(text, &syntax.tree, current)?),
         Language::Cpp if want.tests => Some(cpp_tests::find(text, &syntax.tree, current)?),
         Language::JavaScript | Language::TypeScript | Language::Tsx if want.tests => Some(js_tests::find(text, &syntax.tree, current)?),
@@ -1254,6 +1267,16 @@ const KOTLIN_TAGS: &str = r#"
 (type_alias (type_identifier) @name) @definition.type
 (companion_object (type_identifier) @name) @definition.class
 "#;
+/// Blood's items, as its own outline lists them; a type's function is `fn Cart.total`.
+const BLOOD_TAGS: &str = r#"
+(namespace_item) @definition.module @name
+(fn_item . (visibility)? . name: [(identifier) (raw_identifier)] @name . parameters: (_)) @definition.function
+(fn_item name: (_) "." name: [(identifier) (raw_identifier)] @name) @definition.method
+([(struct_item name: (_) @name) (enum_item name: (_) @name) (type_item name: (_) @name) (service_item name: (_) @name) (layer_item name: (_) @name) (bundle_item name: (_) @name)]) @definition.type
+(trait_item name: (_) @name) @definition.interface
+(const_item name: (_) @name) @definition.constant
+(impl_item trait: (type_path) @name) @definition.impl
+"#;
 /// HTML elements with an `id`, by that id.
 const HTML_TAGS: &str = "
 (element (start_tag (attribute (attribute_name) @_attr (quoted_attribute_value (attribute_value) @name)) (#eq? @_attr \"id\"))) @definition.element
@@ -1285,7 +1308,7 @@ struct Tags {
 /// Whether [`declarations_while`] supports `lang`.
 /// Whether a parse can list runnable tests ([`Want::tests`]): for the languages whose tests Lenz runs.
 pub fn has_tests(lang: Language) -> bool {
-    matches!(lang, Language::Ruby | Language::Go | Language::Rust | Language::Cpp | Language::Python | Language::Java | Language::Kotlin | Language::JavaScript | Language::TypeScript | Language::Tsx)
+    matches!(lang, Language::Ruby | Language::Go | Language::Rust | Language::Cpp | Language::Blood | Language::Python | Language::Java | Language::Kotlin | Language::JavaScript | Language::TypeScript | Language::Tsx)
 }
 
 /// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.
@@ -1305,6 +1328,7 @@ fn tags_queries(lang: Language) -> Option<&'static [&'static str]> {
         Ruby => &[tree_sitter_ruby::TAGS_QUERY],
         Java => &[tree_sitter_java::TAGS_QUERY],
         Kotlin => &[KOTLIN_TAGS],
+        Blood => &[BLOOD_TAGS],
         JavaScript => &[tree_sitter_javascript::TAGS_QUERY],
         TypeScript | Tsx => &[tree_sitter_typescript::TAGS_QUERY, tree_sitter_javascript::TAGS_QUERY, TS_NAMESPACES],
         Html => &[HTML_TAGS],
@@ -1653,7 +1677,7 @@ fn declarations_in(tags: &Tags, lang: Language, text: &str, tree: &tree_sitter::
             let (first_line, last_line) = lines_of(decl);
             let name = match kind {
                 // The header up to the body: `impl<T> Show for S`.
-                DeclKind::Impl => decl.start_byte()..decl.child_by_field_name("body").map_or(decl.end_byte(), |b| b.start_byte()),
+                DeclKind::Impl => decl.start_byte()..decl.child_by_field_name("body").or_else(|| decl.children(&mut decl.walk()).find(|c| c.kind() == "{")).map_or(decl.end_byte(), |b| b.start_byte()),
                 _ => name,
             };
             let decl = decl.byte_range();
@@ -1819,6 +1843,7 @@ mod tests {
             ("a.cc", Some(Cpp)),
             ("a.go", Some(Go)),
             ("a.zig", Some(Zig)),
+            ("package.blood", Some(Blood)),
             ("A.java", Some(Java)),
             ("a.kt", Some(Kotlin)),
             ("build.gradle.kts", Some(Kotlin)),
@@ -1943,6 +1968,7 @@ mod tests {
             ("#! /usr/bin/env zsh", Some(Bash)),
             ("#!/usr/bin/env node", Some(JavaScript)),
             ("#!/usr/bin/env ruby", Some(Ruby)),
+            ("#!/usr/bin/env blood", Some(Blood)),
             ("#!/usr/bin/env php", Some(Php)),
             ("#!/usr/bin/env lua", Some(Lua)),
             ("#!/usr/bin/make -f", Some(Makefile)),
@@ -1977,6 +2003,7 @@ mod tests {
             (Cpp, "class A {};", "class", Keyword),
             (Go, "package main", "package", Keyword),
             (Zig, "const x = 1;", "const", Keyword),
+            (Blood, "pub fn main() {}", "fn", Keyword),
             (Java, "class A {}", "class", Keyword),
             (Kotlin, "fun main() {}", "fun", Keyword),
             (CSharp, "class A {}", "class", Keyword),
@@ -2143,6 +2170,12 @@ mod tests {
     }
 
     #[test]
+    fn blood_declarations() {
+        let (all, _) = decls(Blood, "namespace shop.cart\n\npub struct Cart {\n  size: u64\n}\nenum Kind { Tea, Milk }\ntrait Show { fn show(s: Self) -> u64 }\nimpl Show for Cart {\n  fn show(s: Self) -> u64 { s.size }\n}\npub const TOP: u64 = 3\nfn Cart.total(c: Cart) -> u64 { c.size }\npub fn main() { }\ntest \"adds\" { }\n");
+        for (kind, name) in [(DeclKind::Module, "namespace shop.cart"), (DeclKind::Type, "Cart"), (DeclKind::Type, "Kind"), (DeclKind::Interface, "Show"), (DeclKind::Constant, "TOP"), (DeclKind::Method, "total"), (DeclKind::Function, "main"), (DeclKind::Impl, "impl Show for Cart")] { assert!(decl(&all, kind, name, 0), "{name}: {all:?}") }
+    }
+
+    #[test]
     fn python_ruby_java_and_kotlin_declarations() {
         let (py, _) = decls(Python, "class Ä:\n    def m(self):\n        def inner(): pass\n\ndef f(): pass\n");
         assert!(decl(&py, DeclKind::Type, "Ä", 0) && decl(&py, DeclKind::Function, "m", 1) && decl(&py, DeclKind::Function, "inner", 2) && decl(&py, DeclKind::Function, "f", 0), "{py:?}");
@@ -2236,6 +2269,7 @@ mod tests {
             (Cpp, "int decl() { return call() + ns::path() + tpl<int>() + s.meth(); }", "decl", &["call", "path", "tpl", "meth"], None),
             (Go, "package m\nfunc decl() { call(); a.Meth(); len(x) }", "decl", &["call", "Meth"], Some("len")),
             (Zig, "fn decl() void { call(); a.meth(); }", "decl", &["call", "meth"], None),
+            (Blood, "fn decl() { call(); a.meth() }", "decl", &["call", "meth"], None),
             (Java, "class A { void decl() { call(); a.meth(); } }", "decl", &["call", "meth"], None),
             (Kotlin, "fun decl() { call(); a.meth(); println(1) }", "decl", &["call", "meth"], Some("println")),
             (CSharp, "class A { void Decl() { a.Meth(); } }", "Decl", &["Meth"], None),

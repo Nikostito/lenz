@@ -186,7 +186,7 @@ const DEFAULT: Provider = Provider {
     ignores: &[],
 };
 
-pub static PROVIDERS: [Provider; 12] = [
+pub static PROVIDERS: [Provider; 13] = [
 Provider {
     id: "rust-analyzer",
     name: "rust-analyzer",
@@ -442,6 +442,24 @@ Provider {
     config_section: "gopls",
     limits: "Module-aware through the Go toolchain on PATH (`go env`); it may download missing modules through GOPROXY when it loads the workspace, so it starts only in a folder you trust; files outside the module or excluded by build tags are not analyzed",
     runs: "gopls would run the go command on this project, which follows its go.mod and go.work (a toolchain they name) and builds cgo code",
+    ..DEFAULT
+},
+Provider {
+    id: "blood",
+    name: "Blood",
+    languages: &[Language::Blood],
+    language_id: |_, _| "blood",
+    executable: "blood",
+    args: &["lsp"],
+    version: Version::Flag(&["--version"]),
+    tested: Some("0.0.25"),
+    setup: "Install Blood (https://github.com/anomalyco/blood; its language server is `blood lsp`) so that `blood` is on PATH, or set its `executable` in providers.json; the reader never installs it",
+    root: |file, browse, bound| blood_root(file, bound.or(browse)).or_else(|| web_root(file, browse)),
+    no_root: "no folder holds this file; set a workspace root",
+    initialization: || json!({}),
+    config_section: "blood",
+    limits: "Problems, hover, definitions and symbols of the project's packages: Blood's server has no usages, suggestions, rename or formatting yet",
+    runs: "Blood's language server would start the version of Blood that this project's package.blood or workspace.blood names",
     ..DEFAULT
 },
 Provider {
@@ -1006,6 +1024,12 @@ pub fn package_version(executable: &Path, name: &str) -> Option<String> {
 fn go_root(file: &Path, browse: Option<&Path>) -> Option<PathBuf> {
     let dirs: Vec<&Path> = folders(file, browse).collect();
     dirs.iter().find(|d| d.join("go.work").is_file()).or_else(|| dirs.iter().find(|d| d.join("go.mod").is_file())).map(|d| d.to_path_buf())
+}
+
+/// The workspace that holds `file`, else its package.
+fn blood_root(file: &Path, browse: Option<&Path>) -> Option<PathBuf> {
+    let dirs: Vec<&Path> = folders(file, browse).collect();
+    ["workspace.blood", "package.blood"].iter().find_map(|manifest| dirs.iter().find(|d| d.join(manifest).is_file())).map(|d| d.to_path_buf())
 }
 
 /// rust-analyzer's discovery as Cargo defines it: the nearest `rust-project.json` above any manifest; else the

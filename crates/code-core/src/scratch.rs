@@ -24,6 +24,7 @@ pub const KINDS: &[Kind] = &[
     kind("Ruby", "rb"),
     Kind { label: "PostgreSQL", extension: "sql", dialect: Some(Dialect::PostgreSql) },
     kind("Bash", "sh"),
+    kind("Blood", "blood"),
     kind("C", "c"),
     kind("C#", "cs"),
     kind("C++", "cpp"),

@@ -381,7 +381,7 @@ configured ruff or black instead (Pyright does not format), in both adapters ali
 environment Pyright uses ([Pyright](code/providers.md#pyright-python)).
 
 **Restricted mode** works alike in both adapters: until you trust an opened folder, Lenz Code runs no code from it.
-Language servers that run a project's code (rust-analyzer, typescript-language-server, Ruby LSP, JDT LS, Kotlin LSP,
+Language servers that run a project's code (rust-analyzer, typescript-language-server, Ruby LSP, JDT LS, Kotlin LSP, Blood's,
 gopls) and the project's own programs (typescript-go's `node_modules/.bin/tsc`, a configured Python environment's
 interpreter and formatters, erb_lint, haml-lint) stay off with the status "Off until you trust this folder". The first
 time one of them would start in a folder never asked about, the shared folder-trust dialog asks once, naming the folder

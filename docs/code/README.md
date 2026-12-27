@@ -158,7 +158,7 @@ its request or integration test, which is named for the resource (`app/controlle
 `spec/requests/admin/users_spec.rb`, in the same namespace only), and Minitest's gem-style `test/test_parser.rb` counts.
 When several match equally well, the first by path opens and the status names the others; without one it says what it
 looked for. It needs the file's project folder open; files the project's ignore rules leave out are not found.
-**Create Test** (Navigate, or the command menu) asks where to write a Ruby, Go, Python, Java, Kotlin, JavaScript, TypeScript, C or C++ file's missing test ([Rust's](testing.md#rust) goes into the file), proposing for Ruby
+**Create Test** (Navigate, or the command menu) asks where to write a Ruby, Go, Python, Java, Kotlin, JavaScript, TypeScript, C or C++ file's missing test ([Rust's](testing.md#rust) and [Blood's](testing.md#blood) go into the file), proposing for Ruby
 the path Rails' and RSpec's generators would use; Enter writes it there and opens it, Escape writes nothing. The proposal is
 RSpec when the project has `spec/` (`spec/models/admin/user_profile_spec.rb` with `require "rails_helper"` and
 `RSpec.describe Admin::UserProfile`; a controller gets a request spec), otherwise Minitest
@@ -170,7 +170,7 @@ must stay inside the project and end in `.rb`. For Go it is `cart_test.go` besid
 `shop/cart.py`, or beside it where the project keeps its tests there, with a first `test_cart`; for Java `src/test/java/shop/CartTest.java` for
 `src/main/java/shop/Cart.java`, and for Kotlin the same with `kotlin` and `.kt`; for JavaScript and TypeScript `cart.test.ts` beside `cart.ts`, or in the folder and with
 the ending that the project's other tests have; for C and C++ `cart_test.cpp`, where the project's other tests are. Rust keeps its tests in the file itself: Create Test asks for no path and writes a first
-`#[test]` into the open file's module `tests`, unsaved, and one Undo takes it back.
+`#[test]` into the open file's module `tests`, unsaved, and one Undo takes it back. For Blood it is a `test` at the end of the file.
 
 **Keymap…** lists each command with its chords, the preset origin of each override and any binding an override
 displaced. Enter takes the next key as the selected command's shortcut, Delete restores the preset's chord, Esc
@@ -198,7 +198,7 @@ the IntelliJ preset. Runners, results and limits are described in [Running tests
 **Run → Run…** and **Debug…** start a Run Configuration: a command, a program or tests with their framework, in the
 opened folder or a project inside it. A Rails app's server and console, a Go module's programs and a Django project's server are found by themselves; more are edited in Edit
 Run Configurations…, or written in the project's `.lenz/run.toml`. **Run → Choose Tools for This Project…** [chooses the
-version](debugging.md#choosing-the-tools) of Ruby, Go, Python, Java and Kotlin, Node or Rust that a project uses, and [what runs its
+version](debugging.md#choosing-the-tools) of Ruby, Go, Python, Java and Kotlin, Node, Rust or Blood that a project uses, and [what runs its
 tests](testing.md#choosing-the-runner). Debug, for each of these languages, stops at breakpoints on a file's
 line numbers (Ctrl+F8 on the caret's line), the stopped line opened, and the frames, variables, watches and console in the results
 panel, with Resume (F9), Step Over (F6), Step Into (F7), Step Out (Shift+F7) and Evaluate Expression (Alt+F8). Both
@@ -345,7 +345,7 @@ actions give the same reason in both adapters. The one copy outside the project 
 record (the draft and the last saved text, as for any file), kept in Lenz Code's recovery folder (0700) as a 0600 file
 until it is saved or discarded. Project text search and Find read the file within the session like any other.
 
-Enter in code (Rust, C, C++, Go, Zig, Java, Kotlin, C#, Python, Ruby, PHP, Lua, shell, JavaScript, TypeScript, CSS,
+Enter in code (Rust, C, C++, Go, Zig, Java, Kotlin, C#, Python, Ruby, PHP, Lua, Blood, shell, JavaScript, TypeScript, CSS,
 JSON and SQL) indents the new line as its block calls for: one step deeper after a line that opens a block (an opening
 bracket last; Python's `:`; Ruby's `def`, `class`, `module`, `if`, `else`, `when`, `rescue`, `do |x|`, `{ |x|`; Lua's
 and shell's `then` and `do`), one step out after Python's `return`, `pass`, `break`, `continue` and `raise`, and between

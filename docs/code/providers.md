@@ -42,6 +42,7 @@ Shared behaviour, for every provider:
   | Kotlin LSP | unverified (not installed on the test machine) | | | | |
   | yaml-language-server 2.0.0 (2026-10-26) | no | no | no | yes | no |
   | bash-language-server 5.8.1 (2026-10-26) | no | no | no | yes | yes |
+  | Blood 0.0.25 (2026-12-27) | no | no | no | yes | no |
 
 - Real-provider tests live in `crates/code-core/tests/providers.rs` and `crates/code-gui/src/tests.rs` (`real_*`, ignored);
   they run only against servers named by `READER_<NAME>` / `READER_<NAME>_PATH` or found on `PATH`.
@@ -54,7 +55,7 @@ read and no shell is asked.
 
 - Started from a terminal, Lenz Code has the terminal's `PATH`.
 - Opened from Finder, the Dock or Spotlight, macOS gives it only `/usr/bin:/bin:/usr/sbin:/sbin`. Lenz Code then puts the
-  usual folders first: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.bun/bin`, `~/.volta/bin`,
+  usual folders first: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `~/.bun/bin`, `~/.volta/bin`, `~/.blood/bin`,
   `~/.local/share/mise/shims`, `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`. Lenz Diff and Lenz SQL do the
   same.
 - Folders of your own, such as nvm's, go in `path` in `$XDG_CONFIG_HOME/lenz-code/settings.json` (normally
@@ -113,6 +114,7 @@ setup, its TypeScript plugins. Restricted mode keeps these off:
   `bundle lock --local` that composes its bundle;
 - **Eclipse JDT LS** and **Kotlin LSP** (Maven and Gradle builds, wrappers and plugins);
 - **gopls** (the go command follows `go.mod` and `go.work`, which may name a toolchain, and builds cgo code);
+- **Blood's** (it starts the version of Blood that `package.blood` or `workspace.blood` names);
 - the project's own programs: typescript-go's `node_modules/.bin/tsc`, the interpreter of a Python environment that
   the project's `pyrightconfig.json` or `[tool.pyright]` names (or a relative `python.pythonPath`), ruff and black in
   that environment or in the project's `.venv`/`venv`;
@@ -235,7 +237,7 @@ module and build-cache directories, with implicit toolchain downloads disabled. 
 and Go dependencies may compile native code. Neither action uses sudo, installs system
 packages or edits a project manifest. Use your project's intended runtime/toolchain.
 For Java, Lenz installs only the [debugger](#debugging-java): one file from Maven Central, kept when its SHA-256 is the known one.
-ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Java's server,
+ShellCheck, shfmt and the Ruby Rails add-on remain separate optional tools. Rust, Blood, Java's server,
 Kotlin and TypeScript 7 retain manual installation guidance; Lenz does not install
 system runtimes. Top-level server versions are pinned; package managers resolve their
 dependencies normally. Network and runtime failures remain visible.
@@ -324,7 +326,7 @@ under `tools`: by the project's folder (its real path, links resolved), then by 
 }
 ```
 
-The languages are `ruby`, `go`, `python`, `java`, `javascript` and `rust`. `environment` is a version's folder, a program
+The languages are `ruby`, `go`, `python`, `java`, `javascript`, `rust` and `blood`. `environment` is a version's folder, a program
 (`/opt/node/bin/node`), or `automatic`, which undoes the choice of a folder above. The nearest folder that has the
 language decides, for each of these settings by itself. In that project the choice comes before `providers.*.env`, for runs and for the language server.
 A `pythonPath` in Pyright's settings gives way to it, but Pyright keeps an environment that `pyrightconfig.json` or
@@ -333,7 +335,7 @@ A `pythonPath` in Pyright's settings gives way to it, but Pyright keeps an envir
 
 `runner` and `starts_with` are for [the project's tests](testing.md#choosing-the-runner). `runner` is the `kind` of a test
 framework (`pytest`, `unittest`, `django-test`, `vitest`, `jest`, `node-test`, `bun-test`), or `automatic`. `starts_with` has the
-beginning of the command for each of them, and also for `rspec`, `minitest` (Rails' tests), `go-test` and `cargo-test`.
+beginning of the command for each of them, and also for `rspec`, `minitest` (Rails' tests), `go-test`, `cargo-test` and `blood-test`.
 
 A change restarts the servers it concerns, also when another window or your own editor saves the file. Lenz reads `tools`
 from this file only, never from a project. An entry that it does not understand counts as no choice and stays in the
@@ -695,6 +697,19 @@ Ticket 57: the routing seam templates are served through. The table records tick
 | Side effects | It imports by running Maven (`mvn` from PATH) or Gradle: build plugins run, and missing artifacts are downloaded into `~/.m2` (seen: the standard library's sources and javadoc, and its import plugin's dependencies, kotlinx-serialization 1.9.0 and kotlin-stdlib 2.2.0, during the first imports). Nothing written into the project (verified, also alongside JDT LS). |
 | Measured (release, fixture, 100 samples after 5) | Warm definition to target shown: median 38–39 ms, p95 53–65 ms. Memory: 1.5–1.6 GiB (JDT LS alone: 2.1–2.2 GiB). |
 | Platforms | Linux verified through the session and GPUI's test platform (Ctrl-click to Kotlin and to Java, Back, Shift+F12; no Xvfb); macOS unverified. Gradle projects untested (no offline Gradle Kotlin setup here); generated sources, root overrides and cancellation during an import untested with the real server (shared behaviour, covered by fake-server tests). Warm latency from 100 samples, as for the other providers (the spec's 1,000-sample methodology is not met for any provider). |
+
+## Blood
+
+| | |
+| --- | --- |
+| Tested version | **Blood 0.0.25** (the released archive for Linux x64), Linux, 2026-12-27. Fixture: `the_installed_blood_answers_the_editor` in `crates/code-core/src/session/tests/blood_tests.rs` (a workspace with one package), run only with `LENZ_BLOOD_TESTS` naming a `blood`. |
+| Launch | `blood lsp`, the compiler's own server, with `blood` from `PATH`, or `executable` under `providers.blood`. |
+| Installation | By hand, as [Blood's own guide](https://github.com/anomalyco/blood) says. Lenz does not install it. |
+| Workspace root | The nearest `workspace.blood`, else the nearest `package.blood`, never above the opened folder; else the opened folder. It starts only in a folder you trust ([folder trust](#project-tools-and-folder-trust)). |
+| Operations | Verified: definition in another file of the package. Offered by the server and not exercised: hover, file and workspace symbols, problems. |
+| Not provided | Usages, completion, rename, formatting, call hierarchy: Blood's server has none yet, and the commands say so. |
+| Debugger | [LLDB](debugging.md#debugging-blood), found on the `PATH` of this `env`, or named by `debugger` here. |
+| Platforms | Linux; macOS and Windows unverified. |
 
 ## Repairing a Java server runtime in the reader
 

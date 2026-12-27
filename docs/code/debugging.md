@@ -15,6 +15,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [JavaScript, TypeScript](#javascript-and-typescript) | Scripts of `package.json`, files with Node or Bun, tests (Vitest, Jest, Node's, Bun's) | [Vitest, Jest, Node's and Bun's](testing.md#javascript-and-typescript) | js-debug; Bun's own |
 | [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB or GDB |
 | [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB or GDB |
+| [Blood](#blood) | Programs (`blood run`), tests (`blood test`) | [`blood test`](testing.md#blood) | LLDB, for programs |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -64,7 +65,8 @@ The tree ends with the project's [**Tools**](#choosing-the-tools): which Ruby, N
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
 `Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt` or
-the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java and Kotlin, a `package.json` for JavaScript, a `Cargo.toml` for Rust, a `CMakeLists.txt` for C and C++), in the project's file list, so ignored
+the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java and Kotlin, a `package.json` for JavaScript, a `Cargo.toml` for Rust, a `CMakeLists.txt` for C and C++,
+a `package.blood` or `workspace.blood` for Blood), in the project's file list, so ignored
 folders are left out. What one in a subfolder offers carries the folder's name, `backend: Rails server`, and runs from
 there; at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
@@ -135,6 +137,8 @@ configurations = ["API", "web"]
 | `ctest` | `cmake_args`, `build_dir` |
 | `c-file` | `file`, `compiler_args` |
 | `c-program` | `program`, `build` |
+| `blood` | `entry`, `blood_args` |
+| `blood-test` | `target`, `test`, `blood_args` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -167,6 +171,7 @@ it are for the project's tests: [which runner they have and what its command sta
 | Java, Kotlin | SDKMAN, mise, asdf, `/usr/lib/jvm`, `~/.jdks`, macOS's `Library/Java/JavaVirtualMachines`; only JDKs that have a compiler |
 | JavaScript, TypeScript | mise, nvm, fnm, Volta, asdf |
 | Rust | rustup's toolchains |
+| Blood | `~/.blood/toolchains`, where Blood's installer and `blood toolchain` put them |
 
 The variables that move those folders (`NVM_DIR`, `ASDF_DATA_DIR`, `RUSTUP_HOME` and the like) are followed when Lenz
 was started with them. What a choice does:
@@ -210,7 +215,7 @@ are not tried yet.
 
 The program runs in a tab of the **Run** window, in its working folder, with the tools [chosen](#choosing-the-tools) for
 its project. When none are, it runs with the environment its language server's settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; JavaScript's and
-TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; C's and C++'s: `providers.cpp`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
+TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; C's and C++'s: `providers.cpp`; Blood's: `providers.blood`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -268,7 +273,7 @@ in place without sending it. **Show Debugger** lists every breakpoint (with no d
 its line.
 
 **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one [leaves the
-project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, Kotlin, JavaScript and TypeScript, at every [panic](#lldb) in Rust, and at every `throw` in C++. Go has no such choice: it always
+project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, Kotlin, JavaScript and TypeScript, at every [panic](#lldb) in Rust, every [trap](#debugging-blood) in Blood, and every `throw` in C++. Go has no such choice: it always
 stops at a [panic that ends the program](#delve).
 
 ## Debugging
@@ -921,3 +926,50 @@ newer when you [choose it](#lldb-or-gdb).
 - Not yet: attaching to a running program, core files, programs for another kind of computer.
 
 Tested on Linux with CMake 4, GCC 16, GoogleTest 1.18, Catch2 3, LLDB 23 and GDB 18.1. Native macOS is unverified.
+
+## Blood
+
+A folder with a `workspace.blood` or a `package.blood` offers its programs, each `pub fn main` (at most 20, the package's own
+`entry` first), and its tests. A package inside a workspace is part of the workspace's. Lenz reads the `.blood` files for that
+and runs nothing. A **Blood** configuration has an Entry (▾ lists the programs), Program arguments, Environment variables,
+Blood arguments (`--release`) and a Working directory; **blood test** has a File or folder, a Test name, Test arguments and
+the same others:
+
+```toml
+[[configuration]]
+name = "Seed"
+kind = "blood"
+entry = "shop.tools.seed.main"   # or a file; the package's own entry when empty
+args = ["--count", "10"]
+blood_args = ["--release"]
+
+[[configuration]]
+name = "Cart tests"
+kind = "blood-test"
+target = "src/cart.blood"
+test = "adds"                    # a part of names
+```
+
+- **Run Current File** runs the first `pub fn main` of the file. A file outside a package runs by itself.
+- `blood` is the [chosen](#choosing-the-tools) toolchain's, else the one on the `PATH` of `providers.blood`, or of the
+  configuration's own variables, else the installer's in `~/.blood/bin`. That one may start another version, which the project's
+  own file names. A chosen toolchain runs as it is (Lenz sets `BLOOD_TOOLCHAIN=local`).
+
+### Debugging Blood
+
+Blood is debugged with LLDB, which you install [as for Rust](#lldb); `debugger` under `providers.blood` names one by hand.
+Lenz builds the program with `blood build --dev --symbols` into a private folder, then starts it. `--release` among the Blood
+arguments is left out, since a release build has little to step through.
+
+- **Values**: numbers, `bool`, and the fields and items of structs and arrays. Blood does not describe a `str`, an enum
+  (`Option` and `Result` too), a tuple or a `Box` to a debugger yet, so these have no value, and some variables are not in the
+  list. A slice or a `Vec` shows its inner fields. In the program, `dbg("$x")` prints any of them.
+- **Evaluate**, watches and conditions know names, fields, items and numbers (`items[0].price`, `total * 2`), and no calls.
+- **Stop on Exceptions** stops at every trap (an index out of bounds, an overflow, a failed `requires`), at the line that
+  caused it.
+- **Step Into** passes by the standard library.
+- **Tests are not debugged**: Blood builds and starts their program itself. `blood test --trace NAME` prints the last steps of
+  one.
+- A program is debugged as a part of its package. A file outside a package only runs.
+
+Tested on Linux with Blood 0.0.25 and LLDB 23. Native macOS is unverified. On Windows Blood writes no lines for a debugger.

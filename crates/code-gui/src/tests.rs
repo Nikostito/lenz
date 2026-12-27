@@ -17,6 +17,8 @@ mod terminal;
 #[cfg(target_os = "linux")]
 mod test_runs;
 mod run_debug;
+#[cfg(unix)]
+mod blood;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod run_tools;
 mod explorer;

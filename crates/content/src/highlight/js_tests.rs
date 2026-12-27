@@ -150,7 +150,7 @@ fn filled(expression: &str) -> String {
 }
 
 /// The text a string's source stands for.
-fn unescaped(source: &str) -> String {
+pub(super) fn unescaped(source: &str) -> String {
     let (mut out, mut rest) = (String::with_capacity(source.len()), source);
     while let Some((before, after)) = rest.split_once('\\') {
         out += before;

@@ -59,7 +59,7 @@ mod tests {
 
     impl Shop {
         fn new() -> Self {
-            let shop = Self { d: tempfile::tempdir().unwrap(), path: programs(&["uv", "pnpm", "tsx", "node", "bun", "go", "gotip", "cargo", "bundle", "rspec", "pytest", "python", "vitest", "make"]) };
+            let shop = Self { d: tempfile::tempdir().unwrap(), path: programs(&["uv", "pnpm", "tsx", "node", "bun", "go", "gotip", "cargo", "bundle", "rspec", "pytest", "python", "vitest", "make", "blood"]) };
             for (file, text) in [("tests/test_a.py", ""), ("manage.py", ""), ("a.test.ts", ""), ("package.json", "{}"), ("go.mod", "module shop\n"), ("a_test.go", "package shop\nfunc TestA(t *testing.T) {}\n"),
                 ("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/lib.rs", "#[test]\nfn adds() {}\n"), ("spec/a_spec.rb", ""), ("test/a_test.rb", ""), ("Gemfile", ""), ("api/a.test.ts", "")] { put(shop.d.path(), file, text) }
             for program in ["bin/rails", "bin/test", ".venv/bin/python", ".venv/bin/pytest", "node_modules/.bin/vitest", "node_modules/.bin/jest"] { shop.program(program) }
@@ -103,10 +103,10 @@ mod tests {
     }
 
     /// Every runner whose command has a beginning, with a file of its tests and the beginning.
-    const ALL: [(Kind, &str, &str); 11] = [(&ruby::RSPEC, "spec/a_spec.rb", "bundle exec rspec"), (&ruby::MINITEST, "test/a_test.rb", "bin/rails test"), (&go::GO_TEST, "a_test.go", "go test"),
+    const ALL: [(Kind, &str, &str); 12] = [(&ruby::RSPEC, "spec/a_spec.rb", "bundle exec rspec"), (&ruby::MINITEST, "test/a_test.rb", "bin/rails test"), (&go::GO_TEST, "a_test.go", "go test"),
         (&python::PYTEST, "tests/test_a.py", "python -m pytest"), (&python::UNITTEST, "tests/test_a.py", "python -m unittest"), (&python::DJANGO_TEST, "tests/test_a.py", "python manage.py test"),
         (&javascript::tests::VITEST, "a.test.ts", "vitest"), (&javascript::tests::JEST, "a.test.ts", "jest"), (&javascript::tests::NODE_TEST, "a.test.ts", "node --test"), (&javascript::tests::BUN_TEST, "a.test.ts", "bun test"),
-        (&rust::tests::CARGO_TEST, "src/lib.rs", "cargo test")];
+        (&rust::tests::CARGO_TEST, "src/lib.rs", "cargo test"), (&crate::run_config::blood::BLOOD_TEST, "a.blood", "blood test")];
 
     #[test]
     fn another_beginning_keeps_what_lenz_adds() {
