@@ -31,8 +31,8 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found 
     for file in files {
         for (group, has, folders) in &mut seen {
             let holding = group.manifests.iter().find_map(|m| file.strip_suffix(m)?.strip_suffix('/'));
-            // A project kept as data for tests is not one to run.
-            if let Some(dir) = holding.filter(|dir| !dir.split('/').any(|part| part == "testdata")) { folders.insert((dir.matches('/').count(), dir)); }
+            // A project kept as data for tests is not one to run, nor is an installed package.
+            if let Some(dir) = holding.filter(|dir| !dir.split('/').any(|part| part == "testdata" || part == "node_modules")) { folders.insert((dir.matches('/').count(), dir)); }
             *has |= holding.is_some() || (group.file)(file);
         }
     }

@@ -1,7 +1,7 @@
 # Running tests
 
-Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python) and [Java's](#java) from the
-editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
+Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java), and
+[JavaScript's and TypeScript's](#javascript-and-typescript) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
 
@@ -30,7 +30,8 @@ top of the text menu (the tab menu offers the last two for a project file). The 
 a test file runs whole, a source file runs its test, as Go to Test finds it, and a folder runs every test file in
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
-Lenz recognises (Go's are [below](#go), and so are [Python's](#python) and [Java's](#java)):
+Lenz recognises (the other languages' are below: [Go](#go), [Python](#python), [Java](#java), [JavaScript and
+TypeScript](#javascript-and-typescript)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
   `example` / `scenario` / `its` examples, with their `x` and `f` forms. `shared_examples` bodies get no control.
@@ -69,7 +70,7 @@ skipped) and passes them to one command, named `RSpec: spec/models (12 files)` i
 same files again. A folder with no tests says so, an unsaved test file in it is refused like a file's, and so is a
 folder whose paths would pass 256 KiB of arguments.
 
-Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml` or Java build, an engine)
+Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml`, `package.json` or Java build, an engine)
 cannot share a command: each group runs by its own, one after the other, the largest first, for a folder and for the
 changes commands. It is one run: every file shows as running from the start, the failures are one list, each group has
 its own tab in the Run window, and a last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that
@@ -83,7 +84,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest or JUnit is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, JUnit, Vitest, Jest, Node or Bun is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
@@ -91,8 +92,8 @@ edits is refused like a file's run.
 
 ## How a run starts
 
-In Ruby (below are [Go's](#how-a-go-run-starts), [Python's](#how-a-python-run-starts) and
-[Java's](#how-a-java-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or
+In Ruby (below are [Go's](#how-a-go-run-starts), [Python's](#how-a-python-run-starts),
+[Java's](#how-a-java-run-starts) and [JavaScript's](#how-a-javascript-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or
 `gems.rb` (inside the open folder); without one, the folder holding `spec/` or `test/`. Lenz starts the program directly
 in a terminal tab named **Tests** (no shell, so nothing is quoted or expanded), and the keyboard stays in the editor.
 
@@ -249,6 +250,53 @@ The words that choose the tests are these; Lenz adds a few that keep the output 
 Lenz reads Maven's results from the report files it writes to `target/surefire-reports`, and Gradle's from a script it
 adds on the command line (`-I`), which changes neither the build nor its exit status.
 
+## JavaScript and TypeScript
+
+Lenz runs the tests of **Vitest**, **Jest**, **Node's own runner** (`node --test`) and **Bun**. A test file (`.test.`,
+`.spec.`, `-test.`, `_test.` or `_spec.` before its ending, or any file in `__tests__`) has a control beside every
+`test`, `it`, `describe` and `suite`, with their `.only`, `.skip`, `.each` and the like, and beside Node's nested
+`t.test`. So has a file under `test/` or `tests/` that holds tests.
+
+- **Which runner** a file has follows what it imports (`vitest`, `@jest/globals`, `node:test`, `bun:test`), then its
+  nearest `package.json`. In a monorepo each file runs with its own package's runner, from that package's folder.
+- A table of tests (`test.each`) counts as its rows, and the mark beside it is what they add up to. Rerun Failed Tests
+  runs the rows that failed.
+- **Show Test Difference** works where the failure says both values: `toBe`, `toEqual`, `assert.deepEqual` and the like.
+- Vitest's, Jest's and Node's results come one by one while the tests run; **Bun's** come together at the end.
+- Results need **Vitest 3, Jest 27, Node 18.15** or newer. With an older Vitest or Jest the tests run all the same, and the
+  message says why no marks show; an older Node refuses Lenz's options, and the tab says so.
+- A file that does not load is one error at its line; with Bun the tab says why.
+- [While debugging](debugging.md#js-debug) no test has a time limit, so that one can wait at a breakpoint. Vitest 3
+  still ends with an error of its own (`Timeout calling "onTaskUpdate"`) after a wait of a minute; the results are right.
+
+[Create Test](README.md) proposes `cart.test.ts` for `cart.ts`, where the project keeps its other tests, with the import of
+what the file exports and a first test for the package's runner.
+
+### How a JavaScript run starts
+
+The run's folder is that of the nearest `package.json` with the runner, and the runner is the project's own, in
+`node_modules` there or above it:
+
+| Runner | One test |
+| --- | --- |
+| Vitest | `vitest run src/cart.test.ts -t <a pattern of its name>` |
+| Jest | `jest --runTestsByPath src/cart.test.ts -t <a pattern of its name>` |
+| Node | `node --test --test-name-pattern=<a pattern of its name> ./src/cart.test.ts`, with `--import tsx` where TypeScript needs it |
+| Bun | `bun test ./src/cart.test.ts -t <a pattern of its name>` |
+
+A file runs with the same command without the pattern, and a folder with each of its test files.
+
+Lenz adds a small reporter to the command, beside the one that prints in the tab, and for Bun has it write its own report
+file. What the run prints stays as it is, but for the line numbers that Vitest and Node then add to their failures.
+Nothing is written into the project. Reporters that Vitest's or Jest's **configuration** names do not run beside Lenz's,
+so a report file they write (`junit.xml`) stays as it was. Those in the arguments of the run configuration do.
+
+- **Vitest** takes a path as a part of one: `test/cart.test.ts` also runs `more-test/cart.test.ts`.
+- Jest, Node and Bun find a group by the beginning of its name: `Cart` also runs a group called `Cart items`. Node does not
+  tell two tests of one name in one file apart.
+- Not run: Playwright, Cypress and Mocha, Vitest's browser mode and tests inside source files, Create React App's
+  `react-scripts test`, and tests in a project with Yarn's Plug'n'Play. A script runs them, without marks.
+
 ## Limits
 
 - Ruby code lenses from `ruby-lsp` are not shown; controls come from Lenz's own syntax tree, so they work without
@@ -262,5 +310,5 @@ adds on the command line (`-I`), which changes neither the build nor its exit st
   `//go:build` line.
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
   to 3.14 on Linux. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
-  3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. Other versions
-  and native macOS are unverified.
+  3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. JavaScript's: Vitest 3 to 5,
+  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Other versions and native macOS are unverified.

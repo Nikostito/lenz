@@ -122,7 +122,7 @@ impl Run {
                 let mut args = run.args.into_iter();
                 let program = Command::new(args.next().unwrap()).args(args).current_dir(run.cwd.unwrap()).envs(self.env.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn();
                 self.program = Some(program.unwrap());
-                self.d.ran(Ok(()));
+                self.d.ran(Ok(None));
             }
             self.flush();
         }

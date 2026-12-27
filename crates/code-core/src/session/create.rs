@@ -154,8 +154,8 @@ impl Session {
         if let Some(why) = self.create_test_refusal(target) { return refuse(self, format!("{why}. Nothing was created.")); }
         let target = target.trim().trim_start_matches("./");
         if new.path != target {
-            new.path = target.to_owned();
-            if let Some(placed) = run_config::new_tests(target).and_then(|t| t.placed) { new = placed(new) }
+            let was = std::mem::replace(&mut new.path, target.to_owned());
+            if let Some(placed) = run_config::new_tests(target).and_then(|t| t.placed) { new = placed(new, &was) }
         }
         let NewTest { text, caret, .. } = new;
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_owned()) else { return Effect::default() };

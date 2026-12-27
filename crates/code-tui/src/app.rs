@@ -4614,10 +4614,10 @@ impl App {
         }
     }
     fn sync_install_prompt(&mut self) {
-        let install = self.session.state().server_install().map(|m| m.text());
+        let install = self.session.state().server_install().map(|m| (m.title(),m.text()));
         match (install, &mut self.modal) {
-            (Some(text),Some(Modal {kind:Prompt::Details {kind:Details::Install,body,..},..})) => *body=text,
-            (Some(body),None) => self.prompt(Prompt::Details {title:"Install language server",body,logo:false,kind:Details::Install}),
+            (Some((_,text)),Some(Modal {kind:Prompt::Details {kind:Details::Install,body,..},..})) => *body=text,
+            (Some((title,body)),None) => self.prompt(Prompt::Details {title,body,logo:false,kind:Details::Install}),
             (None,Some(Modal {kind:Prompt::Details {kind:Details::Install,..},..})) => self.modal=None,
             _=>{}
         }

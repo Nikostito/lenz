@@ -419,11 +419,13 @@ impl Session {
             RunScope::Caret | RunScope::Line(_) => {
                 let Some(tab) = self.state.active() else { return Effect::default() };
                 let rel = self.project_relative(&tab.source);
-                match (scope, tab.runnable_tests()) {
-                    (RunScope::Line(line), Some(tests)) => tests.starting(line).map(|t| target_of(&tab.source, &rel, tests, &t)).ok_or_else(|| "No test on that line".to_owned()),
-                    (_, Some(tests)) => self.caret_line(tab).and_then(|line| tests.at(line)).map(|t| target_of(&tab.source, &rel, tests, &t)).ok_or_else(|| "No test at the caret".to_owned()),
-                    (_, None) => Err("No tests in this file".to_owned()),
-                }
+                let found = match (scope, tab.runnable_tests()) {
+                    (RunScope::Line(line), Some(tests)) => tests.starting(line).map(|t| target_of(&tab.source, &rel, tests, &t)).ok_or("No test on that line"),
+                    (_, Some(tests)) => self.caret_line(tab).and_then(|line| tests.at(line)).map(|t| target_of(&tab.source, &rel, tests, &t)).ok_or("No test at the caret"),
+                    (_, None) => Err("No tests in this file"),
+                };
+                let root = self.state.project.as_ref().map(|p| p.root());
+                found.and_then(|t| Ok(Target { framework: run_config::runner(t.framework, &t.file, root)?, ..t })).map_err(str::to_owned)
             }
         };
         match target {
@@ -443,7 +445,9 @@ impl Session {
         let root = project.root().to_path_buf();
         let paths = project.paths();
         let tests: Vec<(String, Kind)> = paths.iter().filter(|p| p.starts_with(&prefix)).filter_map(|p| swept_framework(p).map(|f| (p.to_string(), f))).collect();
-        if tests.is_empty() { return self.run_refused(&format!("No tests in {shown}")); }
+        let (tests, unknown) = run_config::runners(&root, tests);
+        if tests.is_empty() { return self.run_refused(&unknown.map_or_else(|| format!("No tests in {shown}"), str::to_owned)); }
+        if let Some(why) = unknown { self.run_refused(why); }
         let groups = by_home(&root, tests).into_iter().map(|((home, framework), files)| {
             // A project inside the folder goes by its own.
             let place = if home != dir && home.starts_with(dir) { within_project(&root, &home) } else { shown.clone() };
@@ -458,7 +462,9 @@ impl Session {
     fn file_target(&self, file: PathBuf) -> Result<Target, String> {
         let rel = self.project_relative(&file);
         let open = self.state.tabs.iter().find(|t| t.source == file).and_then(Tab::runnable_tests);
+        let root = self.state.project.as_ref().map(|p| p.root());
         if let Some(framework) = open.map(|tests| framework_of(tests, &rel)).or_else(|| test_framework(&rel)) {
+            let framework = run_config::runner(framework, &file, root)?;
             return Ok(Target::whole(file, framework));
         }
         if run_config::test_path(&rel) { return Err("No tests in this file".into()); }
@@ -466,7 +472,9 @@ impl Session {
         let paths = project.paths();
         let found = crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p))?;
         let test = found.candidates.first().ok_or("No test found")?;
-        Ok(Target::whole(project.root().join(test), test_framework(test).unwrap_or(&MINITEST)))
+        let file = project.root().join(test);
+        let framework = run_config::runner(test_framework(test).unwrap_or(&MINITEST), &file, root)?;
+        Ok(Target::whole(file, framework))
     }
 
     /// Runs `groups` in turn, as one run with one list of results: the next starts when the one before it is over.
@@ -566,8 +574,12 @@ impl Session {
         let Some(rel) = project.relative(&run_config::normal(&root.join(c.cwd.as_deref().unwrap_or_default()).join(path))) else { return Vec::new() };
         let folder = if rel.is_empty() { String::new() } else { format!("{rel}/") };
         let held = |p: &str| p.strip_prefix(&folder).is_some_and(|name| inside || !name.contains('/'));
-        project.paths().iter().filter(|p| ***p == *rel || held(p) && swept_framework(p) == Some(c.kind))
-            .map(|p| (root.join(&**p), test.clone())).collect()
+        let paths = project.paths();
+        // Those of its language, then those of them that it runs.
+        let files = paths.iter().filter(|p| held(p)).filter_map(|p| Some((p.to_string(), swept_framework(p).filter(|k| run_config::same_group(k, c.kind))?))).collect();
+        let named = paths.iter().filter(|p| ***p == *rel).map(|p| p.to_string());
+        named.chain(run_config::runners(root, files).0.into_iter().filter(|(_, kind)| *kind == c.kind).map(|(rel, _)| rel))
+            .map(|p| (root.join(p), test.clone())).collect()
     }
 
     /// Starts `plan`, group `part` of run `id` with `kind`'s tests, in that group's terminal tab: with its results read,
@@ -585,6 +597,8 @@ impl Session {
         // Debugged, it is the same command under the debugger, and the reporter is told so.
         let debugging = if let Some((last, at)) = debug {
             plan.env.push(("LENZ_TEST_DEBUG".into(), "1".into()));
+            let more = std::mem::take(&mut plan.debugged);
+            plan.args.extend(more);
             let (with, id, reach) = self.reach_tests(kind, &mut plan, Site { root, own, key: &key, at })?;
             Some((with, id, reach, last))
         } else { None };
@@ -700,6 +714,7 @@ impl Session {
             match event {
                 Event::Start { .. } => {}
                 Event::Finish { .. } => {}
+                Event::End { file, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.retain(|(f, _, n)| (f, n) != (&file, &name)) },
                 Event::Begin { file, line, name } => if let Some(run) = self.test_runs.run.as_mut() { run.now.begun.push((file, line, name)) },
                 Event::Example(example) => {
                     self.test_ended(example);
@@ -726,7 +741,7 @@ impl Session {
         run.now.begun.retain(|(file, _, name)| (file, name) != (&example.file, &example.name));
         let (id, cwd) = (run.id, run.now.cwd.clone());
         // One outside the folder the run is in is named by the way there.
-        let file = run_config::normal(&cwd.join(&example.file));
+        let file = self.reported(&cwd, &example.file);
         let entry = self.entry_of(id, &file, &cwd, example);
         if let Some(run) = self.test_runs.run.as_mut() {
             if entry.extent != Extent::Outer { run.counted.add(entry.outcome) }
@@ -782,6 +797,13 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
+    /// `file` as a report names it, from `cwd` or by its real path: below the folder that was opened, also when that is a link.
+    fn reported(&self, cwd: &Path, file: &Path) -> PathBuf {
+        let file = run_config::normal(&cwd.join(file));
+        let below = self.state.project.as_ref().zip(self.project_real.as_deref()).filter(|(p, real)| p.root() != *real).and_then(|(p, real)| Some(p.root().join(file.strip_prefix(real).ok()?)));
+        below.unwrap_or(file)
+    }
+
     fn entry_of(&self, run: u64, file: &Path, cwd: &Path, example: report::Example) -> Entry {
         // The open tab's name for the test on that line, so its mark finds it however the reporter named it.
         let name = self.state.tabs.iter().find(|t| t.source == file && !crate::test_results::naming(file).exact).and_then(|t| t.tests.as_ref())
@@ -796,12 +818,12 @@ impl Session {
         let difference = match (example.kind, example.expected, example.actual) {
             (Some(kind), Some(expected), Some(actual)) => Some(Arc::new(Difference {
                 json: kind == report::ValueKind::Json, expected, actual, truncated: example.truncated,
-                fixture: example.fixture.map(|f| cwd.join(f)),
+                fixture: example.fixture.map(|f| self.reported(cwd, &f)),
             })),
             _ => None,
         };
-        let frames = example.backtrace.into_iter().map(|f| Frame { file: run_config::normal(&cwd.join(f.file)), line: f.line, label: f.label }).collect();
-        Entry { name, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| cwd.join(f)) }
+        let frames = example.backtrace.into_iter().map(|f| Frame { file: self.reported(cwd, &f.file), line: f.line, label: f.label }).collect();
+        Entry { name, line: example.line, outcome, message: example.message, difference, frames, duration: example.duration, run, extent: example.extent, package: example.package.map(|f| self.reported(cwd, &f)) }
     }
 
     /// The failure Show Difference shows: the one of the test at the caret, else the last run's first with values.
@@ -987,7 +1009,8 @@ impl Session {
             };
             if let Some(test) = test.filter(|(t, _)| project.has_file(t) && !files.iter().any(|(f, _)| f == t)) { files.push(test); }
         }
-        if files.is_empty() { return self.command(Command::Notice(format!("{}: no changed tests, or tests of changed files", id.label()))); }
+        let (files, unknown) = run_config::runners(root, files);
+        if files.is_empty() { return self.command(Command::Notice(format!("{}: {}", id.label(), unknown.unwrap_or("no changed tests, or tests of changed files")))); }
         // One command runs one framework in one project: they run in turn, the largest first.
         let groups = by_home(root, files);
         let several = groups.len() > 1;

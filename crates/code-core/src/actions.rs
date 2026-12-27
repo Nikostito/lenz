@@ -534,6 +534,7 @@ impl Session {
             CommandId::FileSymbols => Command::FileSymbols,
             CommandId::CopyServerDetails => Command::CopyText(self.language_server_details()),
             CommandId::InstallServer => Command::OpenServerInstall,
+            CommandId::InstallDebugger => Command::OpenDebuggerInstall,
             CommandId::StartServerInstall => Command::StartServerInstall,
             CommandId::CancelServerInstall => Command::CancelServerInstall,
             CommandId::RestartServer => Command::RestartServer,
@@ -851,7 +852,7 @@ impl CommandId {
             | Self::IndentSelection | Self::OutdentSelection | Self::ToggleComment | Self::MoveLinesUp | Self::MoveLinesDown
             | Self::DuplicateLinesUp | Self::DuplicateLinesDown | Self::DeleteLine
             | Self::VimMode | Self::MacWordMotion | Self::SaveOnLeave | Self::EditingPreferences | Self::IndentTabs | Self::IndentTwoSpaces | Self::IndentFourSpaces | Self::IndentInherit | Self::FormatOnSave | Self::Completion | Self::ParameterInfo | Self::QuickFix | Self::FormatDocument | Self::FormatSelection | Self::OrganizeImports => G::Selection,
-            Self::InstallServer | Self::StartServerInstall | Self::CancelServerInstall | Self::WorkspaceRoot | Self::LanguageServer | Self::ServerDetails | Self::CopyServerDetails | Self::ServerRuntime | Self::MavenProfiles | Self::IncludeInBuild
+            Self::InstallServer | Self::InstallDebugger | Self::StartServerInstall | Self::CancelServerInstall | Self::WorkspaceRoot | Self::LanguageServer | Self::ServerDetails | Self::CopyServerDetails | Self::ServerRuntime | Self::MavenProfiles | Self::IncludeInBuild
             | Self::RestartServer | Self::ExcludeRubyTooling | Self::ResetProjectServerSettings | Self::PersistentIndex | Self::RebuildIndex
             | Self::DisableServer | Self::EnableServer | Self::TrustProjectTools | Self::UntrustProjectTools | Self::FolderTrust => G::LanguageServers,
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,

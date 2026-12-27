@@ -221,8 +221,8 @@ pub struct TestResults {
     revision: u64,
 }
 
-/// Whether `name` is `prefix` or one of its tests, which `apart` ([`Tests::apart`]) stands between (`Post` holds `Post
-/// saves`, `PostTest` holds `PostTest#test_a`).
+/// Whether `name` is `prefix` or one of its tests, which one of `apart` stands between (`Post` holds `Post saves`, `PostTest`
+/// holds `PostTest#test_a`).
 pub(crate) fn within(name: &str, prefix: &str, apart: &[char]) -> bool {
     name.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(apart))
 }
@@ -230,10 +230,6 @@ pub(crate) fn within(name: &str, prefix: &str, apart: &[char]) -> bool {
 /// How the framework of `file`'s tests names them: Ruby's way where its name does not say (an example written elsewhere).
 pub(crate) fn naming(file: &Path) -> &'static Tests {
     file.to_str().and_then(test_framework).and_then(|k| k.tests).unwrap_or(&RSPEC_TESTS)
-}
-
-fn apart(file: &Path) -> &'static [char] {
-    naming(file).apart
 }
 
 impl TestResults {
@@ -251,10 +247,11 @@ impl TestResults {
         for results in self.files.values_mut() { results.entries.retain(|e| e.extent != Extent::Package) }
         let mut running: HashMap<PathBuf, Vec<Option<String>>> = HashMap::new();
         for (file, name) in targets {
+            let within = naming(&file).within;
             let results = self.files.entry(file.clone()).or_default();
             match &name {
                 None => results.entries.clear(),
-                Some(name) => results.entries.retain(|e| !within(&e.name, name, apart(&file))),
+                Some(name) => results.entries.retain(|e| !within(&e.name, name)),
             }
             results.modified = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
             results.stale = false;
@@ -337,7 +334,7 @@ impl TestResults {
 
     /// [`TestResults::mark`] of `test` with `file`'s `naming` and `entries`, looked up once for all a view's controls.
     fn mark_in(&self, file: &Path, naming: &Tests, entries: &[Entry], test: &Test<'_>) -> Mark {
-        let within = |name, prefix| within(name, prefix, naming.apart);
+        let within = naming.within;
         let name = test.item.name.as_str();
         let entry = entry_in(entries, test, naming.exact);
         // A test's cases have results of their own, where a name says whose they are.
@@ -357,7 +354,10 @@ impl TestResults {
         if !holds { return Mark::NotRun; }
         let mut any = false;
         let mut outcome = Outcome::Passed;
-        for e in entries.iter().filter(|e| within(&e.name, name)) {
+        // A title that is filled in when it runs may fit a neighbour's too: then the line says which are its own.
+        let here = |e: &Entry| !test.is_group() && e.line as usize == test.first_line + 1;
+        let some = entries.iter().any(|e| here(e) && within(&e.name, name));
+        for e in entries.iter().filter(|e| within(&e.name, name) && (!some || here(e))) {
             any = true;
             match e.outcome {
                 Outcome::Failed | Outcome::Error => return Mark::Ended(Outcome::Failed),
@@ -472,11 +472,14 @@ mod tests {
 
     #[test]
     fn names_hold_their_tests_only_at_a_boundary() {
-        let ruby = apart(Path::new("/p/spec/post_spec.rb"));
-        assert!(within("Post saves", "Post", ruby) && within("PostTest#test_a", "PostTest", ruby) && within("Post", "Post", ruby));
-        assert!(!within("Postal saves", "Post", ruby) && !within("GET /users/1", "GET /users", ruby));
-        let go = apart(Path::new("/p/store/cart_test.go"));
-        assert!(within("TestTotal/two_prices", "TestTotal", go) && !within("TestTotals", "TestTotal", go) && !within("TestTotal/a.b", "TestTotal/a", go));
+        let ruby = naming(Path::new("/p/spec/post_spec.rb")).within;
+        assert!(ruby("Post saves", "Post") && ruby("PostTest#test_a", "PostTest") && ruby("Post", "Post"));
+        assert!(!ruby("Postal saves", "Post") && !ruby("GET /users/1", "GET /users"));
+        let go = naming(Path::new("/p/store/cart_test.go")).within;
+        assert!(go("TestTotal/two_prices", "TestTotal") && !go("TestTotals", "TestTotal") && !go("TestTotal/a.b", "TestTotal/a"));
+        let js = naming(Path::new("/p/src/cart.test.ts")).within;
+        assert!(js("Cart › adds", "Cart") && js("Cart › price 2", "Cart › price %i") && js("Cart › price 2", "Cart") && js("1 is 2 › a", "$a.b is ${two()} › a"));
+        assert!(!js("Cart items › adds", "Cart") && !js("Cart", "Cart › adds") && !js("Cart › prices 2 a", "Cart › price %i of") && !js("Cart › price 2 › x", "Cart › price %i › y"));
     }
 
     #[test]
@@ -491,6 +494,24 @@ mod tests {
         assert_eq!(marks(&r, file, &t), [(0, '✓'), (1, '✓'), (5, '✗'), (6, '✗')]);
         r.start(2, vec![(file.into(), Some("GET /users".into()))]);
         assert_eq!(marks(&r, file, &t), [(0, '●'), (1, '●'), (5, '✗'), (6, '✗')]);
+    }
+
+    #[test]
+    fn a_table_shows_its_failed_row() {
+        let text = "describe('Cart', () => {\n  test.each([1, 2, 3])('price %i', (n) => {});\n  test('price of all', () => {});\n});\n";
+        let items = parse_with(Language::JavaScript, text.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).unwrap();
+        let (t, file) = (TabTests::new(Arc::new(items), 1), Path::new("/p/src/cart.test.js"));
+        let mut r = TestResults::default();
+        r.start(1, vec![(file.into(), None)]);
+        for (name, outcome) in [("Cart › price 1", Outcome::Passed), ("Cart › price 2", Outcome::Failed), ("Cart › price 3", Outcome::Passed)] { r.record(file.into(), entry(name, 2, outcome, 1)) }
+        // Its title fits the table's too: its own line says that it is not of it.
+        r.record(file.into(), entry("Cart › price of all", 3, Outcome::Passed, 1));
+        r.finish(1);
+        assert_eq!(marks(&r, file, &t), [(0, '✗'), (1, '✗'), (2, '✓')]);
+        assert_eq!(r.entries(file).len(), 4);
+        r.record(file.into(), entry("Cart › price 2", 2, Outcome::Passed, 2));
+        r.record(file.into(), entry("Cart › price of all", 3, Outcome::Failed, 2));
+        assert_eq!(marks(&r, file, &t), [(0, '✗'), (1, '✓'), (2, '✗')]);
     }
 
     const CART_TEST: &str = "package store\n\nfunc TestTotal(t *testing.T) {\n\tt.Run(\"empty\", func(t *testing.T) {})\n\tfor _, c := range cases {\n\t\tt.Run(c.name, func(t *testing.T) {})\n\t}\n}\n\nfunc TestTax(t *testing.T) {}\n";

@@ -25,6 +25,8 @@ pub enum TestStyle {
     Python,
     /// A Java test method or class, from the file's own class on (`CartTest.Empty.costsNothing`).
     Java,
+    /// A JavaScript or TypeScript test or suite by its titles, joined by [`super::JS_APART`] (`Cart › adds prices`).
+    Script,
 }
 
 /// Whether an item holds other tests or is one.
@@ -342,7 +344,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }
@@ -515,11 +517,11 @@ end
     }
 
     #[test]
-    fn tests_are_only_found_when_asked_and_only_in_ruby() {
+    fn tests_are_only_found_when_asked_and_not_in_every_language() {
         let ruby = "describe 'a' do\n  it 'b' do; end\nend\n";
         let off = parse_with(Language::Ruby, ruby.into(), Want { folds: true, ..Want::default() }, || true).unwrap();
         assert!(off.tests.is_none());
-        let script = parse_with(Language::JavaScript, "def test_x():\n    pass\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
+        let script = parse_with(Language::Rust, "#[test]\nfn a() {}\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
         assert!(script.tests.is_none());
     }
 

@@ -334,6 +334,115 @@ fn gui_the_java_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
         [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
 }
 
+/// A project with two scripts and a server of its own, open.
+fn js_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("shop");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("package.json"), "{\"scripts\": {\"dev\": \"vite\", \"build\": \"vite build\"}}").unwrap();
+    std::fs::write(root.join("server.ts"), "const user = find(id);\n\nfunction serve(items: string[], total: number) {\n    // the basket\n    return items.slice(0, total);\n}\n").unwrap();
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, scanned);
+    f.view.update(cx, |v, cx| v.open(root.join("server.ts"), cx));
+    settle(cx, &f, active_is("server.ts"));
+    (f, root)
+}
+
+#[gpui::test]
+fn gui_processes_are_seen_and_chosen(cx: &mut TestAppContext) {
+    let (f, root) = js_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(700.0)));
+    let path = root.join("server.ts");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 5); cx.notify(); });
+    draw(&mut v);
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 4 && text == "items = (2) ['tea', 'milk']  total = 2"), "{inline:?}");
+    let rows = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().expect("the second column").rows);
+    let types: Vec<_> = rows.iter().filter_map(|(_, _, row, _)| match row {
+        code_core::session::PaneRow::Variable { name, kind: Some(kind), value, .. } => Some((name.clone(), code_core::session::debug_text::shown_type(Some(kind), value).map(|t| t.into_owned()))),
+        _ => None,
+    }).collect();
+    assert_eq!(types, [("total".into(), None), ("items".into(), None), ("user".into(), Some("User".into()))]);
+    // A click opens the list; a process and a worker each have a row, and a click on a stopped one shows its frames.
+    let labels = |v: &mut VisualTestContext| f.view.update(v, |r, _| r.panel_contents(40, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>());
+    assert_eq!(labels(&mut v)[0], "Thread server.ts [34]   ▸ 1 more stopped · 3 threads: choose another");
+    let row = |v: &mut VisualTestContext, i: usize| f.view.read_with(v, |r, _| point(px(60.0), px(r.panel_list_y + (i as f32 + 0.5) * r.panel_row_h())));
+    let first = row(&mut v, 0);
+    v.simulate_click(first, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(labels(&mut v)[..3], ["Thread server.ts [34]   ▾ 1 more stopped · 3 threads", "    worker 1 WorkerThread   stopped here", "    npm-cli.js [12]"]);
+    let second = row(&mut v, 1);
+    v.simulate_click(second, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(labels(&mut v)[0], "Thread worker 1 WorkerThread   ▸ 1 more stopped · 3 threads: choose another");
+    // One that has ended has no row; the other stopped one is shown again.
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_thread_ends_for_tests(2); cx.notify(); });
+    draw(&mut v);
+    let left = labels(&mut v);
+    assert!(left[0].starts_with("Thread server.ts [34]   ▸") && !left.iter().any(|l| l.contains("worker 1")), "{left:?}");
+    for (w, h) in [(300.0, 200.0), (120.0, 90.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+}
+
+#[gpui::test]
+fn gui_the_javascript_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
+    use code_core::session::{DialogButton, DialogCommand};
+    let (f, root) = js_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(900.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let error = |v: &mut VisualTestContext| layout(v).fields.iter().find_map(|s| s.view.error);
+    let ok = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().disabled(DialogButton::Ok).map(|w| w.to_string()));
+    // The seven are under one heading; what needs a value says so.
+    let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
+    let js = choices.iter().position(|c| c.heading == Some("JavaScript, TypeScript")).expect("its heading");
+    assert_eq!(choices[js..].iter().take(7).map(|c| c.label()).collect::<Vec<_>>(), ["Package script", "Node file", "Vitest", "Jest", "Node tests", "Bun file", "Bun tests"]);
+    assert!(choices.get(js + 7).is_none_or(|c| c.heading.is_some()));
+    for (i, (name, what, value)) in [("Web", "script", "dev"), ("Server", "file", "server.ts"), ("Cart", "path", "cart.test.ts"), ("Old", "path", "old.test.js"), ("Unit", "path", "sum.test.mjs"), ("Quick", "file", "server.ts"), ("Fast", "path", "fast.test.ts")].into_iter().enumerate() {
+        v.simulate_keystrokes("ctrl-n");
+        draw(&mut v);
+        let label = choices[js + i].label();
+        for _ in 0..40 {
+            if layout(&mut v).menu.unwrap().rows.iter().any(|(b, _, c)| c.label() == label && layout(&mut v).menu.unwrap().bounds.contains(&b.center())) { break }
+            v.simulate_keystrokes("down");
+            draw(&mut v);
+        }
+        let row = layout(&mut v).menu.unwrap().rows.iter().find(|(.., c)| c.label() == label).unwrap().0.center();
+        v.simulate_click(row, Modifiers::default());
+        draw(&mut v);
+        type_text(&mut v, name);
+        let needed = what != "path";
+        assert_eq!((error(&mut v).is_some(), ok(&mut v).is_some()), (needed, needed), "{label}: {:?}", error(&mut v));
+        // The narrowest window still shows the field, by keys and by the mouse.
+        v.simulate_resize(size(px(400.0), px(300.0)));
+        draw(&mut v);
+        v.simulate_keystrokes("tab");
+        v.simulate_resize(size(px(1100.0), px(900.0)));
+        draw(&mut v);
+        let field = layout(&mut v).fields.iter().find(|s| s.view.id == what).unwrap().field.center();
+        v.simulate_click(field, Modifiers::default());
+        type_text(&mut v, value);
+        draw(&mut v);
+        assert_eq!((error(&mut v), ok(&mut v)), (None, None), "{label}");
+        if i > 0 { continue }
+        // The project's own scripts are there to choose from.
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::OpenPicker("script")), cx));
+        draw(&mut v);
+        let shown: Vec<String> = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().picker.iter().flat_map(|p| p.shown()).map(|o| o.label).collect());
+        assert_eq!(shown, ["dev", "build"]);
+        v.simulate_keystrokes("enter");
+        draw(&mut v);
+    }
+    let button = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
+    v.simulate_click(button, Modifiers::default());
+    let list = code_core::run_config::read(&root).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), ["script", "file", "path"].iter().find_map(|k| c.text(k)).unwrap_or_default())).collect::<Vec<_>>(),
+        [("Web", "dev"), ("Server", "server.ts"), ("Cart", "cart.test.ts"), ("Old", "old.test.js"), ("Unit", "sum.test.mjs"), ("Quick", "server.ts"), ("Fast", "fast.test.ts")]);
+}
+
 #[cfg(target_os = "linux")]
 #[gpui::test]
 fn gui_a_debugged_program_shows_as_starting_before_its_tab_is_there(cx: &mut TestAppContext) {
@@ -668,10 +777,10 @@ fn gui_the_add_menu_scrolls_in_a_low_window_and_clicks_take_the_row_they_are_on(
     v.simulate_click(first.center(), Modifiers::default());
     draw(&mut v);
     assert_eq!(kind(&mut v), Some(choice.kind));
-    v.simulate_keystrokes("ctrl-n");
-    for _ in 0..choices.len() + 3 { v.simulate_keystrokes("down") }
-    v.simulate_keystrokes("enter");
+    v.simulate_keystrokes("ctrl-n end enter");
     assert_eq!(kind(&mut v), Some(choices.last().unwrap().kind));
+    v.simulate_keystrokes("ctrl-n end home enter");
+    assert_eq!(kind(&mut v), Some(choices[0].kind));
 }
 
 #[gpui::test]

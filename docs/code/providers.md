@@ -224,6 +224,9 @@ Node and npm must already be installed; the dialog explains missing prerequisite
 | Go | `golang.org/x/tools/gopls@v0.24.0` / a compatible Go toolchain |
 | Java | Microsoft's java-debug 0.53.1 for an installed JDT LS / `curl` |
 
+**Install Debugger…**, in the same menus, downloads Microsoft's js-debug 1.151.0 for [JavaScript and
+TypeScript](#debugging-javascript-and-typescript) with `curl` and unpacks it, and java-debug for Java.
+
 Each provider installs below `servers/<provider-id>/` beside `providers.json`, outside
 projects. npm runs with the selected Node explicitly, with lifecycle scripts disabled
 and a private cache; npm must be its JavaScript CLI, not a shell-wrapper shim. Ruby
@@ -438,6 +441,19 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Measured (release, fixture, 100 samples after 5) | Warm definition to target shown: median 2.1 ms, p95 3.2 ms. Usages listed: median 2.1–3.2 ms, p95 3.2 ms. Memory: server 76–78 MiB, tsserver (its helper) 656–675 MiB. |
 | Platforms | Linux verified through the session and GPUI's test platform (no Xvfb); macOS unverified. |
 | Editing (ticket 48) | Verified on typescript-language-server 6.0.1 (npm) with TypeScript 6.0.2's tsserver, Node.js 22.22.0, Linux, 2026-10-26, with `real_typescript_editing` in `crates/code-core/tests/providers.rs` and `real_typescript_fix_and_format_match_in_both_adapters` in `crates/code-tui/src/parity_tests.rs`: completing another module's export with its import after a non-BMP character on the line (UTF-16 ranges) as one Undo step, problems for the shown version, the "Update import from …" fix, parameter information, Format Document, Organize Imports (it sorts and combines; it never removes unused imports), JSDoc-typed members in a JavaScript file and a component's props in TSX. Its fixes arrive as `_typescript.applyCodeActionCommand` carrying tsserver's own action: Lenz never runs it, and applies the text changes it carries only when they change this file alone and ask for no further command (an `@types` install, say); "Move to a new file" and other refactorings that need the command stay refused. Answers are empty until tsserver has loaded the project. |
+
+### Debugging JavaScript and TypeScript
+
+Programs in Node are debugged with [js-debug](debugging.md#js-debug), which needs no language server. `debugger` under
+`providers.typescript-language-server` names its `dapDebugServer.js`: Install Debugger… writes it there, and a copy you
+have can be named by hand (version 1.151.0 is tested):
+
+```json
+{ "providers": { "typescript-language-server": { "debugger": "/opt/js-debug/src/dapDebugServer.js" } } }
+```
+
+The `env` there is what programs and tests run with too, whichever TypeScript server you use: its `PATH` chooses `node`,
+`bun` and the package managers.
 
 ## typescript-go (TypeScript 7: TypeScript, TSX, JavaScript)
 

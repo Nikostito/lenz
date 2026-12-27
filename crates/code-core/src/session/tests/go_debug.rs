@@ -1,7 +1,7 @@
 //! Go programs and tests under Delve, whose part the tests play: what it is started and told with, and how it ends.
 
 use super::*;
-use super::{go_tests::{go_project, go_says, marks, open_go}, run_debug::{Adapter, at, lines, run_tabs, said, wait, wait_for}};
+use super::{go_tests::{go_project, go_says, marks, open_go}, run_debug::{Adapter, at, lines, run_tabs, said, spoken, wait, wait_for}};
 use crate::session::{DebugCommand, DebugListRow, On, PaneRow};
 use serde_json::{Value, json};
 use std::{io::BufReader, os::unix::fs::PermissionsExt};
@@ -52,7 +52,6 @@ impl Delve {
         let (seen, done) = (requests.clone(), PathBuf::from(format!("{}.done", socket.display())));
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
             let mut a = Adapter { input: BufReader::new(stream.try_clone().unwrap()), output: stream, seq: 0 };
             let mut stop = json!({});
             loop {
@@ -60,10 +59,11 @@ impl Delve {
                     if event == "stopped" { stop = body.clone() }
                     a.send(json!({"type": "event", "event": event, "body": body}));
                 }
+                if !spoken(&mut a.input) { continue }
                 let r = match debug_core::wire::read_message(&mut a.input, &mut 0) {
                     debug_core::wire::Read::Message(m) => m,
                     debug_core::wire::Read::Malformed => continue,
-                    debug_core::wire::Read::End => if a.output.peer_addr().is_ok() { continue } else { return },
+                    debug_core::wire::Read::End => return,
                 };
                 seen.lock().unwrap().push(r.clone());
                 let body = match r["command"].as_str().unwrap() {

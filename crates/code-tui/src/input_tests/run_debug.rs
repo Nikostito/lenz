@@ -301,6 +301,89 @@ fn the_java_forms_are_filled_by_mouse_and_by_keys() {
         [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
 }
 
+/// A project with two scripts and a server of its own, open.
+fn js_project(dir: &Path) -> (App, std::path::PathBuf) {
+    std::fs::write(dir.join("package.json"), "{\"scripts\": {\"dev\": \"vite\", \"build\": \"vite build\"}}").unwrap();
+    let path = dir.canonicalize().unwrap().join("server.ts");
+    std::fs::write(&path, "const user = find(id);\n\nfunction serve(items: string[], total: number) {\n    // the basket\n    return items.slice(0, total);\n}\n").unwrap();
+    let mut a = app(dir);
+    a.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|d| d.source() == path) && !a.session.state().hidden(CommandId::DebugConfiguration));
+    (a, path)
+}
+
+#[test]
+fn processes_are_seen_and_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = js_project(dir.path());
+    a.session.debug_stop_for_tests(&path, 5);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("items = (2) ['tea', 'milk']  total = 2"), "beside the line, the names the frame has: {screen}");
+    assert!(screen.contains("user = {User} {name: 'Ada'}") && !screen.contains("{number}") && !screen.contains("{Array}"), "a type only where the value does not say it: {screen}");
+    // The list by the mouse: a process and a worker each have a row.
+    assert!(screen.contains("Thread server.ts [34]   ▸ 1 more stopped · 3 threads"), "{screen}");
+    let row = |a: &App, i: u16| { let r = a.layout.debug_list.unwrap_or(a.layout.results); (r.x + 8, r.y + i) };
+    let (x, y) = row(&a, 0);
+    click(&mut a, x, y);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("    worker 1 WorkerThread   stopped here") && screen.contains("npm-cli.js [12]") && !screen.contains("npm-cli.js [12]   stopped"), "{screen}");
+    let (x, y) = row(&a, 1);
+    click(&mut a, x, y);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Thread worker 1 WorkerThread   ▸ 1 more stopped · 3 threads"), "{screen}");
+    // One that has ended has no row; the other stopped one is shown again.
+    a.session.debug_thread_ends_for_tests(2);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Thread server.ts [34]   ▸") && !screen.contains("worker 1"), "{screen}");
+    // And by the keys.
+    a.focus = crate::app::Focus::Results;
+    a.debug_focus = crate::debug_panel::DebugFocus::List;
+    key(&mut a, KeyCode::Home, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("Thread server.ts [34]   ▾") && screen.contains("npm-cli.js [12]"), "{screen}");
+    for (w, h) in [(40, 12), (12, 5), (1, 1)] { draw_screen(&mut a, w, h); }
+}
+
+#[test]
+fn the_javascript_forms_are_filled_by_mouse_and_by_keys() {
+    use code_core::session::DialogButton;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = js_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    let dialog = |a: &App| { let d = a.session.state().run_dialog().unwrap(); (d.fields().iter().find_map(|f| f.error), d.disabled(DialogButton::Ok).is_some()) };
+    // The seven are under one heading; what needs a value says so.
+    let choices = a.session.state().run_dialog().unwrap().choices();
+    let js = choices.iter().position(|c| c.heading == Some("JavaScript, TypeScript")).expect("its heading");
+    assert_eq!(choices[js..].iter().take(7).map(|c| c.label()).collect::<Vec<_>>(), ["Package script", "Node file", "Vitest", "Jest", "Node tests", "Bun file", "Bun tests"]);
+    for (i, (name, label, value)) in [("Web", "Script ", "dev"), ("Server", "File ", "server.ts"), ("Cart", "Test file or folder ", "cart.test.ts"), ("Old", "Test file or folder ", "old.test.js"), ("Unit", "Test file or folder ", "sum.test.mjs"), ("Quick", "File ", "server.ts"), ("Fast", "Test file or folder ", "fast.test.ts")].into_iter().enumerate() {
+        key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+        for _ in 0..js + i { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+        let screen = draw_screen(&mut a, 60, 20);
+        assert!(screen.contains(&choices[js + i].label()), "in view in a narrow terminal: {screen}");
+        key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        a.handle(Event::Paste(name.into()));
+        let needed = label != "Test file or folder ";
+        assert_eq!((dialog(&a).0.is_some(), dialog(&a).1), (needed, needed), "{name}: {:?}", dialog(&a));
+        if let (Some(why), _) = dialog(&a) { let screen = draw_screen(&mut a, 120, 40); assert!(screen.contains(why), "{screen}"); }
+        // The field by the mouse, or by the keys.
+        if i % 2 == 0 {
+            let buf = buffer(&mut a, 120, 40);
+            let (x, y) = (0..40u16).find_map(|y| { let line: String = (0..120).map(|x| buf[(x, y)].symbol()).collect(); line.find(label).map(|i| (line[..i].chars().count() as u16, y)) }).expect("its label");
+            click(&mut a, x + 30, y);
+        } else {
+            let at = a.session.state().run_dialog().unwrap().fields().iter().position(|f| f.label == label.trim()).unwrap();
+            for _ in 0..at { key(&mut a, KeyCode::Tab, KeyModifiers::NONE); }
+        }
+        a.handle(Event::Paste(value.into()));
+        assert_eq!(dialog(&a), (None, false), "{name}");
+    }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let list = code_core::run_config::read(dir.path()).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| (c.name.as_str(), ["script", "file", "path"].iter().find_map(|k| c.text(k)).unwrap_or_default())).collect::<Vec<_>>(),
+        [("Web", "dev"), ("Server", "server.ts"), ("Cart", "cart.test.ts"), ("Old", "old.test.js"), ("Unit", "sum.test.mjs"), ("Quick", "server.ts"), ("Fast", "fast.test.ts")]);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_debugged_program_shows_as_starting_before_its_tab_is_there() {
@@ -550,16 +633,17 @@ fn the_add_menu_scrolls_in_a_low_terminal_and_clicks_take_the_row_they_are_on() 
     click(&mut a, first.x + 1, first.y);
     assert_eq!(kind(&a), Some(choice.kind));
     key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
-    let screen = draw_screen(&mut a, 120, 30);
+    let screen = draw_screen(&mut a, 120, 45);
     assert!(screen.contains("Ruby") && screen.contains("Other"), "{screen}");
     // A heading takes no click.
     let g = &a.layout.run_dialog;
     let heading = g.kinds[0].0;
     click(&mut a, heading.x + 1, heading.y - 1);
     assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { adding: Some(_), .. })), "the menu stays open");
-    for _ in 0..choices.len() + 3 { key(&mut a, KeyCode::Down, KeyModifiers::NONE) }
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    for code in [KeyCode::End, KeyCode::Enter] { key(&mut a, code, KeyModifiers::NONE) }
     assert_eq!(kind(&a), Some(choices.last().unwrap().kind));
+    for code in [KeyCode::Insert, KeyCode::End, KeyCode::Home, KeyCode::Enter] { key(&mut a, code, KeyModifiers::NONE) }
+    assert_eq!(kind(&a), Some(choices[0].kind));
 }
 
 #[test]
@@ -1100,6 +1184,8 @@ fn a_compounds_programs_are_ticked_in_the_dialog() {
     let focus = |a: &App| match a.modal.as_ref().map(|m| &m.kind) { Some(Prompt::RunDialog { focus, .. }) => *focus, _ => panic!("closed") };
     let press = |a: &mut App, keys: &[KeyCode]| for k in keys { key(a, *k, KeyModifiers::NONE) };
     press(&mut a, &[KeyCode::Insert]);
+    // The last of the menu, which is longer than the dialog.
+    press(&mut a, &[KeyCode::End]);
     draw_screen(&mut a, 120, 30);
     let kinds = a.layout.run_dialog.kinds.clone();
     let at = kinds.iter().position(|(.., c)| c.kind == &COMPOUND).expect("a Compound row");

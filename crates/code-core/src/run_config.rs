@@ -22,13 +22,15 @@ mod find;
 mod frameworks;
 pub mod go;
 pub mod java;
+pub mod javascript;
 pub mod python;
 pub mod ruby;
 pub mod rubymine;
 
-pub use debuggers::{Begin, Debugger, Way, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
+pub use debuggers::{Aid, Begin, Debugger, Way, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
 pub use find::{Found, SUBPROJECTS, find};
-pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Env, Field, Framework, GROUPS, Group, Icon, Input, Kind, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runs_tests, same_language, swept_framework, test_framework, test_path};
+pub(crate) use frameworks::same_group;
+pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
 pub(crate) use frameworks::new_tests;
 pub use ruby::{Debuggable, debuggable};
 
@@ -155,7 +157,7 @@ pub fn all(root: &Path, found: &Found) -> (Contents, Option<String>) {
 
 /// Why Lenz does not run `file` by itself (Run Current File), `text` being the start of it; nothing is read from disk.
 pub(crate) fn unopened(file: &Path, text: &str) -> Option<&'static str> {
-    let file = OpenFile { path: file.to_str().unwrap_or_default(), text, manifest: true };
+    let file = OpenFile { path: file.to_str().unwrap_or_default(), text, manifest: true, folder: None };
     GROUPS.iter().find_map(|g| (g.open_file)(&file)).map_or(Some(NOT_RUN), Result::err)
 }
 
@@ -167,9 +169,11 @@ pub fn open_file(root: &Path, file: &Path, text: &str) -> Result<Configuration, 
         let home = file.parent().and_then(|d| nearest(d, root, |d| g.manifests.iter().any(|m| d.join(m).is_file())));
         let manifest = home.is_some();
         let home = home.unwrap_or_else(|| root.to_path_buf());
-        let c = match (g.open_file)(&OpenFile { path: &path(file.strip_prefix(&home).unwrap_or(file)), text, manifest })? { Ok(c) => c, Err(why) => return Some(Err(why)) };
+        let c = match (g.open_file)(&OpenFile { path: &path(file.strip_prefix(&home).unwrap_or(file)), text, manifest, folder: Some((&home, root)) })? { Ok(c) => c, Err(why) => return Some(Err(why)) };
         let cwd = home.strip_prefix(root).ok().map(path).filter(|d| !d.is_empty());
-        Some(Ok(Configuration { name: format!("{}: {}", g.name, path(file.strip_prefix(root).unwrap_or(file))), cwd, origin: Origin::CurrentFile, ..c }))
+        // A language with several programs to run a file says which.
+        let with = if c.name.is_empty() { g.name } else { &c.name };
+        Some(Ok(Configuration { name: format!("{with}: {}", path(file.strip_prefix(root).unwrap_or(file))), cwd, origin: Origin::CurrentFile, ..c }))
     }).unwrap_or(Err(NOT_RUN))
 }
 
@@ -572,7 +576,7 @@ impl Place {
     /// `program` with `args`, then `c`'s own, started here.
     fn starts(&self, c: &Configuration, program: OsString, mut args: Vec<OsString>) -> Plan {
         args.extend(c.args.iter().map(OsString::from));
-        Plan { cwd: self.cwd.clone(), program, args, env: self.env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None, own: 0, jvm: None }
+        Plan { cwd: self.cwd.clone(), program, args, env: self.env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None }
     }
 }
 
@@ -604,7 +608,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "java", "maven", "gradle", "junit", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);

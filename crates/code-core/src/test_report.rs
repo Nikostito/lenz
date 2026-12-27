@@ -4,7 +4,8 @@
 //! appends one JSON object per line to that file: a start event, one event per example (where it is defined, its
 //! status and, when two values differed, both of them ready to diff) and a finish event. It is inert without
 //! `LENZ_TEST_REPORT`, requires no gem, and never changes the run's output or exit status; see the reporter itself.
-//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`. It also says when a test begins.
+//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`; Vitest, Jest and Node's own runner are given theirs by an option.
+//! These also say when a test begins.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -14,11 +15,15 @@ use serde::Deserialize;
 
 use crate::test_results::Extent;
 
+mod bun;
 pub(crate) mod go;
 pub(crate) mod java;
 #[cfg(test)]
+mod javascript;
+#[cfg(test)]
 mod pytest;
 
+pub use bun::BunTap;
 pub use java::{JavaResults, JavaTap};
 
 /// A test run whose results Lenz reads itself, on the terminal's thread, and turns into the lines of the run's report.
@@ -26,36 +31,39 @@ pub use java::{JavaResults, JavaTap};
 pub enum Tap {
     Go(GoTap),
     Java(JavaTap),
+    Bun(BunTap),
 }
 
 /// What reads them.
 pub(crate) enum Tapped {
     Go(Box<go::GoText>),
     Java(Box<java::JavaText>),
+    /// Written once, when it is over.
+    Bun(BunTap),
 }
 
 impl Tapped {
     pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
-        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)) })
+        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()) })
     }
 
     /// The next of what the program printed. An error is the report's: nothing more can be written there.
     pub(crate) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) } }
+        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) => Ok(()) }
     }
 
     /// When to [`Self::look`] next, from now, if at all.
     pub(crate) fn due(&self) -> Option<std::time::Duration> {
-        match self { Self::Go(_) => None, Self::Java(text) => text.due() }
+        match self { Self::Go(_) | Self::Bun(_) => None, Self::Java(text) => text.due() }
     }
 
     pub(crate) fn look(&mut self) -> std::io::Result<bool> {
-        match self { Self::Go(_) => Ok(false), Self::Java(text) => text.look() }
+        match self { Self::Go(_) | Self::Bun(_) => Ok(false), Self::Java(text) => text.look() }
     }
 
     /// The program ended.
     pub(crate) fn end(&mut self) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop) }
+        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end() }
     }
 }
 
@@ -75,6 +83,10 @@ pub struct GoTap {
 /// Ruby's reporter and pytest's: the name each is loaded by, and its text.
 pub(crate) const RUBY: (&str, &str) = ("lenz_test_reporter.rb", include_str!("test_report/lenz_test_reporter.rb"));
 pub(crate) const PYTEST: (&str, &str) = ("lenz_pytest.py", include_str!("test_report/lenz_pytest.py"));
+/// Those of Vitest, Jest and Node's own runner, each after what all of them use.
+pub(crate) const VITEST: (&str, &str) = ("lenz_vitest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_vitest.cjs")));
+pub(crate) const JEST: (&str, &str) = ("lenz_jest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_jest.cjs")));
+pub(crate) const NODE: (&str, &str) = ("lenz_node.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_node.cjs")));
 /// A longer line (the reporter bounds each value to 8 MiB) is skipped and counted.
 const LINE_LIMIT: usize = 20 << 20;
 /// Bytes accepted from one run's report; later output is ignored and flagged.
@@ -105,6 +117,8 @@ pub(crate) enum Event {
     Start { framework: String },
     /// A test begins; one that never ends did not finish.
     Begin { file: PathBuf, line: u32, name: String },
+    /// What began is over and has no result of its own: a group of tests.
+    End { file: PathBuf, name: String },
     Example(Example),
     Finish { examples: u64, failures: u64 },
 }

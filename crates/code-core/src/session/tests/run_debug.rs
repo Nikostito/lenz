@@ -2,7 +2,7 @@ use super::*;
 use crate::session::{DebugCommand, DebugMark, DebugTab, DialogCommand, On, Running};
 use crate::terminal::Command as T;
 use serde_json::{Value, json};
-use std::io::BufReader;
+use std::io::{BufRead, BufReader};
 
 const SCRIPT: &str = "a = 1\nb = 2\nc = a + b\nputs c\n";
 
@@ -28,7 +28,7 @@ pub(super) fn wait_for(s: &mut Session, seconds: u64, what: &str, done: impl Fn(
         if std::time::Instant::now() > until {
             let console: Vec<String> = s.state().debug().map(|d| d.debugger.console().map(|l| l.text.clone()).collect()).unwrap_or_default();
             let tab = s.state().terminal().active().map(|t| (t.label().to_owned(), t.running(), t.exit().map(|e| e.to_string()), t.error().map(str::to_owned)));
-            panic!("timed out waiting for {what}: console {console:?}, messages {:?}, terminal {tab:?}, status {:?}", s.state().messages, s.state().debug().map(|d| d.debugger.status().clone()));
+            panic!("timed out waiting for {what}: console {console:?}, messages {:?}, terminal {tab:?}, {:?}, status {:?}", s.state().messages, s.state().debug_headline(), s.state().debug().map(|d| d.debugger.status().clone()));
         }
         if let Ok(c) = rx.recv_blocking_timeout() { s.dispatch(c); }
     }
@@ -663,6 +663,16 @@ fn breakpoints_are_saved_for_the_project_and_restored_when_it_opens_again() {
 }
 
 /// A stand-in debug gem that answers every request by its command, records them, and stops where it is told.
+/// Whether something is there to read within 20 ms, also the end. Only this wait is cut short: a message that is being read
+/// may come in pieces.
+#[cfg(target_os = "linux")]
+pub(super) fn spoken(input: &mut BufReader<std::os::unix::net::UnixStream>) -> bool {
+    input.get_ref().set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    let there = !input.fill_buf().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+    input.get_ref().set_read_timeout(None).unwrap();
+    there
+}
+
 #[cfg(target_os = "linux")]
 pub(super) struct AutoAdapter {
     requests: Arc<std::sync::Mutex<Vec<Value>>>,
@@ -679,7 +689,6 @@ impl AutoAdapter {
         let seen = requests.clone();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
             let mut a = Adapter { input: BufReader::new(stream.try_clone().unwrap()), output: stream, seq: 0 };
             let mut line = 1u32;
             loop {
@@ -687,12 +696,11 @@ impl AutoAdapter {
                     line = at;
                     a.send(json!({"type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1}}));
                 }
-                let mut stray = 0;
-                let r = match debug_core::wire::read_message(&mut a.input, &mut stray) {
+                if !spoken(&mut a.input) { continue }
+                let r = match debug_core::wire::read_message(&mut a.input, &mut 0) {
                     debug_core::wire::Read::Message(m) => m,
                     debug_core::wire::Read::Malformed => continue,
-                    // A read timeout ends `read_message` too: look for a stop to send, then read again.
-                    debug_core::wire::Read::End => if a.output.peer_addr().is_ok() { continue } else { return },
+                    debug_core::wire::Read::End => return,
                 };
                 seen.lock().unwrap().push(r.clone());
                 let body = match r["command"].as_str().unwrap() {
@@ -1048,9 +1056,9 @@ fn a_configuration_lenz_cannot_use_says_why_where_it_is_listed_run_and_chosen() 
     s.dispatch(Command::Launch { name: "API".into(), debug: false });
     assert_eq!(s.state().messages.iter().last().unwrap(), "“API” cannot run: Lenz does not know the kind “zig”");
     // The chosen one becomes unreadable (a newer Lenz wrote it): Run says why.
-    std::fs::write(&file, PARTLY_BROKEN.replace("kind = \"rake\"\ntask", "kind = \"node\"\ntask")).unwrap();
+    std::fs::write(&file, PARTLY_BROKEN.replace("kind = \"rake\"\ntask", "kind = \"deno\"\ntask")).unwrap();
     s.dispatch(Command::LaunchSelected { debug: false });
-    assert_eq!(s.state().messages.iter().last().unwrap(), "“Seed” cannot run: Lenz does not know the kind “node”");
+    assert_eq!(s.state().messages.iter().last().unwrap(), "“Seed” cannot run: Lenz does not know the kind “deno”");
 }
 
 #[test]
@@ -1150,7 +1158,8 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
     let shown = |s: &Session| dialog(s).choices().iter().map(|c| (c.heading, c.label())).collect::<Vec<_>>();
     let ruby = ["Rails server", "Rails console", "Rake task", "Ruby script", "RSpec", "Minitest"];
     let mut expected = vec![(Some("In this project"), "Rails server · backend".to_owned()), (None, "Rails console · backend".to_owned())];
-    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Go"), "Go program".to_owned()), (None, "go test".to_owned()), (Some("Python"), "Python script or module".to_owned()), (None, "Django server".to_owned()), (None, "pytest".to_owned()), (Some("Java"), "Java application".to_owned()), (None, "Maven".to_owned()), (None, "Gradle".to_owned()), (None, "JUnit".to_owned()), (Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
+    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Go"), "Go program".to_owned()), (None, "go test".to_owned()), (Some("Python"), "Python script or module".to_owned()), (None, "Django server".to_owned()), (None, "pytest".to_owned()), (Some("Java"), "Java application".to_owned()), (None, "Maven".to_owned()), (None, "Gradle".to_owned()), (None, "JUnit".to_owned()),
+        (Some("JavaScript, TypeScript"), "Package script".to_owned()), (None, "Node file".to_owned()), (None, "Vitest".to_owned()), (None, "Jest".to_owned()), (None, "Node tests".to_owned()), (None, "Bun file".to_owned()), (None, "Bun tests".to_owned()), (Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
     expected.extend(all.iter().cloned());
     assert_eq!(shown(&s), expected);
     assert!(dialog(&s).offers_import());

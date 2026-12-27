@@ -70,6 +70,10 @@ pub struct Plan {
     pub own: usize,
     /// How an option for the Java program it starts reaches that program.
     pub jvm: Option<Jvm>,
+    /// What stands after `args` when a debugger runs it: tests that wait at a breakpoint take longer than they may.
+    pub debugged: Vec<OsString>,
+    /// Its debugger, where that is another than its language's.
+    pub under: Option<&'static crate::run_config::Debugger>,
 }
 
 /// Who starts a Java program.
@@ -197,7 +201,7 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
         [one] => located(one),
         many => format!("{} tests", many.len()),
     };
-    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), own: None }), tap: None, build: None, own: 0, jvm: None })
+    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), own: None }), tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None })
 }
 
 /// Requires the reporter in every Ruby process of `plan` through `RUBYOPT`, after the options the run has there already
@@ -320,7 +324,7 @@ mod tests {
         // The provider's, then the configuration's own, which holds the provider's too (see `ruby_options`).
         for (set, expected) in [(&["-W0"][..], "-W0 -r/r.rb"), (&["-W0", "-W0 -rprofile"], "-W0 -rprofile -r/r.rb")] {
             let env = set.iter().map(|o| ("RUBYOPT".into(), o.into())).collect();
-            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None, own: 0, jvm: None };
+            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None };
             super::report(&mut p, Path::new("/r.rb"), Path::new("/run/report.jsonl"));
             assert_eq!(p.env, [("RUBYOPT".into(), expected.into()), ("LENZ_TEST_REPORT".into(), "/run/report.jsonl".into())]);
         }

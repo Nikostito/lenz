@@ -1336,11 +1336,11 @@ impl ReaderView {
     /// Follow the core's decision prompts. Any core dispatch can open or settle one (each finishes by accounting
     /// completed saves), a render-time layout command included, so rendering calls this after its own dispatches.
     fn sync_install_prompt(&mut self) {
-        match (self.session.state().server_install().map(|m|m.text()), &mut self.modal) {
-            (Some(text),Some(Modal::StatusDetails {kind:Details::Install,text:body,..})) => *body=text,
-            (Some(text),None) => {
+        match (self.session.state().server_install().map(|m|(m.title(),m.text())), &mut self.modal) {
+            (Some((_,text)),Some(Modal::StatusDetails {kind:Details::Install,text:body,..})) => *body=text,
+            (Some((title,text)),None) => {
                 self.modal_scroll.set(0);
-                self.modal=Some(Modal::StatusDetails {title:"Install language server",text,logo:None,kind:Details::Install});
+                self.modal=Some(Modal::StatusDetails {title,text,logo:None,kind:Details::Install});
             }
             (None,Some(Modal::StatusDetails {kind:Details::Install,..})) => self.modal=None,
             _=>{}

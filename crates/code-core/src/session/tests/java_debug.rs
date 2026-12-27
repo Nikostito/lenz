@@ -141,7 +141,7 @@ fn now(s: &Session) -> Now { s.state().debug().unwrap().debugger.status().clone(
 
 fn over(s: &Session) -> bool { s.disabled(CommandId::StopLaunch).is_some() }
 
-fn console(s: &Session) -> Vec<String> { s.state().debug().unwrap().debugger.console().map(|l| l.text.clone()).collect() }
+pub(super) fn console(s: &Session) -> Vec<String> { s.state().debug().unwrap().debugger.console().map(|l| l.text.clone()).collect() }
 
 const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=n,suspend=y,address=127.0.0.1:";
 
@@ -551,26 +551,26 @@ public class Main {
 }
 ";
 
-fn slow(s: &mut Session, what: &str, done: impl Fn(&Session) -> bool) { wait_for(s, 45, what, done) }
+pub(super) fn slow(s: &mut Session, what: &str, done: impl Fn(&Session) -> bool) { wait_for(s, 45, what, done) }
 
 /// A breakpoint on the 1-based `line` of `file`, changed by `change`.
-fn mark(s: &mut Session, file: &Path, line: usize, change: impl FnOnce(&mut crate::breakpoints::Breakpoint)) {
+pub(super) fn mark(s: &mut Session, file: &Path, line: usize, change: impl FnOnce(&mut crate::breakpoints::Breakpoint)) {
     java_tests::open(s, file);
     s.dispatch(Command::ToggleBreakpoint { line: Some(line - 1) });
     s.state.breakpoints.update(file, line - 1, change);
 }
 
-fn stopped(s: &mut Session, file: &Path, line: usize) {
+pub(super) fn stopped(s: &mut Session, file: &Path, line: usize) {
     slow(s, &format!("the stop at {}:{line}", file.display()), |s| over(s) || at(s, file, line) && s.state().debug().is_some_and(|d| *d.debugger.status() == Now::Stopped && d.debugger.variable_rows().iter().any(|r| r.depth > 0)));
-    assert!(!over(s), "it ended before {}:{line}: {}", file.display(), tab_text(s));
+    assert!(!over(s), "it ended before {}:{line}: {} {:?} {:?}", file.display(), tab_text(s), s.state().messages, console(s));
 }
 
-fn value(s: &Session, name: &str) -> Option<String> {
+pub(super) fn value(s: &Session, name: &str) -> Option<String> {
     s.state().debug().unwrap().debugger.variable_rows().into_iter().find(|r| r.name == name).map(|r| r.value.clone())
 }
 
 /// What `expression` is in the shown frame.
-fn evaluate(s: &mut Session, expression: &str) -> String {
+pub(super) fn evaluate(s: &mut Session, expression: &str) -> String {
     let before = s.state().debug().unwrap().debugger.console_count();
     s.dispatch(Command::Debug(DebugCommand::Evaluate(expression.into())));
     let answered = |s: &Session| { let d = &s.state().debug().unwrap().debugger; (d.console_count() > before).then(|| d.console().last().unwrap().clone()).filter(|l| matches!(l.kind, debug_core::ConsoleKind::Result | debug_core::ConsoleKind::Error)) };
@@ -578,7 +578,7 @@ fn evaluate(s: &mut Session, expression: &str) -> String {
     answered(s).unwrap().text
 }
 
-fn go(s: &mut Session, step: DebugCommand) { s.dispatch(Command::Debug(step)); }
+pub(super) fn go(s: &mut Session, step: DebugCommand) { s.dispatch(Command::Debug(step)); }
 
 /// The programs that run with something of the project in their command.
 fn left(root: &Path) -> Vec<String> {
@@ -589,7 +589,7 @@ fn left(root: &Path) -> Vec<String> {
 fn all_gone(s: &mut Session, root: &Path) { slow(s, "nothing left", |s| over(s) && left(root).is_empty()) }
 
 /// What the shown Run tab's screen says.
-fn tab_text(s: &Session) -> String {
+pub(super) fn tab_text(s: &Session) -> String {
     let view = s.state().terminal().view(crate::terminal::Panel::Run);
     view.active().and_then(|t| t.frame()).map(|f| f.cells.iter().map(|c| c.text.as_str()).collect()).unwrap_or_default()
 }
@@ -661,7 +661,7 @@ fn stops_at_any_time(s: &mut Session, root: &Path, name: &str, main: &Path) {
     s.clear_breakpoints();
 }
 
-fn test_marks(s: &Session) -> Vec<(usize, char)> {
+pub(super) fn test_marks(s: &Session) -> Vec<(usize, char)> {
     let tab = s.state().active().unwrap().id();
     s.state().test_controls(tab, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
 }

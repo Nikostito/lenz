@@ -573,6 +573,7 @@ impl Session {
         };
         let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
         let mut plan = run_config::plan(&c, &root, &env, &self.index_cache_dir)?;
+        let with = with.map(|with| plan.under.unwrap_or(with));
         self.launches.next += 1;
         let id = self.launches.next;
         let key = tab_key(&root, &c.name);
@@ -727,9 +728,9 @@ impl Session {
         let terminal = p.terminal;
         if let Some(d) = self.state.session_mut(id) {
             let attached = d.debugger.attached();
-            // An adapter that has not asked for the tab yet has no program to end: it goes itself. A language server's debugger
-            // only lets go of the program: the tab's end is the program's.
-            if !d.by_server() && d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
+            // An adapter that has not asked for the tab yet has no program to end: it goes itself. Some debuggers only let go of
+            // the program: the tab's end is the program's.
+            if d.with.ends() && d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
                 // A program Lenz attached to goes on: Stop detaches from it.
                 d.debugger.disconnect(!attached);
                 d.debugger.note(if attached { "Detaching…" } else { "Stopping the program…" });

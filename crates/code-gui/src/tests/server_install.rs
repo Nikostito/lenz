@@ -92,3 +92,33 @@ fn java_debug_is_installed_from_the_window(cx: &mut TestAppContext) {
     v.simulate_keystrokes("escape");
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().server_install().is_none()));
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn js_debug_is_installed_from_the_window(cx: &mut TestAppContext) {
+    let tools = tempfile::tempdir().unwrap();
+    java_tools(tools.path());
+    std::fs::rename(tools.path().join("jdtls"), tools.path().join("typescript-language-server")).unwrap();
+    let search = format!("{}:/usr/bin:/bin", tools.path().display());
+    let f = fixture_providers(cx, Some(("server.ts", b"serve();\n")), &[("typescript-language-server", Path::new(""), Some(&search), None)]);
+    settle(cx, &f, |r| r.session().state().current_source().is_some());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(600.0)));
+    v.simulate_keystrokes("f2 home");
+    let at = f.view.read_with(&v, |r, _| r.server_rows().iter().position(|(_, id)| *id == Some(CommandId::InstallDebugger)).unwrap());
+    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.simulate_keystrokes("enter");
+    let text = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.modal_rows().into_iter().map(|r| r.0).collect::<Vec<_>>().join(""));
+    let shown = text(&mut v);
+    assert!(shown.contains("Install debugger") && shown.contains("js-debug") && shown.contains("SHA-256") && shown.contains("debugs JavaScript and TypeScript programs"), "{shown}");
+    // Nothing is fetched before Start; then its progress shows, and why it was not kept.
+    assert!(f.view.read_with(&v, |r, _| !r.session().state().server_install().unwrap().running));
+    v.simulate_keystrokes("s");
+    settle(cx, &f, |r| r.session().state().server_install().unwrap().finished);
+    draw(&mut v);
+    let shown = text(&mut v);
+    assert!(shown.contains("FIXTURE_DOWNLOAD") && shown.contains("What came is not the file Lenz expects"), "{shown}");
+    for (w, h) in [(170.0, 90.0), (900.0, 600.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().server_install().is_none()));
+}

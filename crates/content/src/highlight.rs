@@ -54,10 +54,12 @@ mod xml;
 mod yaml_erb;
 mod go_tests;
 mod java_tests;
+mod js_tests;
 mod python_tests;
 mod ruby_tests;
 
 pub use go_tests::test_prefix as go_test_prefix;
+pub use js_tests::APART as JS_APART;
 pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
 
 /// YAML holding ERB tags (Rails' `config/*.yml`) as a YAML language server should read it: the same text with each
@@ -673,6 +675,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
         Language::Go if want.tests => Some(go_tests::find(text, &syntax.tree, current)?),
         Language::Python if want.tests => Some(python_tests::find(text, &syntax.tree, current)?),
         Language::Java if want.tests => Some(java_tests::find(text, &syntax.tree, current)?),
+        Language::JavaScript | Language::TypeScript | Language::Tsx if want.tests => Some(js_tests::find(text, &syntax.tree, current)?),
         _ => None,
     };
     let declarations = match tags {
@@ -1275,7 +1278,7 @@ struct Tags {
 /// Whether [`declarations_while`] supports `lang`.
 /// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's, Go's, Python's and Java's.
 pub fn has_tests(lang: Language) -> bool {
-    matches!(lang, Language::Ruby | Language::Go | Language::Python | Language::Java)
+    matches!(lang, Language::Ruby | Language::Go | Language::Python | Language::Java | Language::JavaScript | Language::TypeScript | Language::Tsx)
 }
 
 /// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.

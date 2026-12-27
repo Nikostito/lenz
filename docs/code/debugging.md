@@ -11,6 +11,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Go](#go) | Programs (`go run`), tests (`go test`) | [`go test`](testing.md#go) | Delve |
 | [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
 | [Java](#java) | Main classes and Spring Boot applications, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
+| [JavaScript, TypeScript](#javascript-and-typescript) | Scripts of `package.json`, files with Node or Bun, tests (Vitest, Jest, Node's, Bun's) | [Vitest, Jest, Node's and Bun's](testing.md#javascript-and-typescript) | js-debug; Bun's own |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -19,7 +20,7 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 
 **Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
 Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's programs
-and tests, a Django project's server, a Spring Boot application), and the list ends with the open file, when Lenz can
+and tests, a Django project's server, a Spring Boot application, a package's `dev` script), and the list ends with the open file, when Lenz can
 run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
@@ -35,7 +36,7 @@ it, and the selected configuration's fields on the right, each labelled and in t
 
 **+** (Insert or Ctrl+N) opens a menu of the frameworks: **In this project** first, with what Lenz found and the folder
 it found it in (`Rails server · backend`), then each language's, and **Command** and [**Compound**](#compound) under
-Other. Up and Down choose one,
+Other. Up, Down, Home and End choose one,
 Enter or a click adds it, with its working folder filled in when it was found in one.
 
 Arguments are typed as in a shell (`--pid 'tmp/my pid'`) and environment variables as `NAME=value` pairs. A field with
@@ -119,6 +120,9 @@ configurations = ["API", "web"]
 | `maven` | `goals` |
 | `gradle` | `tasks` |
 | `junit` | `test` |
+| `package-script` | `script` |
+| `node`, `bun` | `file`, and `node_args` or `bun_args` |
+| `vitest`, `jest`, `node-test`, `bun-test` | `path`, `test` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -130,8 +134,8 @@ save, delete or import in the dialog.
 ### Where a program runs
 
 The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
-settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; [Java's](#java) is
-your own). Each configuration has its own tab, which its next run takes again.
+settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; JavaScript's and
+TypeScript's: `providers.typescript-language-server`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -189,7 +193,7 @@ in place without sending it. **Show Debugger** lists every breakpoint (with no d
 its line.
 
 **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one [leaves the
-project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java. Go has no such choice: it always
+project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, JavaScript and TypeScript. Go has no such choice: it always
 stops at a [panic that ends the program](#delve).
 
 ## Debugging
@@ -198,7 +202,7 @@ stops at a [panic that ends the program](#delve).
 
 Choose **Debug…** and a configuration (or **Debug Current File**, or **Debug Test at Caret**, which runs the test
 runner's own command under the debugger and still records the test's result). A **Command** is debugged as a Ruby
-program in a project with Ruby; elsewhere Debug is off for it and says why. A command of another language (`npm`
+program in a project with Ruby; elsewhere Debug is off for it and says why. A command of another language (`make`
 beside a Rails app) runs all the same, but its session stays at *Starting…* until Lenz gives up after two minutes: Run
 it instead. The program starts in the **Run**
 panel, apart from your own terminals; Lenz connects and the program runs until a breakpoint. Then:
@@ -210,7 +214,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   *Ended (exit code 0)*), after a dot in the desktop app that says the same by its colour. On the left the thread shown
   (Enter or a click lists the others, to choose one; the steps then act on it) and its whole stack, each frame's method
   first and its place dimmed after it (a library's name before its file: `actionpack · rendering.rb:199`,
-  `chi · mux.go:71`, `django · base.py:199`, `spring-web-6.2.7 · X.java:12`), frames outside the project dimmed whole
+  `chi · mux.go:71`, `django · base.py:199`, `spring-web-6.2.7 · X.java:12`, `express · router.js:47`), frames outside the project dimmed whole
   (Enter or a click on one shows its variables and opens its line), and beside them the variables. A row of tabs under
   the heading switches the window: **Threads & Variables** (the frames and the variables), **Console**, **Breakpoints**
   and **Output**, the program's own terminal (the Rails log, and the place to type into a Rails console) (Alt+1…Alt+4,
@@ -243,7 +247,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
   method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view: a
   Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it, a
-  Python one as its `repr`, a Java one as its `toString`;
+  Python one as its `repr`, a Java one as its `toString`, a JavaScript one by its class and fields (`Cart {items: Array(2)}`);
 - the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
   and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
   **Watch…**; **View Breakpoints** and **Mute Breakpoints**. Resting the pointer on one names it and its key, or why it
@@ -588,3 +592,92 @@ another user has taken that port by then, the program connects to them, and they
 
 Tested: java-debug 0.53.1 in JDT LS 1.64, Maven 3.10, Gradle 8.5 and 9.2, and Spring Boot 3.5, with programs on Java 21,
 on Linux.
+
+## JavaScript and TypeScript
+
+Each folder with a `package.json` offers its scripts `dev`, `start` and `serve`, and the tests of the runners it has. A
+**Package script** has a Script (▾ lists all of them) and Arguments; a **Node file** and a **Bun file** have a File, Program
+arguments and arguments for Node or Bun itself (`--env-file=.env`); **Vitest**, **Jest**, **Node tests** and **Bun
+tests** have a Test file or folder, a Test name (`Cart › adds prices`) and arguments for the runner. All have
+Environment variables and a Working directory:
+
+```toml
+[[configuration]]
+name = "Web"
+kind = "package-script"
+cwd = "web"
+script = "dev"
+
+[[configuration]]
+name = "API"
+kind = "node"                    # or "bun", with bun_args
+cwd = "api"
+file = "src/server.ts"
+node_args = ["--env-file=.env"]
+
+[[configuration]]
+name = "Cart tests"
+kind = "vitest"                  # or "jest", "node-test", "bun-test"
+cwd = "web"
+path = "src/cart.test.ts"
+test = "Cart › adds prices"
+```
+
+- **Scripts** run with the package manager whose lockfile is nearest, from the package's folder up to the opened one
+  (npm, pnpm, Yarn, Bun), else the one that `packageManager` names, else npm.
+- **Run Current File** runs a file with Bun where the lockfile is Bun's or the file's first line names it
+  (`#!/usr/bin/env bun`), else with Node. A test file has [its own buttons](testing.md#javascript-and-typescript).
+- **TypeScript** in Node runs through the project's own `tsx` when it is installed, else Node reads it by itself, from
+  version 22.18 on. Older versions say in the tab that they cannot.
+- `node`, `bun` and the package managers are the ones on the `PATH` of `providers.typescript-language-server`, or of the
+  configuration's own variables. Lenz does not choose a version from `.nvmrc`.
+
+### js-debug
+
+Programs in Node are debugged with Microsoft's [js-debug](https://github.com/microsoft/vscode-js-debug), the debugger of
+VS Code. **Install Debugger…** (F2 in a JavaScript or TypeScript file, and the command menus) downloads it once, 1.3 MB
+from its GitHub release, and checks that it is the known file. A copy you have can be [named by
+hand](providers.md#debugging-javascript-and-typescript). It needs Node 20 or newer. Running and testing do not need it.
+
+- **Every process** that the program starts with Node is debugged with it, and so are its worker threads: `npm run dev`
+  shows `npm-cli.js [4711]` and `server.ts [4712]` in the list of threads. A stop holds one of them, and the others run
+  on. A server that starts its process again after a change (`node --watch`, `tsx watch`) keeps its breakpoints.
+- **Stop on Exceptions** stops at an error that nothing catches. One thrown while a module loads ends the program with
+  its message instead, and a failing test does not stop, since its runner catches the error: set a breakpoint in the test.
+- **Step Into** goes into libraries, but not into Node's own code. With `tsx`, which writes a file's code on one line, a
+  step can pass several statements, and a breakpoint can move to the line after.
+- **Evaluate** takes JavaScript, `x = 1` changes a variable, and breakpoint conditions are JavaScript too. While the
+  program runs, the process that began last answers. A log point's message is printed by the program itself, so it is in
+  its tab and not in the console.
+- `debugger;` in your code stops too.
+- Code that is compiled before it runs (`node dist/app.js`) stops in its TypeScript source where the project holds the
+  source maps beside it (`dist/app.js.map`).
+- **Stop** ends the program as closing its tab does, so that a server can still close what it has open.
+- The tab shows two lines more for each process, which are Node's own (`Debugger listening on …`).
+
+### Bun's debugger
+
+A Bun file, Bun's tests and a script that begins with `bun` are debugged with Bun's own debugger, which comes with Lenz.
+It needs Bun 1.3.14 or newer. Conditions, log points, steps, Pause, `debugger;` and Stop on Exceptions work as above. It
+does less:
+
+- It cannot change a variable.
+- It debugs one process: others that the program starts run without it. A **script** (`bun run dev`) that starts a second
+  Bun ends that one with an error while it is debugged; debug the file instead of the script then.
+- In a file that comes late (`await import(…)`) and begins with a function, a breakpoint outside of functions can be
+  passed by.
+- With Bun 1.4.2 and older a program that is done does not end while it is debugged: Stop ends it. Tests do end.
+
+### What it does not do yet
+
+Debugging in a browser, so also the browser's half of a Vite or Next.js app; Deno; Mocha, Cypress and Playwright;
+attaching to a running program.
+
+A program that is debugged in Node listens on a port of this computer (`127.0.0.1`). Who connects there controls the
+program, but only with the secret address that Node makes for it. js-debug has Node tell that address to anyone who asks
+the port; Lenz takes that away, so that it stands only in the program's tab. The rest, and Bun's debugger, goes through
+sockets that only you can open.
+
+Tested on Linux: js-debug 1.151.0 with Node 26, npm, Yarn 1, tsx, Vitest 5 and Jest 30, on servers of Express 5, Vite 8 (its
+configuration and plugins) and Next.js 16 (a page's server component); and Bun 1.3.14 to 1.4.5. pnpm and newer versions of
+Yarn are written for, not tried.

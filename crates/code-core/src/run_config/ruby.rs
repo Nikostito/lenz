@@ -26,6 +26,7 @@ pub static GROUP: Group = Group {
         [&RAILS_SERVER, &RAILS_CONSOLE].map(|kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) }).into()
     },
     open_file: |file| file.path.ends_with(".rb").then(|| Ok(Configuration::new("", &RUBY).with("script", Value::Text(file.path.to_owned())))),
+    runner: None,
     tool: Some(Tool { program: "ruby", provider: "ruby-lsp", own: None }),
     debugger: Some(&RDBG),
 };
@@ -152,7 +153,7 @@ pub(crate) static RSPEC_TESTS: Tests = Tests {
         while let Some((file, line)) = path.rsplit_once(':') && line.parse::<u32>().is_ok() { path = file; }
         Some((path.to_owned(), true, c.text("test").map(str::to_owned)))
     },
-    apart: &[' ', '#', ':', '.'],
+    within: |name, of| crate::test_results::within(name, of, &[' ', '#', ':', '.']),
     exact: false,
     report: |plan, report| {
         // RUBYOPT is split at whitespace.

@@ -5,7 +5,7 @@ use std::{ffi::OsString, ops::Range, path::{Path, PathBuf}, time::Duration};
 use lenz_content::highlight::{self, Language};
 
 use super::{COMPOUND, Configuration, Contents, Found, GROUPS, Kind, Origin, frameworks::group_of};
-use crate::{session::PaneRow, test_run::Plan};
+use crate::{semantics::provider::Settings, session::PaneRow, test_run::Plan};
 
 /// The names a line of a language reads, in order, with their byte ranges.
 pub type Names = fn(&str) -> Vec<(Range<usize>, &str)>;
@@ -50,9 +50,11 @@ pub enum Way {
     },
     /// Lenz starts the debugger's adapter, which asks for the program's tab.
     Adapter {
-        begin: fn(&Plan) -> Begin,
+        begin: fn(&Plan, &Aid) -> Result<Begin, String>,
         /// What helps against what it said (last) before it went without asking for a tab, when Lenz knows.
         missing: fn(&Plan, &str) -> Option<String>,
+        /// Told to end the program, it does. Else Lenz ends what runs in the tab.
+        ends: bool,
     },
     /// The language's server holds the debugger. Once that is ready, the program starts and connects to it by itself.
     LanguageServer {
@@ -61,14 +63,40 @@ pub enum Way {
     },
 }
 
-/// An adapter's start for a plan: by the plan's program, in its folder.
+/// What an adapter's start can use of Lenz's.
+pub struct Aid<'a> {
+    /// This session's own folder, which only the user can open: for sockets. It goes with the session.
+    pub folder: &'a Path,
+    /// Where Lenz keeps the scripts it ships.
+    pub cache: &'a Path,
+    pub settings: &'a Settings,
+}
+
+/// An adapter's start for a plan, in the plan's folder.
 pub struct Begin {
+    /// `None`: the plan's own.
+    pub program: Option<OsString>,
     pub args: Vec<OsString>,
+    /// The variables it starts without: they are for the program.
+    pub without: &'static [&'static str],
     /// What it is told of the program.
     pub launch: serde_json::Value,
 }
 
+impl PartialEq for Debugger {
+    fn eq(&self, other: &Self) -> bool { self.adapter.id == other.adapter.id }
+}
+
+impl Eq for Debugger {}
+
+impl std::fmt::Debug for Debugger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.adapter.id) }
+}
+
 impl Debugger {
+    /// Whether it ends its program when it is told to.
+    pub fn ends(&self) -> bool { matches!(self.way, Way::Server { .. } | Way::Adapter { ends: true, .. }) }
+
     /// Whether it reads files of `language`.
     fn speaks(&self, language: Option<Language>) -> bool {
         language.is_some_and(|l| self.languages.contains(&l))
@@ -99,8 +127,6 @@ pub fn for_file(path: &Path, language: Option<Language>) -> Result<&'static Debu
     let language = language.or_else(|| highlight::detect(path, ""));
     all().find(|d| d.speaks(language) || d.template(path)).ok_or(match language {
         Some(Language::Rust) => "Lenz has no debugger for Rust yet",
-        Some(Language::JavaScript) => "Lenz has no debugger for JavaScript yet",
-        Some(Language::TypeScript | Language::Tsx) => "Lenz has no debugger for TypeScript yet",
         _ => "Lenz has no debugger for this kind of file",
     })
 }
@@ -123,6 +149,9 @@ pub fn for_kind(kind: Kind, found: &Found) -> Result<&'static Debugger, &'static
 pub(crate) fn plain_names<'a>(text: &'a str, comment: &str, quotes: &str) -> Vec<(Range<usize>, &'a str)> {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut names = Vec::new();
+    // A line inside a comment of several lines (` * the total`) cannot be told from code but by its star and space.
+    let blocks = comment == "//";
+    if blocks && text.trim_start().starts_with("* ") { return names }
     let (mut quote, mut before) = (None, ' ');
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
@@ -132,10 +161,16 @@ pub(crate) fn plain_names<'a>(text: &'a str, comment: &str, quotes: &str) -> Vec
             quote = Some(c);
         } else if text.get(at..).is_some_and(|rest| rest.starts_with(comment)) {
             break;
+        } else if blocks && text.get(at..).is_some_and(|rest| rest.starts_with("/*")) {
+            // On to its end, if it has one on this line.
+            let Some(end) = text.get(at..).and_then(|rest| rest.find("*/")) else { break };
+            while chars.next_if(|(i, _)| *i < at + end + 2).is_some() {}
         } else if word(c) {
             let mut end = at + c.len_utf8();
             while let Some((i, w)) = chars.next_if(|(_, w)| word(*w)) { end = i + w.len_utf8() }
-            if before != '.' && !c.is_numeric() && let Some(name) = text.get(at..end) { names.push((at..end, name)) }
+            // `...items` reads `items`.
+            let field = before == '.' && !text.get(..at).is_some_and(|t| t.ends_with("..."));
+            if !field && !c.is_numeric() && let Some(name) = text.get(at..end) { names.push((at..end, name)) }
         }
         before = c;
     }
@@ -183,9 +218,8 @@ mod tests {
         for p in ["main.go", "store/cart_test.go"] { assert_eq!(named(p), Ok("go"), "{p}") }
         assert_eq!(named("a.py"), Ok("debugpy"));
         assert_eq!(named("A.java"), Ok("java"));
-        for (p, language) in [("a.rs", "Rust"), ("a.js", "JavaScript"), ("a.ts", "TypeScript"), ("a.tsx", "TypeScript")] {
-            assert_eq!(named(p), Err(&*format!("Lenz has no debugger for {language} yet")), "{p}");
-        }
+        for p in ["a.js", "a.ts", "a.tsx"] { assert_eq!(named(p), Ok("js-debug"), "{p}") }
+        assert_eq!(named("a.rs"), Err("Lenz has no debugger for Rust yet"));
         for p in ["README.md", "notes.txt", "bin/worker"] { assert_eq!(named(p), Err("Lenz has no debugger for this kind of file"), "{p}") }
     }
 

@@ -26,6 +26,7 @@ pub static GROUP: Group = Group {
     }),
     offers,
     open_file,
+    runner: None,
     // Its programs run with the user's own Java, which may be older than the one its language server needs.
     tool: None,
     debugger: Some(&JAVA_DEBUG),
@@ -174,7 +175,7 @@ static TESTS: Tests = Tests {
         Some((format!("{}.java", path(class)), false, own.contains(['#', '$']).then(|| own.replace(['#', '$'], "."))))
     },
     // A test's cases (`CartTest.positive[1]`), and what is in a class.
-    apart: &['.', '['],
+    within: |name, of| crate::test_results::within(name, of, &['.', '[']),
     exact: true,
     report: |plan, report| {
         let Some(Tap::Java(tap)) = &mut plan.tap else { return Err("this run has no build".into()) };
@@ -244,7 +245,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
         _ => format!("{} tests", targets.len()),
     };
     let label = format!("{}: {what}", first.framework.label);
-    Ok(Plan { cwd: home.to_path_buf(), program, args: words, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: None, tap: Some(results(build)), build: None, own: 0, jvm: Some(build.tool.into()) })
+    Ok(Plan { cwd: home.to_path_buf(), program, args: words, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: None, tap: Some(results(build)), build: None, own: 0, jvm: Some(build.tool.into()), debugged: Vec::new(), under: None })
 }
 
 /// A target's name for a build tool: `shop.CartTest$Empty#costsNothing`, and a class's without its method.
@@ -369,7 +370,7 @@ fn new_test(source: &Source) -> Option<NewTest> {
 }
 
 /// `new` with the class that its file is named for, in the package of its folder.
-fn placed(new: NewTest) -> NewTest {
+fn placed(new: NewTest, _: &str) -> NewTest {
     let name = Path::new(&new.path).file_stem().and_then(|n| n.to_str()).unwrap_or_default();
     let folder = source_set(&new.path).map(|(_, rest)| rest.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.replace('/', ".")));
     let after = new.text.len() - new.caret;

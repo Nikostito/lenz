@@ -301,8 +301,8 @@ pub struct Debugger {
     scopes: Vec<Scope>,
     nodes: HashMap<i64, Children>,
     expanded: HashSet<Vec<String>>,
-    /// Scopes opened by default once; the user's collapsing them is then kept.
-    opened_default: bool,
+    /// The scopes that Lenz opened itself, once each: one that the user closes stays closed.
+    opened: HashSet<String>,
     console: VecDeque<ConsoleLine>,
     watches: Vec<Watch>,
     exit_code: Option<i64>,
@@ -417,6 +417,8 @@ pub struct Adapter {
 pub struct RunRequest {
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
+    /// The variables it sets, and those it takes away (`None`).
+    pub env: Vec<(OsString, Option<OsString>)>,
 }
 
 /// Why Lenz gives up an adapter that opens a port to more than its own processes: whoever connects there can debug
@@ -442,7 +444,7 @@ impl Debugger {
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
             supported_filters: Vec::new(), threads: Vec::new(), stop: None, waiting: Vec::new(), held: false, stepping: None, frames: Vec::new(), total_frames: None,
-            selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened_default: false,
+            selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened: HashSet::new(),
             console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false, capabilities: Capabilities::default(), thread: None, unreadable: None,
             quiet: HashMap::new(), quiet_epoch: 0, inspected: HashMap::new(), inspect_seq: 0, inspect_latest: HashMap::new(), indexed: HashMap::new(),
             run: None, run_asked: None, failure: None,
@@ -503,16 +505,16 @@ impl Debugger {
         self.run.take()
     }
 
-    /// The program the adapter asked for runs, or why it does not.
-    pub fn ran(&mut self, result: Result<(), &str>) {
+    /// The program the adapter asked for runs, as this process when it is known, or why it does not.
+    pub fn ran(&mut self, result: Result<Option<u32>, &str>) {
         self.run = None;
-        if let Some(seq) = self.run_asked.take() { self.reply(seq, "runInTerminal", result) }
+        if let Some(seq) = self.run_asked.take() { self.reply(seq, "runInTerminal", result.map(|process| process.map_or(json!({}), |id| json!({"processId": id})))) }
     }
 
-    fn reply(&mut self, to: i64, command: &str, result: Result<(), &str>) {
+    fn reply(&mut self, to: i64, command: &str, result: Result<Value, &str>) {
         self.seq += 1;
         let mut answer = json!({"seq": self.seq, "type": "response", "request_seq": to, "command": command, "success": result.is_ok(), "body": {}});
-        if let Err(why) = result { answer["message"] = json!(why) }
+        match result { Ok(body) => answer["body"] = body, Err(why) => answer["message"] = json!(why) }
         self.outbox.push(answer);
     }
 
@@ -761,7 +763,7 @@ impl Debugger {
         self.status = Status::Stopped;
         self.stepping = None;
         let (thread, generation) = (stop.thread, self.generation);
-        let unsaid = self.adapter.one_thread && stop.reason == "exception" && stop.description.is_none();
+        let unsaid = stop.reason == "exception" && stop.description.is_none();
         self.stop = Some(stop);
         self.request("threads", json!({}), Pending::Threads);
         // A pause of every thread names none: one is chosen once they are known.
@@ -1141,7 +1143,12 @@ impl Debugger {
         let command = string(m, "command").unwrap_or_default();
         let args = m.pointer("/arguments/args").and_then(Value::as_array).filter(|_| self.adapter.terminal && command == "runInTerminal" && self.run_asked.is_none());
         let Some(args) = args else { return self.reply(seq, &command, Err("not supported")) };
-        self.run = Some(RunRequest { args: args.iter().filter_map(Value::as_str).map(Into::into).collect(), cwd: m.pointer("/arguments/cwd").and_then(Value::as_str).map(PathBuf::from) });
+        let env = m.pointer("/arguments/env").and_then(Value::as_object).into_iter().flatten().filter_map(|(name, v)| match v {
+            Value::String(v) => Some((name.into(), Some(v.into()))),
+            Value::Null => Some((name.into(), None)),
+            _ => None,
+        }).collect();
+        self.run = Some(RunRequest { args: args.iter().filter_map(Value::as_str).map(Into::into).collect(), cwd: m.pointer("/arguments/cwd").and_then(Value::as_str).map(PathBuf::from), env });
         self.run_asked = Some(seq);
     }
 
@@ -1196,7 +1203,8 @@ impl Debugger {
             }
             Pending::ExceptionInfo { generation } => {
                 // java-debug gives it as Java shows a string.
-                let said = string(&body, "description").map(|d| bounded(d.trim().trim_matches('"'))).filter(|d| !d.is_empty());
+                let words = |text: Option<String>| text.map(|d| bounded(d.trim().trim_matches('"'))).filter(|d| !d.is_empty());
+                let said = words(string(&body, "description")).or_else(|| words(string(&body, "exceptionId"))).or_else(|| words(body.get("details").and_then(|d| string(d, "message"))));
                 if generation == self.generation && let (Some(stop), Some(said)) = (&mut self.stop, said) {
                     stop.description = Some(said);
                     self.changed();
@@ -1238,13 +1246,14 @@ impl Debugger {
             Pending::Scopes { generation, frame } => {
                 if generation != self.generation || self.selected_frame().map(|f| f.id) != Some(frame) { return }
                 if !ok { return self.refused("scopes", &message) }
-                self.scopes = body.get("scopes").and_then(Value::as_array).map(|a| a.iter().filter_map(|s| Some(Scope {
-                    name: string(s, "name")?,
-                    reference: s.get("variablesReference")?.as_i64()?,
-                })).collect()).unwrap_or_default();
-                if !self.opened_default && let Some(first) = self.scopes.first() {
-                    self.expanded.insert(vec![first.name.clone()]);
-                    self.opened_default = true;
+                self.scopes.clear();
+                for s in body.get("scopes").and_then(Value::as_array).into_iter().flatten() {
+                    let (Some(mut name), Some(reference)) = (string(s, "name"), s.get("variablesReference").and_then(Value::as_i64)) else { continue };
+                    // JavaScript's blocks within each other have one name.
+                    let same = self.scopes.iter().filter(|s| s.name.strip_prefix(&*name).is_some_and(|n| n.is_empty() || n.strip_prefix(' ').is_some_and(|n| n.parse::<usize>().is_ok()))).count();
+                    if same > 0 { name = format!("{name} {}", same + 1) }
+                    if (self.scopes.is_empty() || string(s, "presentationHint").as_deref() == Some("locals")) && self.opened.insert(name.clone()) { self.expanded.insert(vec![name.clone()]); }
+                    self.scopes.push(Scope { name, reference });
                 }
                 self.fetch_open();
                 self.changed();
@@ -1393,9 +1402,10 @@ impl Debugger {
             "thread" if self.adapter.one_thread && body.get("reason").and_then(Value::as_str) == Some("exited") => {
                 let id = body.get("threadId").and_then(Value::as_i64);
                 self.waiting.retain(|s| Some(s.thread) != id);
-                if self.stepping.is_some() && self.stepping == id {
+                let shown = self.status == Status::Stopped && !self.held && self.stop.as_ref().map(|s| s.thread) == id;
+                if shown || (self.stepping.is_some() && self.stepping == id) {
                     self.stepping = None;
-                    self.show_next();
+                    if !self.show_next() && shown { self.running() }
                 }
                 self.changed();
             }

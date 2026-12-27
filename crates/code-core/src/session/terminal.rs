@@ -690,7 +690,9 @@ impl Session {
                 if self.state.terminal.active_id() == Some(id) && let Some(query) = &self.state.terminal.find {
                     let _ = process.send(T::Search { query: query.clone(), backwards: false, advance: false });
                 }
+                let pid = process.pid();
                 self.terminals.processes.insert(id, process);
+                self.debugged_runs((id, generation), pid);
                 return self.terminal_wake(id, generation);
             }
             Err(error) => {

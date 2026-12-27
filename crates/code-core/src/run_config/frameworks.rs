@@ -66,8 +66,8 @@ pub struct Tests {
     pub plan: fn(&[Target], &Path, &Env) -> Result<Plan, String>,
     /// The file or folder, from its own folder, whose tests a configuration runs; `None` when that is not said by a path.
     pub covers: fn(&Configuration) -> Option<Covered>,
-    /// What may stand between a group's name and its tests' in a result's name.
-    pub apart: &'static [char],
+    /// Whether the first name is the second or that of a test in it, as results and the file's tests name them.
+    pub within: fn(&str, &str) -> bool,
     /// A result names its test as the file does; else the test on the result's line is the one, whatever it is called.
     pub exact: bool,
     /// Has a command write each test's result to the report's file, or says why it cannot.
@@ -212,6 +212,9 @@ pub struct Group {
     /// The configuration that runs a file (Run Current File), or why it does not run by itself; `None` for a file that is
     /// not this language's.
     pub open_file: fn(&OpenFile) -> Option<Result<Configuration, &'static str>>,
+    /// Which of its frameworks runs a file's tests, or why none does, for a language whose files do not say it by their paths:
+    /// [`Tests::file`] is then the same for all of them.
+    pub runner: Option<FindRunner>,
     /// The program its frameworks run on, and whose environment they take.
     pub tool: Option<Tool>,
     /// The debugger its programs run under, once Lenz knows one.
@@ -224,8 +227,8 @@ pub struct NewTests {
     pub named: fn(&str) -> bool,
     pub refusal: &'static str,
     pub propose: fn(&Source) -> Option<NewTest>,
-    /// What of a proposed test follows from its path, once that path is another.
-    pub placed: Option<fn(NewTest) -> NewTest>,
+    /// What of a proposed test follows from its path, once that path is another than this one.
+    pub placed: Option<fn(NewTest, &str) -> NewTest>,
 }
 
 /// The file a test is made for: its path and its project's files from the opened folder `root`, and the start of its text.
@@ -244,6 +247,8 @@ pub struct OpenFile<'a> {
     pub text: &'a str,
     /// Whether that folder has one of the language's manifests, or is only the opened one.
     pub manifest: bool,
+    /// That folder and the opened one; `None` where the answer must not read the disk.
+    pub folder: Option<(&'a Path, &'a Path)>,
 }
 
 /// A language's own program, and the language server (its id) whose settings give the environment to run it in.
@@ -253,6 +258,13 @@ pub struct Tool {
     pub provider: &'static str,
     pub own: Option<FindOwn>,
 }
+
+/// The framework that runs the tests of a file inside the opened folder. One of many files comes with what was found in the
+/// folders of those before it.
+pub type FindRunner = fn(&Path, &Path, Option<&mut Folders>) -> Result<Kind, &'static str>;
+
+/// The frameworks that run the tests in a folder, and whether a file's text may name another.
+pub type Folders = std::collections::HashMap<PathBuf, (Vec<Kind>, bool)>;
 
 /// The interpreter that the project of a folder, inside the opened one, names for itself. It adds that one's variables.
 pub type FindOwn = fn(&Path, &Path, &Settings, &mut Vec<(String, String)>) -> Result<Option<Own>, String>;
@@ -281,7 +293,7 @@ impl Group {
     }
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {
@@ -301,6 +313,24 @@ pub fn test_framework(rel: &str) -> Option<Kind> {
 /// The same for a run of a folder that holds it, or of what changed.
 pub fn swept_framework(rel: &str) -> Option<Kind> {
     test_framework(rel).filter(|k| k.tests.is_some_and(|t| !(t.left_out)(rel)))
+}
+
+/// The framework that runs the tests of `file`, whose path or text says that it holds some of `kind`'s language.
+pub fn runner(kind: Kind, file: &Path, root: Option<&Path>) -> Result<Kind, &'static str> {
+    match group_of(kind).and_then(|g| g.runner) {
+        Some(find) => find(file, root.or_else(|| file.ancestors().last()).unwrap_or(file), None),
+        None => Ok(kind),
+    }
+}
+
+/// The same for each of `files` of the folder `root`, and why there is none for those left out.
+pub fn runners(root: &Path, files: Vec<(String, Kind)>) -> (Vec<(String, Kind)>, Option<&'static str>) {
+    let (mut folders, mut why) = (Folders::new(), None);
+    let found = files.into_iter().filter_map(|(rel, kind)| {
+        let Some(find) = group_of(kind).and_then(|g| g.runner) else { return Some((rel, kind)) };
+        find(&root.join(&rel), root, Some(&mut folders)).map_err(|e| why = Some(e)).ok().map(|kind| (rel, kind))
+    }).collect();
+    (found, why)
 }
 
 /// Whether the file at `rel` holds tests or helps them, in any language ([`Group::test_path`]).
@@ -324,6 +354,11 @@ pub fn same_language(kind: Kind, path: &Path) -> bool {
     group_of(kind).is_some_and(|g| (g.file)(&path.to_string_lossy()))
 }
 
+/// Whether both are of one language.
+pub(crate) fn same_group(a: Kind, b: Kind) -> bool {
+    group_of(a).zip(group_of(b)).is_some_and(|(a, b)| std::ptr::eq(a, b))
+}
+
 /// The group `kind` is in.
 pub(super) fn group_of(kind: Kind) -> Option<&'static Group> {
     GROUPS.iter().copied().find(|g| g.frameworks.contains(&kind))
@@ -339,6 +374,7 @@ static OTHER: Group = Group {
     new_test: None,
     offers: |_, _| Vec::new(),
     open_file: |_| None,
+    runner: None,
     tool: None,
     debugger: None,
 };

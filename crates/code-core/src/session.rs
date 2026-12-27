@@ -780,6 +780,8 @@ pub enum Command {
     /// just before (any other input to the dialog moves it back).
     TrustFocus(FocusMove),
     OpenServerInstall,
+    /// The same dialog for the debugger of the file's language.
+    OpenDebuggerInstall,
     StartServerInstall,
     CancelServerInstall,
     CloseServerInstall,
@@ -1279,6 +1281,7 @@ pub enum CommandId {
     ServerDetails,
     CopyServerDetails,
     InstallServer,
+    InstallDebugger,
     StartServerInstall,
     CancelServerInstall,
     ServerRuntime,
@@ -1419,7 +1422,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 380] = [
+    pub const ALL: [CommandId; 381] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1687,6 +1690,7 @@ impl CommandId {
         Self::ServerDetails,
         Self::CopyServerDetails,
         Self::InstallServer,
+        Self::InstallDebugger,
         Self::StartServerInstall,
         Self::CancelServerInstall,
         Self::ServerRuntime,
@@ -2122,6 +2126,7 @@ impl CommandId {
             Self::ServerDetails => "Server Details…",
             Self::CopyServerDetails => "Copy Language Server Details",
             Self::InstallServer => "Install Language Server…",
+            Self::InstallDebugger => "Install Debugger…",
             Self::StartServerInstall => "Start Installation",
             Self::CancelServerInstall => "Cancel Installation",
             Self::ServerRuntime => "Choose Language Server Runtime…",
@@ -4854,7 +4859,7 @@ impl Session {
             CommandId::Cut | CommandId::Paste | CommandId::Delete | CommandId::SelectAll | CommandId::ExtendSelection | CommandId::ShrinkSelection | CommandId::AddCursorBelow | CommandId::AddCursorAbove | CommandId::SelectNextOccurrence | CommandId::CollapseSelections | CommandId::IndentSelection | CommandId::OutdentSelection | CommandId::ToggleComment | CommandId::MoveLinesUp | CommandId::MoveLinesDown | CommandId::DuplicateLinesUp | CommandId::DuplicateLinesDown | CommandId::DeleteLine | CommandId::Completion | CommandId::FormatDocument | CommandId::FormatSelection | CommandId::OrganizeImports | CommandId::QuickFix | CommandId::ReplaceMatch | CommandId::ReplaceAll) { return Some("Use CSV cell editing or switch to Source"); }
         if self.csv_pending() && id.project_action().is_none() && !matches!(id, CommandId::ChooseTheme | CommandId::About | CommandId::StatusDetails | CommandId::NewWindow | CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails | CommandId::Copy) { return Some(csv_work::PENDING_FIELD); }
         if (self.state.runtime_saving.is_some() || self.state.provider_saves > 0 || self.install_running.is_some()) && matches!(id,
-            CommandId::InstallServer | CommandId::StartServerInstall | CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
+            CommandId::InstallServer | CommandId::InstallDebugger | CommandId::StartServerInstall | CommandId::ServerRuntime | CommandId::MavenProfiles | CommandId::IncludeInBuild | CommandId::EnableServer | CommandId::DisableServer | CommandId::WorkspaceRoot
             | CommandId::TrustProjectTools | CommandId::UntrustProjectTools | CommandId::FolderTrust
             | CommandId::RestartServer | CommandId::RebuildIndex | CommandId::ExcludeRubyTooling | CommandId::ResetProjectServerSettings) {
             return Some(if self.install_running.is_some() { "Waiting for the current installation to finish or stop" } else { "Waiting for language server settings to finish saving" });
@@ -5146,6 +5151,7 @@ impl Session {
             },
             CommandId::LanguageServer | CommandId::ServerDetails | CommandId::CopyServerDetails => None,
             CommandId::InstallServer => self.state.current_source().and_then(|d| d.language()).and_then(semantics::provider::for_language).is_none().then_some("No language server for this file"),
+            CommandId::InstallDebugger => self.debugger_provider().is_none().then_some("Open a JavaScript, TypeScript or Java file: other debuggers come with their language's tools"),
             CommandId::StartServerInstall => match self.state.server_install.as_ref() {
                 None => Some("Open Install Language Server first"),
                 Some(m) if m.running => Some("Installation is running"),
@@ -5321,6 +5327,10 @@ impl Session {
             CommandId::RebuildIndex,
         ] {
             rows.push((crate::chrome::toggle_text(id.label(), self.on(id)), Some(id)));
+        }
+        // Only for a language whose debugger Lenz downloads.
+        if self.debugger_provider().is_some() {
+            rows.insert(2.min(rows.len()), (CommandId::InstallDebugger.label().to_owned(), Some(CommandId::InstallDebugger)));
         }
         // The file is outside the build and a Maven profile adds its folder: the fix, right below Server Details.
         if let Some((profile, _)) = self.maven_suggestion() {
@@ -7795,7 +7805,8 @@ impl Session {
                 None => Effect::default(),
             },
             Command::Symbols(query) => self.symbols(query),
-            Command::OpenServerInstall => self.open_server_install(),
+            Command::OpenServerInstall => self.open_server_install(false),
+            Command::OpenDebuggerInstall => self.open_server_install(true),
             Command::StartServerInstall => self.start_server_install(),
             Command::CancelServerInstall => self.cancel_server_install(),
             Command::CloseServerInstall => { self.state.server_install = None; repaint }

@@ -65,8 +65,12 @@ pub fn shown_type<'a>(kind: Option<&'a str>, value: &str) -> Option<Cow<'a, str>
     let kind = if kind.contains('/') { Cow::Owned(kind.split_inclusive(|c| !in_path(c)).map(|name| name.rsplit_once('/').map_or(name, |(_, last)| last)).collect()) } else { Cow::Borrowed(kind) };
     let said = match &*kind {
         "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" | "str" | "float" | "NoneType" | "boolean" | "double" => true,
-        "Array" | "list" => value.starts_with('['),
-        "Hash" | "dict" => value.starts_with('{'),
+        // JavaScript's; Bun calls all that is no such value an object.
+        "number" | "undefined" | "bigint" | "symbol" | "object" => true,
+        "Function" | "function" | "class" => value.starts_with('ƒ') || value.starts_with("class "),
+        // js-debug begins with the length: `(2) [1, 2]`.
+        "Array" | "list" => value.starts_with('[') || value.strip_prefix('(').and_then(|v| v.split_once(") [")).is_some_and(|(n, _)| is_number(n)),
+        "Hash" | "dict" | "Object" => value.starts_with('{'),
         "tuple" => value.starts_with('('),
         // Java writes an array's length in its type: `int[2]@66`.
         _ if kind.split_once("[]").is_some_and(|(of, _)| value.strip_prefix(of).is_some_and(|rest| rest.starts_with('[') && !rest.starts_with("[]"))) => true,
@@ -83,7 +87,7 @@ pub(super) fn is_number(value: &str) -> bool { value.parse::<f64>().is_ok() }
 /// The colour the editor gives a literal like `value`, or none (an object, a list).
 pub fn value_color(value: &str, p: &Palette) -> Option<u32> {
     match value {
-        "nil" | "null" | "true" | "false" | "None" | "True" | "False" => Some(p.syntax.keyword),
+        "nil" | "null" | "undefined" | "true" | "false" | "None" | "True" | "False" => Some(p.syntax.keyword),
         _ if value.starts_with(['"', '\'', ':']) => Some(p.syntax.string),
         _ if is_number(value) => Some(p.syntax.number),
         _ => None,
@@ -163,6 +167,17 @@ mod tests {
         for (kind, value) in [("char", "x"), ("long", "5"), ("Cart", "CartLine@9"), ("int[]", "intx[2]@66")] { assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind), "{value}") }
         let p = &lenz_content::theme::builtin_entries()[0].palette;
         assert_eq!(value_color("null", p), Some(p.syntax.keyword));
+    }
+
+    #[test]
+    fn a_javascript_value_shows_its_type_only_when_it_does_not_say_it() {
+        for (kind, value) in [("number", "2"), ("string", "'tea'"), ("undefined", "undefined"), ("boolean", "true"), ("Function", "ƒ price(a) {\n  return a;\n}"), ("Function", "class Cart {}"), ("Array", "(2) [1, 2]"), ("Array", "[]"),
+            ("Object", "{name: 'tea'}"), ("Cart", "Cart {items: Array(1)}"), ("object", "Cart {items: Array(1)}"), ("class", "class Cart {}")] {
+            assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}");
+        }
+        for (kind, value) in [("User", "{name: 'Ada'}"), ("Array", "(none)"), ("Object", "null")] { assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind), "{value}") }
+        let p = &lenz_content::theme::DARCULA;
+        assert_eq!((value_color("undefined", p), value_color("'tea'", p), value_color("2", p), value_color("ƒ f()", p)), (Some(p.syntax.keyword), Some(p.syntax.string), Some(p.syntax.number), None));
     }
 
     #[test]

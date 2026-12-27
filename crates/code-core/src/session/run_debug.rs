@@ -174,6 +174,9 @@ pub(super) struct Site<'a> {
     pub(super) at: &'a Path,
 }
 
+/// The folder of its own that a debugger's adapter gets, by the session's socket. Sockets in it need a short path.
+fn adapters(socket: &Path) -> PathBuf { socket.with_extension("d") }
+
 /// How long a language's server may take to begin with a debugger.
 const SERVER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -992,10 +995,11 @@ impl Session {
         self.launches.dir.as_ref().map(|d| d.0.join(format!("debug-{id}.sock")))
     }
 
-    /// Delete program `id`'s socket and what its debugger built.
+    /// Delete program `id`'s socket and what its debugger keeps beside it.
     pub(super) fn forget_socket(&self, id: u64) {
         let Some(socket) = self.socket_of(id) else { return };
         let _ = std::fs::remove_file(run_config::built(&socket));
+        let _ = std::fs::remove_dir_all(adapters(&socket));
         let _ = std::fs::remove_file(socket);
     }
 
@@ -1020,10 +1024,16 @@ impl Session {
                 Ok(Reach::Socket(socket, wait))
             }
             Way::Adapter { begin, .. } => {
-                let begin = begin(plan);
+                let folder = adapters(&self.socket_path(id)?);
+                lenz_content::write::private_dir_builder().create(&folder).map_err(|e| format!("Debug needs a private folder for its socket: {e}"))?;
+                let begin = match begin(plan, &run_config::Aid { folder: &folder, cache: &self.index_cache_dir, settings: self.state.semantics.settings() }) {
+                    Ok(begin) => begin,
+                    Err(why) => { self.forget_socket(id); return Err(why) }
+                };
                 plan.label = format!("Debug {}", plan.label);
-                let mut command = std::process::Command::new(&plan.program);
+                let mut command = std::process::Command::new(begin.program.as_ref().unwrap_or(&plan.program));
                 command.args(begin.args).envs(own).current_dir(&plan.cwd);
+                for name in begin.without { command.env_remove(name); }
                 Ok(Reach::Adapter { command: Box::new(command), launch: begin.launch, tab: Box::new((plan.clone(), key.to_owned())) })
             }
             Way::LanguageServer { .. } => {
@@ -1143,7 +1153,7 @@ impl Session {
     /// For the test runner: put `plan`, `kind`'s, under its debugger ([`Self::reach`]); its debug session starts once the
     /// run started.
     pub(super) fn reach_tests(&mut self, kind: run_config::Kind, plan: &mut crate::test_run::Plan, site: Site) -> Result<(&'static run_config::Debugger, u64, Reach), String> {
-        let with = run_config::for_kind(kind, &self.state.found)?;
+        let with = match plan.under { Some(with) => with, None => run_config::for_kind(kind, &self.state.found)? };
         self.launches.next += 1;
         let id = self.launches.next;
         Ok((with, id, self.reach(with, id, plan, site)?))
@@ -1197,6 +1207,10 @@ impl Session {
         let mut args = run.args.into_iter();
         let (Some((mut plan, key)), Some(program)) = (d.awaited.take().map(|a| *a), args.next()) else { return Effect::default() };
         (plan.program, plan.args) = (program, args.collect());
+        for (name, value) in run.env {
+            plan.env.retain(|(n, _)| *n != name);
+            if let Some(value) = value { plan.env.push((name, value)) }
+        }
         self.open_tab(id, &plan, &key, front)
     }
 
@@ -1214,13 +1228,19 @@ impl Session {
         self.open_tab(id, &plan, &key, front)
     }
 
+    /// The program of `tab` runs as process `pid`: an adapter that asked for it is told.
+    pub(super) fn debugged_runs(&mut self, tab: (crate::terminal::Id, u64), pid: Option<u32>) {
+        let Some(d) = self.state.debug.iter_mut().find(|d| d.program == Some(tab)) else { return };
+        d.debugger.ran(Ok(pid));
+        self.flush_debugger();
+    }
+
     /// Runs `plan`, session `id`'s, in the tab of `key`, which comes to the `front`.
     fn open_tab(&mut self, id: u64, plan: &crate::test_run::Plan, key: &str, front: bool) -> Effect {
         match self.run_plan(plan, key, front) {
             Ok((tab, effect)) => {
                 if let Some(d) = self.state.session_mut(id) {
                     d.program = Some(tab);
-                    d.debugger.ran(Ok(()));
                 }
                 if let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) {
                     (p.terminal, p.generation) = (Some(tab.0), tab.1);
@@ -1944,9 +1964,9 @@ fn exception_filters(with: &run_config::Debugger, on: bool) -> Vec<String> {
     with.always.iter().chain(chosen).map(|&e| e.to_owned()).collect()
 }
 
-/// Whether `path` is a file of the project in `root`, and not of a package that Python installed in it (`.venv`).
+/// Whether `path` is a file of the project in `root`, and not of a package that is installed in it (Python's `.venv`).
 fn of_project(path: &Path, root: &Path) -> bool {
-    path.strip_prefix(root).is_ok_and(|rest| !rest.iter().any(|part| part == "site-packages"))
+    path.strip_prefix(root).is_ok_and(|rest| !rest.iter().any(|part| part == "site-packages" || part == "node_modules"))
 }
 
 /// Where a frame is, short: a project file's name and line (`posts_controller.rb:10`), and before another's what
@@ -2027,11 +2047,18 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
+    /// For adapter tests: thread `id` of the session shown has ended.
+    pub fn debug_thread_ends_for_tests(&mut self, id: i64) {
+        if let Some(d) = self.state.debug_mut() { d.debugger.handle(&serde_json::json!({"seq": 4, "type": "event", "event": "thread", "body": {"reason": "exited", "threadId": id}})); }
+        self.refresh_debug_view();
+    }
+
     fn debug_stopped(&mut self, label: &str, path: &Path, line: u32) -> Effect {
         use serde_json::{Value, json};
         // `path`'s own debugger; one that reads any other file is Ruby's.
         let with = run_config::for_file(path, None).unwrap_or(&run_config::ruby::RDBG);
         let (go, python, java) = (with.adapter.id == "go", with.adapter.id == "debugpy", std::ptr::eq(with, &run_config::java::JAVA_DEBUG));
+        let js = with.adapter.id == "js-debug";
         let mut d = Debugger::new(&with.adapter, &self.debug_paths(), serde_json::Value::Null);
         for source in self.state.breakpoints.sources() { d.set_breakpoints(&source, self.state.breakpoints.specs(&source)) }
         d.set_muted(self.state.breakpoints_muted);
@@ -2054,6 +2081,11 @@ impl Session {
                     {"name": "count", "value": "2", "type": "int", "evaluateName": "count", "variablesReference": 0},
                     {"name": "items", "value": "ArrayList@63 size=1", "type": "ArrayList", "evaluateName": "items", "variablesReference": 8},
                     {"name": "size", "value": "2", "type": "long", "evaluateName": "size", "variablesReference": 0}]}),
+                "threads" if js => json!({"threads": [{"id": 1, "name": "server.ts [34]"}, {"id": 2, "name": "[worker 1] WorkerThread"}, {"id": 3, "name": "npm-cli.js [12]"}]}),
+                "variables" if js => json!({"variables": [
+                    {"name": "total", "value": "2", "type": "number", "evaluateName": "total", "variablesReference": 0},
+                    {"name": "items", "value": "(2) ['tea', 'milk']", "type": "Array", "evaluateName": "items", "variablesReference": 8},
+                    {"name": "user", "value": "{name: 'Ada'}", "type": "User", "evaluateName": "user", "variablesReference": 9}]}),
                 "threads" => json!({"threads": [{"id": 1, "name": "#1 main"}]}),
                 "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": path}}], "totalFrames": 1}),
                 "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),
@@ -2073,9 +2105,9 @@ impl Session {
         drain(&mut d);
         d.handle(&json!({"seq": 1, "type": "event", "event": "initialized"}));
         drain(&mut d);
-        d.handle(&json!({"seq": 2, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !java}}));
+        d.handle(&json!({"seq": 2, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1, "allThreadsStopped": !(java || js)}}));
         drain(&mut d);
-        if java {
+        if java || js {
             d.handle(&json!({"seq": 3, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 2, "allThreadsStopped": false}}));
             drain(&mut d);
         }

@@ -38,6 +38,9 @@ impl Process {
     pub(crate) fn finished(&self) -> bool {
         true
     }
+    pub(crate) fn pid(&self) -> Option<u32> {
+        None
+    }
     #[cfg(all(feature = "ai", unix))]
     pub(crate) fn holds(&self, _pid: u32) -> bool {
         false
@@ -325,10 +328,14 @@ mod unix {
                 .map_err(|e| e.to_string())?;
             Ok(Self { shared })
         }
+        /// The program's process, which leads the terminal's others.
+        pub(crate) fn pid(&self) -> Option<u32> {
+            Some(self.shared.pid.as_raw_nonzero().get() as u32)
+        }
         /// Whether process `pid` runs in this terminal.
         #[cfg(feature = "ai")]
         pub(crate) fn holds(&self, pid: u32) -> bool {
-            os::session_of(pid) == Some(self.shared.pid.as_raw_nonzero().get() as u32)
+            os::session_of(pid) == self.pid()
         }
         pub(crate) fn send(&self, command: Command) -> Result<(), String> {
             if matches!(&command, Command::Search { query, .. } if query.len() > 1024 || query.chars().any(char::is_control)) {

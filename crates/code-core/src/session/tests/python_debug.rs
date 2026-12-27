@@ -22,16 +22,20 @@ pub(super) fn debug_project(root: &Path, more: &[(&str, &str)]) -> Session {
 }
 
 /// A Python at `python` that stands in for debugpy's adapter and for the program, as [`debug_project`] says.
-pub(super) fn stand_in(root: &Path, python: &Path) {
-    std::fs::write(python, format!("#!/bin/sh
+pub(super) fn stand_in(root: &Path, python: &Path) { stands_in(root, python, "-c", "*/launcher") }
+
+/// The same for any debugger: `adapter` and `tab` are how the first argument of each looks to a shell.
+pub(super) fn stands_in(root: &Path, program: &Path, adapter: &str, tab: &str) {
+    std::fs::write(program, format!("#!/bin/sh
 case \"$1\" in
--c)
+{adapter})
   [ ! -e '{0}/broken' ] || {{ cat '{0}/broken' >&2; exit 1; }}
   echo $$ >> '{0}/adapters'; pwd > '{0}/adapter-at'; env > '{0}/adapter-env'
+  for a in \"$@\"; do echo \"$a\" >> '{0}/adapter-args'; done
   exec 3<> '{0}/asked'
   cat '{0}/says' &
   cat >&3; kill $! 2> /dev/null; exit 0 ;;
-*/launcher)
+{tab})
   for a in \"$@\"; do echo \"$a\" >> '{0}/tab'; done; env > '{0}/tab-env'
   [ ! -e '{0}/out' ] || cat '{0}/out' > \"$LENZ_TEST_REPORT\"
   echo .
@@ -41,8 +45,15 @@ case \"$1\" in
   env > '{0}/plain-env' ;;
 esac
 ", root.display())).unwrap();
-    std::fs::set_permissions(python, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(std::process::Command::new("mkfifo").args(["says", "asked"].map(|f| root.join(f))).status().unwrap().success());
+    std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    pipes(root);
+}
+
+/// The two pipes of the next session: one that is ending still reads its own.
+fn pipes(root: &Path) {
+    let both = ["says", "asked"].map(|f| root.join(f));
+    for pipe in &both { let _ = std::fs::remove_file(pipe); }
+    assert!(std::process::Command::new("mkfifo").args(both).status().unwrap().success());
 }
 
 /// debugpy's adapter, for one session: it answers as the real one does, asks for the program's tab and notes what it is
@@ -55,6 +66,12 @@ pub(super) struct Debugpy {
 
 impl Debugpy {
     pub(super) fn serve(root: &Path) -> Self {
+        pipes(root);
+        Self::answers(root)
+    }
+
+    /// [`Self::serve`] for an adapter that waits at its pipes already.
+    fn answers(root: &Path) -> Self {
         let _ = std::fs::remove_file(root.join("tab"));
         let me = Self { asked: Arc::default(), says: Arc::default(), root: root.to_owned() };
         let (asked, says, root) = (me.asked.clone(), me.says.clone(), root.to_owned());
@@ -76,6 +93,13 @@ impl Debugpy {
                     "launch" => {
                         launch = m.clone();
                         let a = &m["arguments"];
+                        // js-debug's and Bun's: the command as it is, with a variable and without another.
+                        if a["python"].is_null() {
+                            let args: Vec<Value> = if a["args"].is_null() { std::iter::once(a["runtimeExecutable"].clone()).chain(a["runtimeArgs"].as_array().unwrap().clone()).collect() } else { a["args"].as_array().unwrap().clone() };
+                            let options = format!("{} --require=its-own", a["env"]["NODE_OPTIONS"].as_str().unwrap_or_default());
+                            say(json!({"type": "request", "command": "runInTerminal", "arguments": {"kind": "integrated", "args": args, "cwd": a["cwd"], "env": {"NODE_OPTIONS": options.trim(), "GONE": null}}}));
+                            continue;
+                        }
                         let python: Vec<Value> = a["python"].as_array().unwrap().clone();
                         let what = if a["module"].is_null() { vec![a["program"].clone()] } else { vec!["-m".into(), a["module"].clone()] };
                         let args: Vec<Value> = python.into_iter().chain(["/debugpy/launcher".into(), "9".into(), "--".into()]).chain(what).chain(a["args"].as_array().unwrap().clone()).collect();
@@ -148,7 +172,7 @@ fn running(s: &mut Session) {
     wait(s, "the configuration", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
 }
 
-fn over(s: &Session) -> bool {
+pub(super) fn over(s: &Session) -> bool {
     s.disabled(CommandId::StopLaunch) == Some("Nothing is running")
 }
 
@@ -157,11 +181,11 @@ pub(super) fn left(root: &Path) -> bool {
     lines(&root.join("adapters")).iter().any(|pid| Path::new("/proc").join(pid).exists())
 }
 
-fn all_go(s: &mut Session, root: &Path) {
+pub(super) fn all_go(s: &mut Session, root: &Path) {
     wait(s, "the adapters to go", |_| !left(root));
 }
 
-fn holds(root: &Path, file: &str, line: &str) -> bool {
+pub(super) fn holds(root: &Path, file: &str, line: &str) -> bool {
     lines(&root.join(file)).iter().any(|l| l == line)
 }
 
@@ -320,7 +344,7 @@ fn a_tab_that_cannot_open_ends_the_session() {
     wait(&mut s, "the adapter", |_| lines(&root.join("adapters")).len() == 1);
     let sleeps = crate::terminal::Program { program: "sleep".into(), args: vec!["30".into()], env: Vec::new(), cwd: root.clone(), label: "seed".into(), tap: None };
     let (tab, _) = s.run_in_terminal(sleeps, &format!("lenz-run:{}:seed", root.display()), crate::terminal::Panel::Run).unwrap();
-    let debugpy = Debugpy::serve(&root);
+    let debugpy = Debugpy::answers(&root);
     wait(&mut s, "the refusal", over);
     assert_eq!(s.state().messages.iter().filter(|m| m.contains("seed is still running; stop it first")).count(), 1, "{:?}", s.state().messages);
     all_go(&mut s, &root);

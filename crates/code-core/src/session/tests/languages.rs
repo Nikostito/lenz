@@ -1,17 +1,23 @@
 //! Projects of different languages: what Lenz says in one of a single language, and how two languages run side by side.
 
 use super::*;
-use super::{go_debug::{self, Delve}, go_tests::open_go, java_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, test_runs::provider_env};
+use super::{go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, test_runs::provider_env};
 use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCommand, DebugTab, DialogButton, DialogCommand, On, RunScope}};
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 4] = [
+const WORDS: [(&str, &[&str]); 5] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
     ("Java", &["Java", "java", "JDT", "JDK", "Maven", "mvn", "pom.xml", "Gradle", "gradle", "JUnit", "Spring"]),
+    ("JavaScript", &["JavaScript", "TypeScript", "Node", "node ", "npm", "package.json", "Vitest", "Jest", "Bun", "js-debug"]),
 ];
+
+/// Whether `text` has `word`, which begins another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`.
+fn names(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| !["Java", "java", "Bun"].contains(&word) || !text[at + word.len()..].starts_with(char::is_alphabetic))
+}
 
 /// All that Lenz says on the way through a project.
 struct Said(Vec<String>);
@@ -84,7 +90,7 @@ impl Said {
         self.0.extend(s.state().messages.iter().cloned());
         assert!(self.0.iter().any(|t| t.contains(debugger)) && self.0.len() > 200, "{}", self.0.len());
         for (_, words) in WORDS.iter().filter(|(language, _)| *language != own) {
-            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| t.contains(w))).collect();
+            let named: Vec<_> = self.0.iter().filter(|t| words.iter().any(|w| names(t, w))).collect();
             assert!(named.is_empty(), "{words:?}: {named:#?}");
         }
     }
@@ -195,6 +201,109 @@ fn a_java_project_says_nothing_of_the_others() {
     provider_env(&mut s, &root, "jdtls", json!({"PATH": none, "HOME": none, "JAVA_HOME": ""}));
     for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::Launch { name: "Jobs".into(), debug }); s.dispatch(Command::RunTests(RunScope::File)); }
     all.only(&s, "Java", "JDT LS");
+}
+
+#[test]
+fn a_javascript_project_says_nothing_of_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = js_debug::debug_project(&root);
+    std::fs::write(root.join("web/README.md"), "# Web\n").unwrap();
+    // The project's own file of another language.
+    std::fs::remove_file(root.join("x.rs")).unwrap();
+    s.rescan();
+    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    let main = root.join("web/main.ts");
+    let mut all = Said::project(&mut s, &root.join("web/README.md"), [&main, &root.join("web/src/cart.test.ts")]);
+    for name in ["main", "bun"] {
+        let adapter = python_debug::debug(&mut s, &root, name);
+        all.window(&mut s);
+        adapter.event("stopped", json!({"reason": "exception", "threadId": 1}));
+        wait(&mut s, "the stop", |s| s.state().debug_headline().is_some_and(|(title, _)| title.starts_with("Paused")));
+        all.window(&mut s);
+        adapter.exits(1);
+        wait(&mut s, "its end", go_debug::over);
+        all.window(&mut s);
+        python_debug::all_go(&mut s, &root);
+    }
+    // What is refused: an old Node, no js-debug, no Node, a runner of another's.
+    std::fs::write(root.join("broken"), "js-debug needs Node 20 or newer, and this is Node 18.20.8\n").unwrap();
+    s.dispatch(Command::Launch { name: "main".into(), debug: true });
+    wait(&mut s, "the refusal", |s| said(s).contains("Node 18"));
+    js_debug::js_debug_set(&mut s, &root, json!(null));
+    s.dispatch(Command::Launch { name: "main".into(), debug: true });
+    all.0.push(said(&s).to_owned());
+    let none = root.join("none");
+    provider_env(&mut s, &root, "typescript-language-server", json!({"PATH": none, "HOME": none}));
+    for file in ["web/main.ts", "web/src/cart.test.ts", "jobs/run.test.ts", "lib/sum.test.js", "e2e/shop.spec.ts"] {
+        open_go(&mut s, &root.join(file));
+        for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); }
+    }
+    all.only(&s, "JavaScript", "js-debug");
+}
+
+/// A Rails backend and a front end whose `dev` is Vite's.
+#[test]
+fn a_rails_app_and_its_front_end_side_by_side() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    for (file, text) in [("web/package.json", "{\"scripts\": {\"dev\": \"vite\"}}"), ("web/vite.config.ts", "import { defineConfig } from 'vite';\n\nconst port = 5173;\nexport default defineConfig({ server: { port } });\n"), ("dapDebugServer.js", "")] {
+        std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    let mut s = run_debug::project_debugging(&root);
+    for tool in ["node", "npm"] { python_debug::stands_in(&root, &root.join("bin").join(tool), "--cwd=*|*/lenz-*-debug.*js", "*") }
+    js_debug::js_debug_set(&mut s, &root, json!(root.join("dapDebugServer.js")));
+    let run = root.join(crate::run_config::FILE);
+    let path = format!("env = {{ PATH = \"{}:{}\" }}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+    let web = format!("{}\n[[configuration]]\nname = \"Web\"\nkind = \"package-script\"\ncwd = \"web\"\nscript = \"dev\"\n{path}\n\n[[configuration]]\nname = \"Both\"\nkind = \"compound\"\nconfigurations = [\"Web\", \"A\"]\n", std::fs::read_to_string(&run).unwrap());
+    std::fs::write(&run, web).unwrap();
+    s.rescan();
+    wait(&mut s, "the programs", |s| s.state().runs.has("web: dev"));
+    let listed: Vec<String> = choices(&mut s, Scope::Configurations).into_iter().map(|r| r.label).collect();
+    for name in ["A", "Web", "Both", "web: dev"] { assert!(listed.iter().any(|l| l == name), "{name}: {listed:?}") }
+    s.dispatch(Command::CloseSearchEverywhere);
+    let (config, ruby) = (root.join("web/vite.config.ts"), root.join("app/x.rb"));
+    for (file, line) in [(&config, 2), (&ruby, 1)] {
+        open_go(&mut s, file);
+        s.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+    }
+
+    // One command starts both, and one stops both.
+    s.dispatch(Command::Launch { name: "Both".into(), debug: false });
+    wait(&mut s, "both", |s| run_tabs(s).len() == 2);
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2 && !s.terminal_awaiting(t.0)));
+
+    // Debugged, each has its own debugger with its own breakpoints.
+    let node = Debugpy::serve(&root);
+    s.dispatch(Command::Launch { name: "Both".into(), debug: true });
+    let socket = |s: &Session| s.state().terminal().tabs().iter().filter_map(|t| t.program()).find_map(|p| p.args.iter().find_map(|a| a.to_str()?.strip_prefix("--sock-path=").map(PathBuf::from)));
+    wait(&mut s, "Ruby's start", |s| socket(s).is_some());
+    let rdbg = run_debug::AutoAdapter::serve(socket(&s).unwrap(), ruby.clone(), true);
+    let running = |s: &Session| s.state().debug_sessions().iter().filter(|r| r.title.starts_with("Running")).count();
+    wait(&mut s, "both run", |s| running(s) == 2);
+    node.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+    wait(&mut s, "Node's stop", |s| at(s, &config, 3));
+    rdbg.stops.send(2).unwrap();
+    wait(&mut s, "both paused", |s| s.state().debug_sessions().iter().all(|r| r.title.starts_with("Paused")));
+    let sent: Vec<_> = node.asked("setBreakpoints").iter().map(|a| a["source"]["path"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(sent, [config.to_string_lossy()], "Ruby's breakpoint is not Node's");
+
+    // The picker shows each where it is, and Stop on the compound ends both.
+    let ids: Vec<(String, u64)> = s.state().debug_sessions().into_iter().map(|r| (r.label, r.id)).collect();
+    assert_eq!(ids.len(), 2);
+    for (label, id) in &ids {
+        s.dispatch(Command::Debug(DebugCommand::ShowSession(*id)));
+        let (file, line) = if label == "Web" { (&config, 3) } else { (&ruby, 2) };
+        wait(&mut s, label, |s| at(s, file, line));
+    }
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both debuggers' ends", |s| s.state().debug_sessions().iter().all(|r| r.running.is_none() || r.title.starts_with("Ended")));
+    // The stand-in debug gem has let go of its program without ending it: Stop again ends that too.
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2) && s.state().debug_sessions().iter().all(|r| r.running.is_none()));
+    wait(&mut s, "the adapter's end", |_| !python_debug::left(&root));
 }
 
 #[test]

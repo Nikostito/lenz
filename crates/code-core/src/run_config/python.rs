@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Begin, Configuration, Debugger, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use super::{Aid, Begin, Configuration, Debugger, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_run::{Plan, Report, Selector, Target}, test_scaffold::NewTest};
 use lenz_content::highlight::Language;
 use serde_json::json;
@@ -18,6 +18,7 @@ pub static GROUP: Group = Group {
     test_path: |path| test_file(path) || path == "conftest.py" || path.ends_with("/conftest.py") || path.ends_with(".py") && path.split('/').rev().skip(1).any(|f| TEST_FOLDERS.contains(&f)),
     offers,
     open_file,
+    runner: None,
     new_test: Some(&NewTests { named: collected, refusal: "A Python test's name is test_….py or …_test.py", propose: new_test, placed: None }),
     tool: Some(Tool { program: "python3", provider: "pyright", own: Some(crate::semantics::python::interpreter) }),
     debugger: Some(&DEBUGPY),
@@ -33,7 +34,7 @@ pub static DEBUGPY: Debugger = Debugger {
             let shown = json!({"special": "hide", "function": "hide", "class": "hide", "protected": "inline"});
             let mut args = json!({"console": "integratedTerminal", "subProcess": false, "redirectOutput": false, "justMyCode": false, "variablePresentation": shown});
             // A module is found by its real path, whatever the folder was opened as.
-            if paths.opened != paths.real { args["pathMappings"] = json!([{"localRoot": paths.opened, "remoteRoot": paths.real}]) }
+            if paths.opened != paths.real { args["pathMappings"] = json!([{"localRoot": paths.opened.to_string_lossy(), "remoteRoot": paths.real.to_string_lossy()}]) }
             args
         },
         // Lenz lists no running Python programs to attach to.
@@ -60,7 +61,7 @@ pub static DEBUGPY: Debugger = Debugger {
     tidy: false,
     library,
     hint: " (`x = 1` changes a variable)",
-    way: Way::Adapter { begin, missing },
+    way: Way::Adapter { begin, missing, ends: true },
 };
 
 /// A package's name, or the module's of Python's own library (`…/python3.14/json/decoder.py` is `json`).
@@ -76,7 +77,7 @@ fn library(path: &str) -> Option<String> {
 const ADAPTER: &str = include_str!("debugpy_adapter.py");
 
 /// The adapter's start, and what it is told of `plan`: never the variables, which another program could read there.
-fn begin(plan: &Plan) -> Begin {
+fn begin(plan: &Plan, _: &Aid) -> Result<Begin, String> {
     let text = |a: &OsString| a.to_string_lossy().into_owned();
     let python: Vec<String> = std::iter::once(&plan.program).chain(plan.args.iter().take(plan.own)).map(text).collect();
     let mut rest = plan.args.iter().skip(plan.own);
@@ -88,7 +89,7 @@ fn begin(plan: &Plan) -> Begin {
     let serves = args.first().is_some_and(|a| a == "runserver") && (name == "django" || Path::new(&name).ends_with("manage.py"));
     if serves && !args.iter().any(|a| a == "--noreload") { args.push("--noreload".into()) }
     let launch = json!({"python": python, if module { "module" } else { "program" }: name, "args": args, "cwd": plan.cwd.to_string_lossy()});
-    Begin { args: vec!["-c".into(), ADAPTER.into()], launch }
+    Ok(Begin { program: None, args: vec!["-c".into(), ADAPTER.into()], without: &[], launch })
 }
 
 /// What to install when `said`, the adapter's last words, names what is missing.
@@ -243,7 +244,7 @@ static TESTS: Tests = Tests {
     plan: test_plan,
     covers: |c| Some((c.text("path").unwrap_or(".").to_owned(), true, c.text("test").map(str::to_owned))),
     // A test's cases (`test_prices[one]`), and what is in a class.
-    apart: &['[', ':'],
+    within: |name, of| crate::test_results::within(name, of, &['[', ':']),
     exact: true,
     report,
 };
@@ -286,7 +287,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     let (program, from) = interpreter(env, None)?;
     let args = ["-m".to_owned(), "pytest".to_owned()].into_iter().chain(ids).map(OsString::from).collect();
     let label = format!("{}: {what}", first.framework.label);
-    Ok(Plan { cwd: home.to_path_buf(), program: program.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: Some(from), tap: None, build: None, own: 0, jvm: None })
+    Ok(Plan { cwd: home.to_path_buf(), program: program.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: Some(from), tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None })
 }
 
 /// The tests `c` runs: one of a file by its name there, else those whose names match.
@@ -527,7 +528,7 @@ mod tests {
     /// What Lenz asks debugpy's adapter for `plan`, without what every program gets.
     fn asked(plan: &Plan) -> serde_json::Value {
         let super::super::Way::Adapter { begin, .. } = &DEBUGPY.way else { panic!("an adapter") };
-        let begin = begin(plan);
+        let begin = begin(plan, &Aid { folder: Path::new("/none"), cache: Path::new("/none"), settings: &Settings::default() }).unwrap();
         assert_eq!(strings(&begin.args), ["-c", ADAPTER]);
         begin.launch
     }

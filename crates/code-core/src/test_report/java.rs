@@ -243,16 +243,16 @@ impl JavaText {
     }
 }
 
-fn push(out: &mut Vec<u8>, event: &serde_json::Value) {
+pub(super) fn push(out: &mut Vec<u8>, event: &serde_json::Value) {
     out.extend(event.to_string().into_bytes());
     out.push(b'\n');
 }
 
 /// A result cannot be shown. The reader counts a line it does not know, and the run says that some are missing.
-fn lost(out: &mut Vec<u8>) { out.extend(b"{\"event\":\"lost\"}\n") }
+pub(super) fn lost(out: &mut Vec<u8>) { out.extend(b"{\"event\":\"lost\"}\n") }
 
 /// The first `most` bytes of `text`, at a character's end.
-fn cut(text: &str, most: usize) -> String { text.get(..text.floor_char_boundary(most)).unwrap_or_default().to_owned() }
+pub(super) fn cut(text: &str, most: usize) -> String { text.get(..text.floor_char_boundary(most)).unwrap_or_default().to_owned() }
 
 impl Places {
     /// The file and line of the test that a tool calls `name` in `class`, and the editor's name for it.

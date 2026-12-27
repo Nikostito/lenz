@@ -149,6 +149,33 @@ fn a_stop_fetches_frames_scopes_and_the_first_scopes_variables_only() {
     assert_eq!(rows[2].kind.as_deref(), Some("Integer"));
 }
 
+/// js-debug names a function's scope by the function, and each block has its own.
+#[test]
+fn every_scope_of_locals_opens_until_the_user_closes_it() {
+    let (mut d, mut f) = started();
+    f.hold.insert("scopes");
+    let stop_in = |d: &mut Debugger, f: &mut Fake, scopes: Value| {
+        d.resume();
+        stops(d, f, "step", 1);
+        let question = f.held.pop().unwrap();
+        f.reply(d, &question, true, json!({"scopes": scopes}));
+        f.run(d);
+    };
+    let open = |d: &Debugger| d.variable_rows().into_iter().filter(|r| r.depth == 0).map(|r| (r.name, r.fold == Fold::Open)).collect::<Vec<_>>();
+    let scope = |name: &str, hint: Value, n: i64| json!({"name": name, "presentationHint": hint, "variablesReference": n * 100});
+    let price = json!([scope("Local: price", json!("locals"), 1), scope("Module", Value::Null, 2)]);
+    stop_in(&mut d, &mut f, price.clone());
+    assert_eq!(open(&d), [("Local: price".into(), true), ("Module".into(), false)]);
+    let end = json!([scope("Block", json!("locals"), 3), scope("Block", json!("locals"), 4), scope("Local: end", json!("locals"), 5), scope("Closure", json!("arguments"), 6)]);
+    stop_in(&mut d, &mut f, end.clone());
+    assert_eq!(open(&d), [("Block".into(), true), ("Block 2".into(), true), ("Local: end".into(), true), ("Closure".into(), false)]);
+    let closed: Vec<String> = vec!["Block 2".into()];
+    d.toggle(&closed);
+    stop_in(&mut d, &mut f, price);
+    stop_in(&mut d, &mut f, end);
+    assert_eq!(open(&d), [("Block".into(), true), ("Block 2".into(), false), ("Local: end".into(), true), ("Closure".into(), false)]);
+}
+
 #[test]
 fn opening_a_node_fetches_its_children_once_and_the_choice_survives_the_next_stop() {
     let (mut d, mut f) = started();
@@ -698,9 +725,12 @@ fn an_adapters_request_for_a_terminal_is_answered() {
     let run = d.take_run().unwrap();
     assert_eq!((run.args, run.cwd), (["/v/bin/python", "/v/debugpy/launcher", "42299", "--", "/link/app.py"].map(Into::into).to_vec(), Some("/link".into())));
     assert!(d.take_run().is_none() && d.take_outbox().is_empty(), "answered once it runs");
-    d.ran(Ok(()));
+    assert_eq!(run.env, []);
+    d.ran(Ok(Some(42)));
+    // js-debug watches the process it is told of; without one, the first that comes to it, which may end before the program.
+    assert_eq!(d.outbox[0]["body"], json!({"processId": 42}));
     assert_eq!(answer(&mut d), (json!("response"), json!(7), json!("runInTerminal"), json!(true), Value::Null));
-    d.ran(Ok(()));
+    d.ran(Ok(None));
     assert!(d.take_outbox().is_empty(), "once");
     ask(&mut d, 8, "runInTerminal");
     d.ran(Err("no terminal"));
@@ -712,6 +742,13 @@ fn an_adapters_request_for_a_terminal_is_answered() {
     ask(&mut d, 3, "runInTerminal");
     assert!(d.take_run().is_none());
     assert_eq!(answer(&mut d), (json!("response"), json!(3), json!("runInTerminal"), json!(false), json!("not supported")));
+}
+
+#[test]
+fn an_adapter_sets_and_removes_variables() {
+    let (mut d, _) = debugpy();
+    d.handle(&json!({"seq": 7, "type": "request", "command": "runInTerminal", "arguments": {"args": ["node", "a.js"], "cwd": "/w", "env": {"A": "1", "B": null, "C": 3, "D": ["x"], "E": ""}}}));
+    assert_eq!(d.take_run().unwrap().env, [("A".into(), Some("1".into())), ("B".into(), None), ("E".into(), Some("".into()))]);
 }
 
 #[test]
@@ -874,6 +911,22 @@ fn stops_of_several_threads_wait_their_turn() {
     assert_eq!((d.status(), shown(&d)), (&Status::Ended, (None, vec![])), "nothing waits once it is over");
 }
 
+/// A process that is killed while it is stopped: a test runner ends one that hangs, a watcher starts it again.
+#[test]
+fn a_stopped_thread_that_ends_gives_way() {
+    let (mut d, mut f) = java();
+    for thread in [6, 7] { stops(&mut d, &mut f, "breakpoint", thread) }
+    f.event(&mut d, "thread", json!({"reason": "exited", "threadId": 6}));
+    f.run(&mut d);
+    assert_eq!((shown(&d), d.status(), d.frames().len()), ((Some(7), vec![]), &Status::Stopped, 5));
+    f.event(&mut d, "thread", json!({"reason": "exited", "threadId": 7}));
+    assert_eq!((shown(&d), d.status(), d.frames().len()), ((None, vec![]), &Status::Running, 0));
+    // One that runs ends without a word, and the next stop shows as always.
+    stops(&mut d, &mut f, "breakpoint", 8);
+    f.event(&mut d, "thread", json!({"reason": "exited", "threadId": 9}));
+    assert_eq!((shown(&d), d.status()), ((Some(8), vec![]), &Status::Stopped));
+}
+
 /// Pause holds the whole program, and only Resume lets all of it go, also after a step of one thread.
 #[test]
 fn pausing_java_holds_every_thread() {
@@ -931,6 +984,14 @@ fn an_exception_stop_asks_what_it_was() {
     stops(&mut d, &mut f, "exception", 7);
     f.reply(&mut d, &question, true, json!({"exceptionId": "X", "description": "\"old\""}));
     assert_eq!(d.stop().unwrap().description, None);
+    // js-debug has it as the exception's id, Bun in the details.
+    for (says, what) in [(json!({"exceptionId": "Error: no room", "details": {"message": "no room"}}), "Error: no room"), (json!({"exceptionId": "", "details": {"message": "no room"}}), "no room")] {
+        let question = f.held.pop().unwrap();
+        f.reply(&mut d, &question, true, says);
+        assert_eq!(d.stop().unwrap().description.as_deref(), Some(what));
+        d.resume();
+        stops(&mut d, &mut f, "exception", 7);
+    }
     // One that says what it was is not asked.
     f.held.clear();
     let (mut d, mut f) = started();

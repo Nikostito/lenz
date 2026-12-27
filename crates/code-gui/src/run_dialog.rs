@@ -386,6 +386,8 @@ impl ReaderView {
             match key {
                 "up" => self.run_menu(Some(at.saturating_sub(1))),
                 "down" => self.run_menu(Some((at + 1).min(self.run_choices().len().saturating_sub(1)))),
+                "home" => self.run_menu(Some(0)),
+                "end" => self.run_menu(Some(self.run_choices().len().saturating_sub(1))),
                 "enter" => { self.run_menu(None); if let Some(choice) = self.run_choices().into_iter().nth(at) { self.run_add(choice, cx) } }
                 "escape" => self.run_menu(None),
                 _ => {}

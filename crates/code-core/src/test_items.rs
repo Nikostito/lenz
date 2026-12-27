@@ -2,12 +2,13 @@
 //! in the tab's current text. Edits move the lines without a parse, and a draft that does not parse keeps the last
 //! list, so controls neither vanish nor drift while typing.
 
-use crate::run_config::{Kind, go::GO_TEST, java::JUNIT, python::PYTEST, ruby::{MINITEST, RSPEC}};
+use crate::run_config::{Kind, go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::{MINITEST, RSPEC}};
 use crate::test_run::Selector;
 use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
 use std::sync::Arc;
 
-/// The framework of a test written in `style` in project-relative file `rel`: Go, Python and Java have one each; Ruby's test-case classes are Minitest;
+/// The framework of a test written in `style` in project-relative file `rel`: Go, Python and Java have one each; JavaScript's first
+/// stands for all of them, until [`crate::run_config::runner`] says which; Ruby's test-case classes are Minitest;
 /// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's spec
 /// syntax).
 pub fn framework(style: TestStyle, rel: &str) -> Kind {
@@ -18,6 +19,7 @@ pub fn framework(style: TestStyle, rel: &str) -> Kind {
         TestStyle::Go => &GO_TEST,
         TestStyle::Python => &PYTEST,
         TestStyle::Java => &JUNIT,
+        TestStyle::Script => &VITEST,
         TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => &MINITEST,
         TestStyle::Spec => &RSPEC,
     }
@@ -41,7 +43,7 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
         parent.map_or(t.item.name.as_str(), |p| t.item.name.strip_prefix(p.item.name.as_str()).unwrap_or(&t.item.name).trim_start()).to_owned()
     };
     match (test.item.style, test.is_group()) {
-        (TestStyle::Go | TestStyle::Python | TestStyle::Java, _) => None,
+        (TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script, _) => None,
         (TestStyle::Unit, false) => test.item.method.clone().map(Selector::Method),
         (TestStyle::Unit, true) => Some(Selector::Class(test.item.name.clone())),
         (TestStyle::Spec, false) => Some(Selector::Example(own(test))),
@@ -179,7 +181,7 @@ pub fn short_name(test: &Test<'_>) -> String {
     let name = &test.item.name;
     match (test.item.style, &test.item.method) {
         (TestStyle::Unit, Some(method)) => method.clone(),
-        (TestStyle::Unit | TestStyle::Spec | TestStyle::Go | TestStyle::Python | TestStyle::Java, _) => name.clone(),
+        (TestStyle::Unit | TestStyle::Spec | TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script, _) => name.clone(),
     }
 }
 

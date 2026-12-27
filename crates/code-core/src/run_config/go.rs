@@ -19,6 +19,7 @@ pub static GROUP: Group = Group {
     test_path: |path| path.ends_with(TEST_FILE),
     offers,
     open_file,
+    runner: None,
     new_test: Some(&NEW_TESTS),
     tool: Some(Tool { program: "go", provider: "gopls", own: None }),
     debugger: Some(&DLV),
@@ -55,7 +56,7 @@ pub static DLV: Debugger = Debugger {
         launch: |paths| {
             let mut args = json!({"mode": "remote", "hideSystemGoroutines": true});
             // The program knows its files by their real paths.
-            if paths.opened != paths.real { args["substitutePath"] = json!([{"from": paths.opened, "to": paths.real}]) }
+            if paths.opened != paths.real { args["substitutePath"] = json!([{"from": paths.opened.to_string_lossy(), "to": paths.real.to_string_lossy()}]) }
             args
         },
         // Lenz lists no running Go programs to attach to.
@@ -214,7 +215,7 @@ static GO_TESTS: Tests = Tests {
         // Any other is a package by its name, which may be anywhere.
         (path == "." || path == ".." || path.starts_with("./") || path.starts_with("../")).then(|| (path.to_owned(), inside, c.text("test").map(str::to_owned)))
     },
-    apart: &['/'],
+    within: |name, of| crate::test_results::within(name, of, &['/']),
     exact: true,
     report: |plan, report| {
         plan.tap = Some(Tap::Go(tap(plan, report)));
@@ -279,7 +280,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     }
     args.extend(packages.into_iter().map(OsString::from));
     let label = format!("{}: {what}", first.framework.label);
-    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), own: 0, jvm: None }))
+    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), own: 0, jvm: None, debugged: Vec::new(), under: None }))
 }
 
 /// Whether Go builds the file at `path` on this machine, by the system and the processor its name ends with

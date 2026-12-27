@@ -680,10 +680,10 @@ fn a_file_lenz_cannot_test_says_so_without_naming_a_language() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("proj");
     std::fs::create_dir_all(&root).unwrap();
-    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.js", "function x() {}\n")], "app/x.rb");
+    let mut s = project_with(&root, &[("app/x.rb", "class X\nend\n"), ("x.rs", "fn x() {}\n")], "app/x.rb");
     assert_eq!((s.disabled(CommandId::RunTestAtCaret), s.disabled(CommandId::RunTestsInFile)), (Some("No tests in this file"), None));
-    s.dispatch(Command::OpenRetained(root.join("x.js")));
-    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.js") && s.state().current_source().is_some());
+    s.dispatch(Command::OpenRetained(root.join("x.rs")));
+    settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "x.rs") && s.state().current_source().is_some());
     for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::DebugTestAtCaret] { assert_eq!(s.disabled(id), Some("Lenz has no test runner for this kind of file yet"), "{id:?}") }
     assert_eq!(s.disabled(CommandId::CreateTest), Some("Lenz cannot create tests for this kind of file yet"));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
@@ -886,10 +886,13 @@ fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
 }
 
 /// The language server `id` given `env` in the session's settings file, read again as after a restart.
-pub(super) fn provider_env(s: &mut Session, dir: &Path, id: &str, env: serde_json::Value) {
+pub(super) fn provider_env(s: &mut Session, dir: &Path, id: &str, env: serde_json::Value) { provider(s, dir, id, "env", env) }
+
+/// Sets `key` of provider `id`.
+pub(super) fn provider(s: &mut Session, dir: &Path, id: &str, key: &str, value: serde_json::Value) {
     let providers = dir.join("config/lenz-code/providers.json");
     let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&providers).unwrap()).unwrap();
-    settings["providers"][id]["env"] = env;
+    settings["providers"][id][key] = value;
     std::fs::write(providers, settings.to_string()).unwrap();
     s.state.semantics.reload_runtime(id);
 }
