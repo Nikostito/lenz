@@ -17,6 +17,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB or GDB |
 | [Blood](#blood) | Programs (`blood run`), tests (`blood test`) | [`blood test`](testing.md#blood) | LLDB, for programs |
 | [Shell scripts](#shell-scripts) | Scripts for bash, sh, zsh, dash and ksh, tests (Bats) | [Bats](testing.md#shell-scripts) | none |
+| [Rattle](#rattle) | Programs (`bazel run`), tests (`bazel test`) | [`rattle_test`](testing.md#rattle) | none ([why](#rattle)) |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -67,7 +68,7 @@ The tree ends with the project's [**Tools**](#choosing-the-tools): which Ruby, N
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
 `Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt` or
 the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java and Kotlin, a `package.json` for JavaScript, a `Cargo.toml` for Rust, a `CMakeLists.txt` for C and C++,
-a `package.blood` or `workspace.blood` for Blood), in the project's file list, so ignored
+a `package.blood` or `workspace.blood` for Blood, a `src/main.rt` or `src/lib.rt` for Rattle), in the project's file list, so ignored
 folders are left out. What one in a subfolder offers carries the folder's name, `backend: Rails server`, and runs from
 there; at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
@@ -140,6 +141,8 @@ configurations = ["API", "web"]
 | `c-program` | `program`, `build` |
 | `blood` | `entry`, `blood_args` |
 | `blood-test` | `target`, `test`, `blood_args` |
+| `rattle` | `target`, `bazel_args` |
+| `rattle-test` | `target` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -924,6 +927,7 @@ newer when you [choose it](#lldb-or-gdb).
 - **A test** is debugged by its button or Debug Test at Caret. Of several test programs the debugger takes the first, and the
   tab says so: choose a Target. CTest configurations are not debugged, since CTest starts the programs itself.
 - With GDB, Ctrl+C in the tab ends the program, and the program is not told when the tab changes its size.
+  It cannot open `/dev/tty`, which some password prompts need.
 - Not yet: attaching to a running program, core files, programs for another kind of computer.
 
 Tested on Linux with CMake 4, GCC 16, GoogleTest 1.18, Catch2 3, LLDB 23 and GDB 18.1. Native macOS is unverified.
@@ -1003,3 +1007,38 @@ test = "adds two prices"         # every test when it is left out
   project gets its Node.
 - [Bats tests](testing.md#shell-scripts) have their own buttons.
 - A script that starts a Ruby server can be debugged as a **Command**, as before.
+
+## Rattle
+
+[Rattle](https://github.com/anthropics/rattle) is built by Bazel, so Lenz runs its programs and tests with Bazel. A folder with a
+`src/main.rt` or `src/lib.rt` and a `BUILD.bazel` offers each `rattle_binary` and `rattle_test` of that file; Lenz reads the file and
+runs nothing. A **Rattle** configuration has a Target (▾ lists the package's programs), Program arguments, Environment
+variables, Bazel options and a Working directory; **Rattle tests** has a Target (everything when empty), Bazel options and
+the same others:
+
+```toml
+[[configuration]]
+name = "Shop"
+kind = "rattle"
+target = "//shop:shop"
+args = ["--count", "10"]
+bazel_args = ["--jobs=4"]
+
+[[configuration]]
+name = "Shop tests"
+kind = "rattle-test"
+target = "//shop:shop_test"      # or //...
+args = ["--nocache_test_results"]
+```
+
+- **Run Current File** runs the first `rattle_binary` of the file's Bazel package.
+- `bazel`, else `bazelisk`, is the one on the `PATH` of the configuration's own variables, else on Lenz's.
+- Bazel builds a program, and so checks its proofs, before it runs. The target `//shop:shop.dev` only checks again what changed.
+- A program or test that your own macro writes, or whose crate has its root elsewhere, is not found by itself. Write its target
+  into a configuration.
+- **Nothing is debugged.** Rattle's compiler writes the names of functions into a program, but no line numbers, so a debugger has
+  no line to stop at.
+
+**Not tried with the real tool.** Rattle has no release to install, and its compiler was not built for this. All of the above
+follows its documentation at commit `3237c14` (2026-12-17) and was tested with a stand-in for `bazel`. Rattle itself runs on x86-64
+Linux only.

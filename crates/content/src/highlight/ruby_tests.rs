@@ -37,6 +37,8 @@ pub enum TestStyle {
     Catch2,
     /// Blood's `test "adds"` or `prop`, after its namespace (`shop.cart.adds`).
     Blood,
+    /// A Rattle test function, as [`Self::Rust`] names it.
+    Rattle,
 }
 
 /// Whether an item holds other tests or is one.
@@ -357,7 +359,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Rust, _) => 'R', (TestStyle::Blood, _) => 'B', (TestStyle::Bats, _) => 'b', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T', _ => '?' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Rust, _) => 'R', (TestStyle::Blood, _) => 'B', (TestStyle::Rattle, _) => 'A', (TestStyle::Bats, _) => 'b', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T', _ => '?' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }

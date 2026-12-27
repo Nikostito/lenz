@@ -1,12 +1,12 @@
 //! Projects of different languages: what Lenz says in one of a single language, and how two languages run side by side.
 
 use super::*;
-use super::{blood_tests, go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, rust_debug, test_runs::{provider, provider_env}};
+use super::{blood_tests, rattle_tests, go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, rust_debug, test_runs::{provider, provider_env}};
 use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCommand, DebugTab, DialogButton, DialogCommand, On, RunScope}};
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 9] = [
+const WORDS: [(&str, &[&str]); 10] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
@@ -16,6 +16,7 @@ const WORDS: [(&str, &[&str]); 9] = [
     ("C, C++", &["C++", "CMake", "cmake", "ctest", "CTest", "GoogleTest", "Catch2", "LLDB", "lldb", ".cpp"]),
     ("Blood", &["Blood", "blood"]),
     ("Shell", &["Bats", "bats", "Shell script", "shell script"]),
+    ("Rattle", &["Rattle", "rattle", "Bazel", "bazel", ".rt"]),
 ];
 
 /// Whether `text` has `word`, which is part of another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`, `go test` in
@@ -339,6 +340,20 @@ fn a_blood_project_says_nothing_of_the_others() {
         }
     }
     all.only(&s, "Blood", "LLDB");
+}
+
+#[test]
+fn a_rattle_project_says_nothing_of_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = rattle_tests::rattle_project(&root);
+    // The project's own file of another language.
+    std::fs::remove_file(root.join("x.rs")).unwrap();
+    s.rescan();
+    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    let mut all = Said::project(&mut s, &root.join("cart/README.md"), [&root.join("cart/src/main.rt"), &root.join("cart/src/total.rt")]);
+    for debug in [true, false] { for name in ["Tests", "Cart"] { s.dispatch(Command::Launch { name: name.into(), debug }); wait(&mut s, "its end", |s| !s.state().test_results().running()); all.0.push(said(&s).to_owned()); } }
+    all.only(&s, "Rattle", "no debugger can stop in them");
 }
 
 /// A Rust workspace and a front end whose `dev` is Vite's.

@@ -84,7 +84,7 @@ get these lines. Take the first one that the tool allows:
 1. **A reporter that the run loads.** Best: it has each test's place, both values of a comparison and every line as it
    happens. pytest, RSpec, Minitest, Vitest, Jest, Node and Bats take one from a variable or an option. unittest has no such way, so
    `sitecustomize.py` loads `lenz_unittest.py` as Python starts.
-2. **The text it prints.** Go and Rust: `Plan.tap` names the reader, which gets the run's own output. Take care that a line which a test
+2. **The text it prints.** Go, Rust and Rattle: `Plan.tap` names the reader, which gets the run's own output. Take care that a line which a test
    prints cannot pass for a result.
 3. **A file it writes.** Java, Bun and Blood: also a `Tap`, which looks for the file.
 

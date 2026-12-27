@@ -13,6 +13,7 @@ mod go_debug;
 mod python_debug;
 #[cfg(target_os = "linux")]
 mod blood_tests;
+mod rattle_tests;
 mod languages;
 #[cfg(unix)]
 mod run_debug;

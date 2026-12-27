@@ -47,6 +47,8 @@ mod run_debug;
 #[cfg(unix)]
 #[path = "input_tests/blood.rs"]
 mod blood;
+#[path = "input_tests/rattle.rs"]
+mod rattle;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[path = "input_tests/run_tools.rs"]
 pub(crate) mod run_tools;

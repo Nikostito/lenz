@@ -1,7 +1,7 @@
 # Running tests
 
 Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
-[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), [C++'s](#c-and-c), [Blood's](#blood), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
+[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), [C++'s](#c-and-c), [Blood's](#blood), [Rattle's](#rattle), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
 
@@ -31,7 +31,7 @@ a test file runs whole, a source file runs its test, as Go to Test finds it, and
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
 Lenz recognises (the other languages' are below: [Go](#go), [Python](#python), [Java](#java), [Kotlin](#kotlin), [JavaScript and
-TypeScript](#javascript-and-typescript), [Rust](#rust), [C++](#c-and-c), [Blood](#blood), [shell scripts](#shell-scripts)):
+TypeScript](#javascript-and-typescript), [Rust](#rust), [C++](#c-and-c), [Blood](#blood), [Rattle](#rattle), [shell scripts](#shell-scripts)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
   `example` / `scenario` / `its` examples, with their `x` and `f` forms. `shared_examples` bodies get no control.
@@ -84,7 +84,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test`, `blood test` or C++ Tests or Bats is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun, `cargo test`, `blood test`, Rattle, C++ Tests or Bats is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
@@ -504,6 +504,24 @@ Lenz runs shell scripts' tests with **[Bats](https://bats-core.readthedocs.io)**
 
 [Create Test](README.md) proposes `test/cart.bats` for `bin/cart.sh`, or the folder that has the project's other tests. Its first test is
 skipped until you write it.
+
+## Rattle
+
+Lenz runs Rattle's tests with **`bazel test`**. Every `.rt` file has a control beside each `#[test]` function and the modules
+they stand in.
+
+- **A control runs the whole target.** A `rattle_test` takes no name of a test, so each control of a file starts every `rattle_test` of
+  its Bazel package: `bazel test //shop:shop_test`.
+- Lenz adds `--test_output=all`, which has Bazel print what `rattle_test` says of each test, and reads the results there. If you
+  choose another `--test_output` among a configuration's options, results may be missing.
+- A failure says why as Rattle does (`panicked`, `returned an error`, `timed out`), with what the test printed. Rattle does not say
+  the two values of an assertion, so there is no Show Test Difference.
+- A target that does not build, a failed proof for example, is one error at its rule in `BUILD.bazel`; the tab says why.
+- The buttons take `bazel` from the `PATH` that Lenz was started with.
+- Tests in a `.rs` file of a Rattle crate have results, but no control that runs them with Bazel. Create Test writes none.
+- Tests have no debugger ([why](debugging.md#rattle)).
+
+This was not tried with Rattle itself, only with [a stand-in for Bazel](debugging.md#rattle).
 
 ## Limits
 

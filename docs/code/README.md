@@ -345,7 +345,7 @@ actions give the same reason in both adapters. The one copy outside the project 
 record (the draft and the last saved text, as for any file), kept in Lenz Code's recovery folder (0700) as a 0600 file
 until it is saved or discarded. Project text search and Find read the file within the session like any other.
 
-Enter in code (Rust, C, C++, Go, Zig, Java, Kotlin, C#, Python, Ruby, PHP, Lua, Blood, shell, JavaScript, TypeScript, CSS,
+Enter in code (Rust, C, C++, Go, Zig, Java, Kotlin, C#, Python, Ruby, PHP, Lua, Blood, Rattle, shell, JavaScript, TypeScript, CSS,
 JSON and SQL) indents the new line as its block calls for: one step deeper after a line that opens a block (an opening
 bracket last; Python's `:`; Ruby's `def`, `class`, `module`, `if`, `else`, `when`, `rescue`, `do |x|`, `{ |x|`; Lua's
 and shell's `then` and `do`), one step out after Python's `return`, `pass`, `break`, `continue` and `raise`, and between

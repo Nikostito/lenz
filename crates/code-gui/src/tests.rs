@@ -19,6 +19,7 @@ mod test_runs;
 mod run_debug;
 #[cfg(unix)]
 mod blood;
+mod rattle;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod run_tools;
 mod explorer;
