@@ -1,22 +1,24 @@
 //! Projects of different languages: what Lenz says in one of a single language, and how two languages run side by side.
 
 use super::*;
-use super::{go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, test_runs::provider_env};
+use super::{go_debug::{self, Delve}, go_tests::open_go, java_debug, js_debug, python_debug::{self, Debugpy}, run_debug::{self, at, choices, run_tabs, said, wait}, rust_debug, test_runs::{provider, provider_env}};
 use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCommand, DebugTab, DialogButton, DialogCommand, On, RunScope}};
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 5] = [
+const WORDS: [(&str, &[&str]); 6] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
     ("Java", &["Java", "java", "JDT", "JDK", "Maven", "mvn", "pom.xml", "Gradle", "gradle", "JUnit", "Spring"]),
     ("JavaScript", &["JavaScript", "TypeScript", "Node", "node ", "npm", "package.json", "Vitest", "Jest", "Bun", "js-debug"]),
+    ("Rust", &["Rust", "rust", "Cargo", "cargo", "LLDB", "lldb", ".rs"]),
 ];
 
-/// Whether `text` has `word`, which begins another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`.
+/// Whether `text` has `word`, which is part of another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`, `go test` in
+/// `cargo test`.
 fn names(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| !["Java", "java", "Bun"].contains(&word) || !text[at + word.len()..].starts_with(char::is_alphabetic))
+    text.match_indices(word).any(|(at, _)| !text[..at].ends_with("car") && (!["Java", "java", "Bun"].contains(&word) || !text[at + word.len()..].starts_with(char::is_alphabetic)))
 }
 
 /// All that Lenz says on the way through a project.
@@ -242,6 +244,101 @@ fn a_javascript_project_says_nothing_of_the_others() {
     all.only(&s, "JavaScript", "js-debug");
 }
 
+#[test]
+fn a_rust_project_says_nothing_of_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = rust_debug::debug_project(&root);
+    std::fs::write(root.join("shop/README.md"), "# Shop\n").unwrap();
+    let (main, cart) = (root.join("shop/crates/web/src/main.rs"), root.join("shop/crates/store/src/cart.rs"));
+    let mut all = Said::project(&mut s, &root.join("shop/README.md"), [&main, &cart]);
+    let lldb = Debugpy::serve(&root);
+    rust_debug::debug(&mut s, &root);
+    all.window(&mut s);
+    rust_debug::built(&root, "0");
+    wait(&mut s, "the program", |s| s.state().debug().is_some_and(|d| *d.debugger.status() == debug_core::Status::Running));
+    all.window(&mut s);
+    lldb.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+    wait(&mut s, "the stop", |s| s.state().debug_headline().is_some_and(|(title, _)| title.starts_with("Paused")));
+    all.window(&mut s);
+    lldb.exits(1);
+    wait(&mut s, "its end", go_debug::over);
+    all.window(&mut s);
+    python_debug::all_go(&mut s, &root);
+    // What is refused: several test programs, a library's file, a file of no package, no LLDB, no Cargo.
+    s.dispatch(Command::Launch { name: "all".into(), debug: true });
+    all.0.push(said(&s).to_owned());
+    std::fs::remove_file(root.join("tools/lldb-dap")).unwrap();
+    s.dispatch(Command::Launch { name: "web".into(), debug: true });
+    all.0.push(said(&s).to_owned());
+    let none = root.join("none");
+    provider_env(&mut s, &root, "rust-analyzer", json!({"PATH": none, "HOME": none, "CARGO_HOME": none}));
+    for file in [&main, &cart, &root.join("x.rs"), &root.join("shop/crates/store/tests/api.rs")] {
+        open_go(&mut s, file);
+        for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::RunTests(RunScope::File)); all.0.push(said(&s).to_owned()); }
+    }
+    all.only(&s, "Rust", "LLDB");
+}
+
+/// A Rust workspace and a front end whose `dev` is Vite's.
+#[test]
+fn a_rust_service_and_its_front_end_side_by_side() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    // Each debugger's stand-in has a folder of its own for what it is asked and says.
+    let (node, lldb) = (root.join("tools/web"), root.join("tools/api"));
+    for folder in [&node, &lldb] { std::fs::create_dir_all(folder).unwrap() }
+    for tool in ["node", "npm"] { python_debug::stands_in(&node, &root.join("tools").join(tool), "--cwd=*|*/lenz-*-debug.*js", "*") }
+    python_debug::stands_in(&lldb, &root.join("tools/lldb-dap"), "''", "--comm-file");
+    rust_debug::stands_for_cargo(&root);
+    for (file, text) in [("starts", "shop"), ("built", "0"), ("tools/dapDebugServer.js", "")] { std::fs::write(root.join(file), text).unwrap() }
+    let run = "[[configuration]]\nname = \"Api\"\nkind = \"cargo\"\ncwd = \"api\"\npackage = \"shop\"\n
+[[configuration]]\nname = \"Web\"\nkind = \"package-script\"\ncwd = \"web\"\nscript = \"dev\"\n
+[[configuration]]\nname = \"Both\"\nkind = \"compound\"\nconfigurations = [\"Api\", \"Web\"]\n";
+    let mut s = project_with(&root, &[("x.rs", "fn x() {}\n"), (".gitignore", "tools\n"), (crate::run_config::FILE, run), ("api/Cargo.toml", "[workspace]\nmembers = [\"shop\"]\n"),
+        ("api/shop/Cargo.toml", "[package]\nname = \"shop\"\n"), ("api/shop/src/main.rs", "fn main() {\n    let port = 80;\n    println!(\"{port}\");\n}\n"),
+        ("web/package.json", "{\"scripts\": {\"dev\": \"vite\"}}"), ("web/vite.config.ts", "import { defineConfig } from 'vite';\n\nconst port = 5173;\nexport default defineConfig({ server: { port } });\n")], "x.rs");
+    let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
+    for id in ["rust-analyzer", "typescript-language-server"] { provider_env(&mut s, &root, id, json!({"PATH": path})) }
+    provider(&mut s, &root, "typescript-language-server", "debugger", json!(root.join("tools/dapDebugServer.js")));
+    wait(&mut s, "the programs", |s| s.state().runs.has("web: dev") && s.state().runs.has("api: shop"));
+    let listed: Vec<String> = choices(&mut s, Scope::Configurations).into_iter().map(|r| r.label).collect();
+    for name in ["Api", "Web", "Both", "api: shop", "api: cargo test", "web: dev"] { assert!(listed.iter().any(|l| l == name), "{name}: {listed:?}") }
+    s.dispatch(Command::CloseSearchEverywhere);
+    let (config, main) = (root.join("web/vite.config.ts"), root.join("api/shop/src/main.rs"));
+    for (file, line) in [(&config, 2), (&main, 1)] {
+        open_go(&mut s, file);
+        s.dispatch(Command::ToggleBreakpoint { line: Some(line) });
+    }
+
+    // One command starts both, and one stops both.
+    s.dispatch(Command::Launch { name: "Both".into(), debug: false });
+    wait(&mut s, "both", |s| run_tabs(s).len() == 2);
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2 && !s.terminal_awaiting(t.0)));
+
+    // Debugged, each has its own debugger with its own breakpoints.
+    let (js, rust) = (Debugpy::serve(&node), Debugpy::serve(&lldb));
+    s.dispatch(Command::Launch { name: "Both".into(), debug: true });
+    let titled = |s: &Session, title: &str| s.state().debug_sessions().iter().filter(|r| r.title.starts_with(title)).count();
+    wait(&mut s, "both run", |s| titled(s, "Running") == 2);
+    js.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+    rust.event("stopped", json!({"reason": "breakpoint", "threadId": 1}));
+    wait(&mut s, "both paused", |s| titled(s, "Paused") == 2);
+    let sent = |a: &Debugpy| a.asked("setBreakpoints").iter().map(|a| a["source"]["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!((sent(&js), sent(&rust)), (vec![config.to_string_lossy().into_owned()], vec![main.to_string_lossy().into_owned()]));
+
+    // The picker shows each where it is, and Stop on the compound ends both.
+    for (label, id) in s.state().debug_sessions().into_iter().map(|r| (r.label, r.id)).collect::<Vec<_>>() {
+        s.dispatch(Command::Debug(DebugCommand::ShowSession(id)));
+        let (file, line) = if label == "Web" { (&config, 3) } else { (&main, 2) };
+        wait(&mut s, &label, |s| at(s, file, line));
+    }
+    s.dispatch(Command::StopLaunch(On::Chosen));
+    wait(&mut s, "both ends", |s| run_tabs(s).iter().all(|t| !t.2) && s.state().debug_sessions().iter().all(|r| r.running.is_none()));
+    js_debug::all_gone(&mut s, &root);
+}
+
 /// A Rails backend and a front end whose `dev` is Vite's.
 #[test]
 fn a_rails_app_and_its_front_end_side_by_side() {
@@ -259,7 +356,8 @@ fn a_rails_app_and_its_front_end_side_by_side() {
     let web = format!("{}\n[[configuration]]\nname = \"Web\"\nkind = \"package-script\"\ncwd = \"web\"\nscript = \"dev\"\n{path}\n\n[[configuration]]\nname = \"Both\"\nkind = \"compound\"\nconfigurations = [\"Web\", \"A\"]\n", std::fs::read_to_string(&run).unwrap());
     std::fs::write(&run, web).unwrap();
     s.rescan();
-    wait(&mut s, "the programs", |s| s.state().runs.has("web: dev"));
+    // The first search can have read the file as it was before.
+    wait(&mut s, "the programs", |s| s.state().runs.has("web: dev") && s.state().runs.has("Both"));
     let listed: Vec<String> = choices(&mut s, Scope::Configurations).into_iter().map(|r| r.label).collect();
     for name in ["A", "Web", "Both", "web: dev"] { assert!(listed.iter().any(|l| l == name), "{name}: {listed:?}") }
     s.dispatch(Command::CloseSearchEverywhere);

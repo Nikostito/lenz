@@ -56,6 +56,16 @@ pub enum Way {
         /// Told to end the program, it does. Else Lenz ends what runs in the tab.
         ends: bool,
     },
+    /// The program's own tool builds and starts it in its tab. A script of Lenz's holds it there until the adapter, which
+    /// Lenz starts then, asks for it.
+    Held {
+        /// Puts this script before the program that the plan builds.
+        hold: fn(&mut Plan, &Path) -> Result<(), String>,
+        /// As above; what it is told has no `program` yet.
+        begin: fn(&Plan, &Aid) -> Result<Begin, String>,
+        /// Why the script never had a program, though the plan ended well.
+        none: &'static str,
+    },
     /// The language's server holds the debugger. Once that is ready, the program starts and connects to it by itself.
     LanguageServer {
         /// Makes the plan's program connect to this port of the computer.
@@ -65,7 +75,7 @@ pub enum Way {
 
 /// What an adapter's start can use of Lenz's.
 pub struct Aid<'a> {
-    /// This session's own folder, which only the user can open: for sockets. It goes with the session.
+    /// This session's own folder, which only the user can open: for sockets and pipes. It goes with the session.
     pub folder: &'a Path,
     /// Where Lenz keeps the scripts it ships.
     pub cache: &'a Path,
@@ -95,7 +105,7 @@ impl std::fmt::Debug for Debugger {
 
 impl Debugger {
     /// Whether it ends its program when it is told to.
-    pub fn ends(&self) -> bool { matches!(self.way, Way::Server { .. } | Way::Adapter { ends: true, .. }) }
+    pub fn ends(&self) -> bool { matches!(self.way, Way::Server { .. } | Way::Adapter { ends: true, .. } | Way::Held { .. }) }
 
     /// Whether it reads files of `language`.
     fn speaks(&self, language: Option<Language>) -> bool {
@@ -125,10 +135,7 @@ pub fn debugged(language: Option<Language>) -> bool {
 /// The debugger that stops in `path`, a file of `language` (its name's when `None`), or why none does.
 pub fn for_file(path: &Path, language: Option<Language>) -> Result<&'static Debugger, &'static str> {
     let language = language.or_else(|| highlight::detect(path, ""));
-    all().find(|d| d.speaks(language) || d.template(path)).ok_or(match language {
-        Some(Language::Rust) => "Lenz has no debugger for Rust yet",
-        _ => "Lenz has no debugger for this kind of file",
-    })
+    all().find(|d| d.speaks(language) || d.template(path)).ok_or("Lenz has no debugger for this kind of file")
 }
 
 /// Why no debugger is sent the breakpoints of `path`, if none is.
@@ -219,7 +226,7 @@ mod tests {
         assert_eq!(named("a.py"), Ok("debugpy"));
         assert_eq!(named("A.java"), Ok("java"));
         for p in ["a.js", "a.ts", "a.tsx"] { assert_eq!(named(p), Ok("js-debug"), "{p}") }
-        assert_eq!(named("a.rs"), Err("Lenz has no debugger for Rust yet"));
+        assert_eq!(named("a.rs"), Ok("lldb-dap"));
         for p in ["README.md", "notes.txt", "bin/worker"] { assert_eq!(named(p), Err("Lenz has no debugger for this kind of file"), "{p}") }
     }
 
@@ -231,7 +238,7 @@ mod tests {
         for p in ["app/x.rb", "bin/worker", "show.html.erb", "go.mod"] { assert!(!go::DLV.takes(Path::new(p)), "{p}") }
         assert!(python::DEBUGPY.takes(Path::new("main.py")) && !python::DEBUGPY.takes(Path::new("bin/worker")));
         assert!(java::JAVA_DEBUG.takes(Path::new("Main.java")) && !java::JAVA_DEBUG.takes(Path::new("pom.xml")));
-        assert_eq!(unused(Path::new("main.rs")), Some("Lenz has no debugger for Rust yet"));
+        assert_eq!(unused(Path::new("main.c")), Some("Lenz has no debugger for this kind of file"));
     }
 
     #[test]

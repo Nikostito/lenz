@@ -7077,9 +7077,8 @@ fn branch_of(v: &ReaderView) -> Option<String> {
     v.session().branch_label()
 }
 fn type_text(v: &mut VisualTestContext, text: &str) {
-    for c in text.chars() {
-        v.simulate_keystrokes(&c.to_string());
-    }
+    // A blank stands between two keys there.
+    for c in text.chars() { v.simulate_keystrokes(&if c == ' ' { "space".to_owned() } else { c.to_string() }) }
 }
 
 #[gpui::test]

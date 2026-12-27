@@ -93,6 +93,16 @@ impl Debugpy {
                     "launch" => {
                         launch = m.clone();
                         let a = &m["arguments"];
+                        if root.join("refuses").exists() {
+                            say(json!({"type": "response", "request_seq": m["seq"], "command": "launch", "success": false, "message": std::fs::read_to_string(root.join("refuses")).unwrap()}));
+                            continue;
+                        }
+                        // LLDB's: its launcher, before the program that is built already.
+                        if !a["initCommands"].is_null() {
+                            let args = [json!(root.join("tools/lldb-dap")), "--comm-file".into(), "/a b/it's".into(), "--launch-target".into(), a["program"].clone()];
+                            say(json!({"type": "request", "command": "runInTerminal", "arguments": {"kind": "integrated", "args": args, "cwd": a["cwd"]}}));
+                            continue;
+                        }
                         // js-debug's and Bun's: the command as it is, with a variable and without another.
                         if a["python"].is_null() {
                             let args: Vec<Value> = if a["args"].is_null() { std::iter::once(a["runtimeExecutable"].clone()).chain(a["runtimeArgs"].as_array().unwrap().clone()).collect() } else { a["args"].as_array().unwrap().clone() };

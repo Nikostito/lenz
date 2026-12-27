@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
+use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_report::{GoTap, Tap}, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
 use lenz_content::highlight::{Language, go_test_prefix};
 use serde_json::json;
@@ -20,7 +20,7 @@ pub static GROUP: Group = Group {
     offers,
     open_file,
     runner: None,
-    new_test: Some(&NEW_TESTS),
+    new_test: Some(Made::File(&NEW_TESTS)),
     tool: Some(Tool { program: "go", provider: "gopls", own: None }),
     debugger: Some(&DLV),
 };
@@ -66,7 +66,7 @@ pub static DLV: Debugger = Debugger {
         update: "update it (go install github.com/go-delve/delve/cmd/dlv@latest)",
         threads: "it is running",
         terminal: false,
-        no_errors: None, one_thread: false, exit_code: true,
+        no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Go],
     templates: &[],

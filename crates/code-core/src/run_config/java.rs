@@ -6,7 +6,7 @@ use std::{collections::{HashSet, VecDeque}, ffi::{OsStr, OsString}, path::{Path,
 use lenz_content::{highlight::Language, open::shell_word};
 use serde_json::json;
 
-use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, Part, Place, Source, Tests, args}, head, quote_arg};
+use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_scaffold::NewTest, test_report::{JavaResults, JavaTap, Tap}, test_run::{Jvm, Plan, Selector, Target}};
 use builds::{Build, Tool};
 
@@ -18,12 +18,12 @@ pub static GROUP: Group = Group {
     manifests: builds::MANIFESTS,
     file: |path| path.ends_with(".java"),
     test_path: test_file,
-    new_test: Some(&NewTests {
+    new_test: Some(Made::File(&NewTests {
         named: |path| surefire_runs(path),
         refusal: "A Java test's name is …Test.java, …Tests.java, …TestCase.java or Test….java",
         propose: new_test,
         placed: Some(placed),
-    }),
+    })),
     offers,
     open_file,
     runner: None,
@@ -46,7 +46,7 @@ pub static JAVA_DEBUG: Debugger = Debugger {
         update: "install version 0.53.1 with Install Language Server…",
         threads: "it is running",
         terminal: false,
-        no_errors: None, one_thread: true, exit_code: false,
+        no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Java],
     templates: &[],
@@ -802,7 +802,7 @@ pub(crate) mod tests {
     }
 
     fn proposed(root: &Path, rel: &str, text: &str) -> Option<(String, String)> {
-        let new = (GROUP.new_test?.propose)(&Source { root, rel, text, files: &[] })?;
+        let new = (GROUP.new_test?.file()?.propose)(&Source { root, rel, text, files: &[] })?;
         assert_eq!(&new.text[new.caret..], "\n    }\n}\n");
         Some((new.path, new.text[..new.caret].to_owned()))
     }
@@ -829,7 +829,7 @@ pub(crate) mod tests {
             assert_eq!(proposed(root, rel, text), Some((path.to_owned(), made)), "{rel}");
         }
         for rel in ["m/core/src/main/java/shop/package-info.java", "m/core/src/main/java/module-info.java", "m/core/src/test/java/shop/Helper.java", "x/CartTest.java", "x/cart.kt"] { assert_eq!(proposed(root, rel, source), None, "{rel}") }
-        let named = GROUP.new_test.unwrap().named;
+        let named = GROUP.new_test.unwrap().file().unwrap().named;
         for (path, ok) in [("a/CartTest.java", true), ("CartTests.java", true), ("CartTestCase.java", true), ("TestCart.java", true), ("CartIT.java", false), ("Cart.java", false), ("a/CartTest.kt", false)] { assert_eq!(named(path), ok, "{path}") }
     }
 
@@ -843,7 +843,7 @@ pub(crate) mod tests {
         for tool in ["m", "g"] {
             let rel = format!("{tool}/core/src/main/java/shop/Cart.java");
             let text = std::fs::read_to_string(root.join(&rel)).unwrap();
-            let new = (GROUP.new_test.unwrap().propose)(&Source { root, rel: &rel, text: &text, files: &[] }).unwrap();
+            let new = (GROUP.new_test.unwrap().file().unwrap().propose)(&Source { root, rel: &rel, text: &text, files: &[] }).unwrap();
             put(root, &new.path, &new.text);
             let p = test_plan(&[Target::whole(root.join(&new.path), &JUNIT)], &root.join(tool), &Env::default()).unwrap();
             let out = std::process::Command::new(&p.program).args(&p.args).current_dir(&p.cwd).output().unwrap();

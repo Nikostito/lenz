@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Aid, Begin, Configuration, Debugger, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use super::{Aid, Begin, Configuration, Debugger, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_run::{Plan, Report, Selector, Target}, test_scaffold::NewTest};
 use lenz_content::highlight::Language;
 use serde_json::json;
@@ -19,7 +19,7 @@ pub static GROUP: Group = Group {
     offers,
     open_file,
     runner: None,
-    new_test: Some(&NewTests { named: collected, refusal: "A Python test's name is test_….py or …_test.py", propose: new_test, placed: None }),
+    new_test: Some(Made::File(&NewTests { named: collected, refusal: "A Python test's name is test_….py or …_test.py", propose: new_test, placed: None })),
     tool: Some(Tool { program: "python3", provider: "pyright", own: Some(crate::semantics::python::interpreter) }),
     debugger: Some(&DEBUGPY),
 };
@@ -45,7 +45,7 @@ pub static DEBUGPY: Debugger = Debugger {
         threads: "it is running",
         terminal: true,
         // How programs, tests and tasks end that did not fail.
-        no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true,
+        no_errors: Some(&["SystemExit", "Skipped", "SkipTest", "XFailed", "CancelledError"]), one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
     languages: &[Language::Python],
     templates: &[],
@@ -628,7 +628,7 @@ mod tests {
     /// Where the test of `rel` goes among these files, and what it holds up to the caret.
     fn proposed(rel: &str, files: &[&str]) -> Option<(String, String)> {
         let files: Vec<std::sync::Arc<str>> = files.iter().chain([&rel]).map(|f| (*f).into()).collect();
-        let new = (GROUP.new_test?.propose)(&Source { root: Path::new("/none"), rel, text: "", files: &files })?;
+        let new = (GROUP.new_test?.file()?.propose)(&Source { root: Path::new("/none"), rel, text: "", files: &files })?;
         assert_eq!(&new.text[new.caret..], "\n    pass\n");
         Some((new.path, new.text[..new.caret].to_owned()))
     }
@@ -676,7 +676,7 @@ mod tests {
             for file in files { put(d.path(), file, "") }
             put(d.path(), "pytest.ini", "[pytest]\npythonpath = src\n");
             let listed: Vec<std::sync::Arc<str>> = files.iter().map(|f| (*f).into()).collect();
-            let new = (GROUP.new_test.unwrap().propose)(&Source { root: d.path(), rel: files[0], text: "", files: &listed }).unwrap();
+            let new = (GROUP.new_test.unwrap().file().unwrap().propose)(&Source { root: d.path(), rel: files[0], text: "", files: &listed }).unwrap();
             put(d.path(), &new.path, &new.text);
             let out = std::process::Command::new(&python).args(["-m", "pytest", "-p", "no:cacheprovider", &new.path]).current_dir(d.path()).output().unwrap();
             assert!(out.status.success(), "{}: {}", new.path, String::from_utf8_lossy(&out.stdout));

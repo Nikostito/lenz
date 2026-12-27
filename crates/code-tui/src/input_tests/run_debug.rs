@@ -301,6 +301,87 @@ fn the_java_forms_are_filled_by_mouse_and_by_keys() {
         [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
 }
 
+/// A Cargo workspace whose program `Shop` Cargo builds until the file `built` is there, open. Its debugger says nothing.
+#[cfg(target_os = "linux")]
+fn rust_project(dir: &Path) -> (App, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    for sub in [".lenz", "tools", "shop/src/bin", "shop/tests", "store/src"] { std::fs::create_dir_all(dir.join(sub)).unwrap() }
+    let dir = dir.canonicalize().unwrap();
+    let at = dir.display();
+    let run = format!("[[configuration]]\nname = \"Shop\"\nkind = \"cargo\"\npackage = \"shop\"\nenv = {{ PATH = \"{at}/tools:/usr/bin:/bin\" }}\n");
+    let cargo = format!("#!/bin/sh\necho '   Compiling shop v0.1.0'\nuntil [ -e '{at}/built' ]; do sleep 0.02; done\n");
+    for (file, text) in [("Cargo.toml", "[workspace]\nmembers = [\"shop\", \"store\"]\n"), ("shop/Cargo.toml", "[package]\nname = \"shop\"\n"), ("store/Cargo.toml", "[package]\nname = \"store\"\n"), ("shop/src/main.rs", "fn main() {\n    let (cart, total) = load();\n    println!(\"{cart:?} {total}\"); // both\n}\n"),
+        ("shop/src/bin/seed.rs", "fn main() {}\n"), ("shop/tests/api.rs", "#[test]\nfn lists() {}\n"), ("store/src/lib.rs", ""), (".gitignore", "tools\nbuilt\n"), (".lenz/run.toml", &run), ("tools/cargo", &cargo), ("tools/lldb-dap", "#!/bin/sh\nexec cat > /dev/null\n")] { std::fs::write(dir.join(file), text).unwrap() }
+    for tool in ["cargo", "lldb-dap"] { std::fs::set_permissions(dir.join("tools").join(tool), std::fs::Permissions::from_mode(0o755)).unwrap() }
+    let path = dir.join("shop/src/main.rs");
+    let mut a = app(&dir);
+    a.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut a, |a| a.session.state().run_selected() == Some("Shop") && a.session.state().current_source().is_some_and(|d| d.source() == path));
+    (a, path)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_under_debug_is_seen() {
+    use code_core::terminal::Panel;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = rust_project(dir.path());
+    draw_screen(&mut a, 140, 30);
+    let cell = |a: &App, id: CommandId| a.layout.controls.iter().find(|(i, r)| *i == id && r.y == 0).map(|(_, r)| *r);
+    let debug = cell(&a, CommandId::DebugSelectedConfiguration).unwrap();
+    click(&mut a, debug.x + 1, debug.y);
+    settle(&mut a, |a| a.session.state().debug_headline().is_some_and(|h| h.0 == "Waiting for the build") && a.session.state().terminal().view(Panel::Run).tabs().count() == 1);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("Waiting for the build"), "{screen}");
+    for step in [CommandId::StepOver, CommandId::StepInto, CommandId::StepOut, CommandId::Resume, CommandId::Pause] { assert!(a.session.disabled(step).is_some(), "{step:?}") }
+    for (w, h) in [(40, 12), (12, 5), (1, 1), (140, 30)] { draw_screen(&mut a, w, h); }
+    let stop = cell(&a, CommandId::StopLaunch).expect("Stop is on");
+    click(&mut a, stop.x + 1, stop.y);
+    settle(&mut a, |a| a.session.state().debug_headline().is_some_and(|h| h.0 == "Ended") && !runs(a, "Shop"));
+    // The stop after a build shows Rust's own words beside its line and in its rows.
+    a.session.debug_stop_for_tests(&path, 3);
+    let screen = draw_screen(&mut a, 180, 30);
+    assert!(screen.contains("cart = {items:size=1}  total = 2"), "beside the line: {screen}");
+    assert!(screen.contains("cart = {&Cart} {items:size=1}") && screen.contains("stock = {HashMap<String, u32>} size=1") && !screen.contains("{u32} 2"), "{screen}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_rust_forms_are_filled_by_mouse_and_by_keys() {
+    use code_core::session::{DialogButton, DialogCommand};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = rust_project(dir.path());
+    a.run(CommandId::EditRunConfigurations);
+    let dialog = |a: &App| { let d = a.session.state().run_dialog().unwrap(); (d.fields().iter().find_map(|f| f.error), d.disabled(DialogButton::Ok).is_some()) };
+    let choices = a.session.state().run_dialog().unwrap().choices();
+    let rust = choices.iter().position(|c| c.heading == Some("Rust")).expect("its heading");
+    assert_eq!(choices[rust..].iter().take(2).map(|c| c.label()).collect::<Vec<_>>(), ["Cargo", "cargo test"]);
+    // Each field's own names are there to choose from.
+    let pickers: [&[(&str, &[&str], &str)]; 2] = [&[("bin", &["shop", "seed"], "seed"), ("package", &["shop", "store"], "shop")], &[("package", &["shop", "store"], "shop"), ("target", &["lib", "bin shop", "bin seed", "test api"], "test api")]];
+    for (i, name) in ["Seed", "Api"].into_iter().enumerate() {
+        key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
+        for _ in 0..rust + i { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+        let screen = draw_screen(&mut a, 60, 20);
+        assert!(screen.contains(&choices[rust + i].label()), "in view in a narrow terminal: {screen}");
+        key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        a.handle(Event::Paste(name.into()));
+        assert_eq!(dialog(&a), (None, false), "{name}: nothing is needed");
+        for (field, names, choose) in pickers[i] {
+            a.dispatch(Command::RunDialog(DialogCommand::OpenPicker(field)));
+            let shown: Vec<String> = a.session.state().run_dialog().unwrap().picker.iter().flat_map(|p| p.shown()).map(|o| o.label).collect();
+            assert_eq!(shown, *names, "{name} {field}");
+            let screen = draw_screen(&mut a, 120, 40);
+            assert!(names.iter().all(|n| screen.contains(n)), "{screen}");
+            a.handle(Event::Paste((*choose).into()));
+            key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(dialog(&a), (None, false), "{name} {field}");
+        }
+    }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    let list = code_core::run_config::read(dir.path()).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| c.detail()).collect::<Vec<_>>(), ["cargo run -p shop", "cargo run -p shop --bin seed", "cargo test -p shop --test api"]);
+}
+
 /// A project with two scripts and a server of its own, open.
 fn js_project(dir: &Path) -> (App, std::path::PathBuf) {
     std::fs::write(dir.join("package.json"), "{\"scripts\": {\"dev\": \"vite\", \"build\": \"vite build\"}}").unwrap();
@@ -633,7 +714,7 @@ fn the_add_menu_scrolls_in_a_low_terminal_and_clicks_take_the_row_they_are_on() 
     click(&mut a, first.x + 1, first.y);
     assert_eq!(kind(&a), Some(choice.kind));
     key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
-    let screen = draw_screen(&mut a, 120, 45);
+    let screen = draw_screen(&mut a, 120, 60);
     assert!(screen.contains("Ruby") && screen.contains("Other"), "{screen}");
     // A heading takes no click.
     let g = &a.layout.run_dialog;

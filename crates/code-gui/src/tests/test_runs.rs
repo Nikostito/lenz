@@ -359,3 +359,20 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     assert_eq!(f.view.read_with(cx, |r, _| r.session().state().terminal().active().map(|t| t.label().to_owned())).as_deref(), Some("RSpec: spec (2 files)"));
     assert!(f.view.read_with(cx, |r, _| r.session().tab_menu().contains(&code_core::session::MenuEntry::Command(CommandId::RunTestsInDirectory))));
 }
+
+/// Where tests stand beside what they test, Create Test asks for no path: it writes into the open file.
+#[gpui::test]
+fn gui_create_test_writes_a_rust_module_into_the_open_file(cx: &mut TestAppContext) {
+    let (f, root) = spec_project(cx);
+    std::fs::create_dir_all(root.join("shop/src")).unwrap();
+    std::fs::write(root.join("shop/Cargo.toml"), "[package]\nname = \"shop\"\n").unwrap();
+    std::fs::write(root.join("shop/src/lib.rs"), "pub fn total() {}\n").unwrap();
+    f.view.update(cx, |v, cx| { v.enable_draft_input_for_test(); v.open(root.join("shop/src/lib.rs"), cx) });
+    settle(cx, &f, |v| active_is("shop/src/lib.rs")(v) && v.session().state().highlights().is_some());
+    let mut v = visual(cx, &f);
+    choose_menu_command(&mut v, &f, CommandId::CreateTest);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()), "no path to ask for");
+    let text = f.view.read_with(&v, |r, _| { let doc = r.session().state().current_source().unwrap(); doc.copy_range(0..doc.len_bytes()).unwrap() });
+    assert_eq!(text, "pub fn total() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn () {\n    }\n}\n");
+    assert_eq!(std::fs::read_to_string(root.join("shop/src/lib.rs")).unwrap(), "pub fn total() {}\n");
+}

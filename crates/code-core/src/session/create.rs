@@ -2,7 +2,7 @@
 //! exists, a created file opens as that file with its own buffer, and the explorer selects what was made.
 use super::*;
 use crate::create::{self, Kind};
-use crate::{run_config, test_scaffold::NewTest};
+use crate::{run_config::{self, Here, Made}, test_scaffold::NewTest};
 use lenz_content::write::WriteOutcome;
 
 impl Session {
@@ -98,6 +98,14 @@ impl Session {
     /// Create Test: write the active file's missing test where its language's tools would put it, with their boilerplate
     /// ([`run_config::NewTests`]), then show and open it. Never replaces an existing file.
     pub(super) fn create_test(&mut self) -> Effect {
+        if self.disabled(CommandId::CreateTest).is_none()
+            && let Some(Made::Here(here)) = self.state.active().and_then(|t| run_config::made(&self.project_relative(&t.source)))
+        {
+            return self.create_test_here(here).unwrap_or_else(|why| {
+                self.state.messages.push(format!("Create Test: {why}"));
+                repaint_effect()
+            });
+        }
         match self.create_test_proposal() {
             Ok((target, _)) => self.create_test_at(&target),
             Err(why) => {
@@ -105,6 +113,41 @@ impl Session {
                 repaint_effect()
             }
         }
+    }
+
+    /// Create Test where tests stand beside what they test: `here`'s text after the open file's last line, as one edit that is
+    /// not saved. A file that has such tests shows them.
+    fn create_test_here(&mut self, here: &Here) -> Result<Effect, &'static str> {
+        let (tab, root) = self.state.active().zip(self.state.project.as_ref().map(|p| p.root())).ok_or("Open the file's project folder first")?;
+        if let Some(why) = (here.refusal)(&tab.source, root) { return Err(why) }
+        let rel = self.project_relative(&tab.source);
+        let view = self.state.view(tab.id).ok_or("No loaded file is open")?;
+        let doc = view.snapshot().clone();
+        let module = tab.tests.as_ref().and_then(|t| t.module(doc.key().version)).ok_or("Lenz cannot see yet whether this file has tests")?;
+        if let Some(line) = module {
+            let effect = self.go_to_line(lenz_content::goto::LineColumn { line: line as u32 + 1, column: None });
+            self.state.messages.push(format!("{rel} has a test module already"));
+            return Ok(effect);
+        }
+        if let Some(why) = self.text_action_disabled(CommandId::Paste) { return Err(why) }
+        let end = doc.len_bytes();
+        // One blank line stands before it.
+        let blank = match doc.line_count() {
+            last if !doc.reader_line_range(last - 1).is_empty() => 2,
+            1 => 0,
+            last => usize::from(!doc.reader_line_range(last - 2).is_empty()),
+        };
+        let newline = view.input_newline();
+        let written = |text: &str| text.replace('\n', newline);
+        let before = newline.repeat(blank);
+        let caret = end + before.len() + written(here.text.get(..here.caret).unwrap_or_default()).len();
+        let edit = crate::text::TextEdit { range: end..end, text: (before + &written(here.text)).into() };
+        let id = tab.id;
+        let effect = self.apply_planned(id, doc.key(), vec![edit], crate::text::EditKind::Replace, Some((vec![Selection { anchor: caret, head: caret }], 0)));
+        if !effect.repaint { return Err("The file changed meanwhile") }
+        if let Some(line) = self.state.source(id).map(|doc| doc.line_of(caret)) { self.bring_into_view(id, line, 0) }
+        self.state.messages.push(format!("Added {} to {rel}. Undo takes it back", here.name));
+        Ok(effect)
     }
 
     /// The test Create Test proposes for the active file: its project-relative path and its text. `Err` says why

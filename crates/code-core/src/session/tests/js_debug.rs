@@ -140,7 +140,7 @@ fn installed(dir: &Path, files: &[(&str, &str)], shown: &str, runners: bool) -> 
 }
 
 /// The commands of the programs that run in the project or have something of it in their command.
-fn programs(root: &Path) -> Vec<String> {
+pub(super) fn programs(root: &Path) -> Vec<String> {
     let real = root.canonicalize().unwrap();
     let own = std::process::id().to_string();
     std::fs::read_dir("/proc").unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n != &*own))
@@ -149,7 +149,7 @@ fn programs(root: &Path) -> Vec<String> {
 }
 
 /// Everything ended: no program, and nothing in the folder of Lenz's sockets.
-fn all_gone(s: &mut Session, root: &Path) {
+pub(super) fn all_gone(s: &mut Session, root: &Path) {
     slow(s, "nothing left", |s| over(s) && programs(root).is_empty());
     let sockets: Vec<_> = s.launches.dir.iter().flat_map(|d| std::fs::read_dir(&d.0).unwrap().flatten()).map(|e| e.path()).collect();
     assert!(sockets.is_empty(), "{sockets:?}");

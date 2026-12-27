@@ -16,6 +16,7 @@ use serde::Deserialize;
 use crate::test_results::Extent;
 
 mod bun;
+pub(crate) mod cargo;
 pub(crate) mod go;
 pub(crate) mod java;
 #[cfg(test)]
@@ -32,6 +33,7 @@ pub enum Tap {
     Go(GoTap),
     Java(JavaTap),
     Bun(BunTap),
+    Cargo(Box<CargoTap>),
 }
 
 /// What reads them.
@@ -40,30 +42,31 @@ pub(crate) enum Tapped {
     Java(Box<java::JavaText>),
     /// Written once, when it is over.
     Bun(BunTap),
+    Cargo(Box<cargo::CargoText>),
 }
 
 impl Tapped {
     pub(crate) fn new(tap: &Tap) -> std::io::Result<Self> {
-        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()) })
+        Ok(match tap { Tap::Go(tap) => Self::Go(Box::new(go::GoText::new(tap)?)), Tap::Java(tap) => Self::Java(Box::new(java::JavaText::new(tap)?)), Tap::Bun(tap) => Self::Bun(tap.clone()), Tap::Cargo(tap) => Self::Cargo(Box::new(cargo::CargoText::new(tap)?)) })
     }
 
     /// The next of what the program printed. An error is the report's: nothing more can be written there.
     pub(crate) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) => Ok(()) }
+        match self { Self::Go(text) => text.read(bytes), Self::Java(text) => { text.printed(); Ok(()) }, Self::Bun(_) => Ok(()), Self::Cargo(text) => text.read(bytes) }
     }
 
     /// When to [`Self::look`] next, from now, if at all.
     pub(crate) fn due(&self) -> Option<std::time::Duration> {
-        match self { Self::Go(_) | Self::Bun(_) => None, Self::Java(text) => text.due() }
+        match self { Self::Go(_) | Self::Bun(_) | Self::Cargo(_) => None, Self::Java(text) => text.due() }
     }
 
     pub(crate) fn look(&mut self) -> std::io::Result<bool> {
-        match self { Self::Go(_) | Self::Bun(_) => Ok(false), Self::Java(text) => text.look() }
+        match self { Self::Go(_) | Self::Bun(_) | Self::Cargo(_) => Ok(false), Self::Java(text) => text.look() }
     }
 
     /// The program ended.
     pub(crate) fn end(&mut self) -> std::io::Result<()> {
-        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end() }
+        match self { Self::Go(text) => text.end(), Self::Java(text) => text.look().map(drop), Self::Bun(tap) => tap.end(), Self::Cargo(text) => text.end() }
     }
 }
 
@@ -78,6 +81,18 @@ pub struct GoTap {
     pub module: String,
     /// The folder of the only package it tests; else each package's results wait for the line that names it.
     pub package: Option<PathBuf>,
+}
+
+/// A run of `cargo test` ([`cargo::CargoText`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CargoTap {
+    pub file: PathBuf,
+    /// The packages it may test.
+    pub workspace: crate::run_config::rust::manifest::Workspace,
+    /// The only package and program it tests, by their places in `workspace`.
+    pub only: Option<(usize, usize)>,
+    /// The test programs keep what the tests print until they end.
+    pub captured: bool,
 }
 
 /// Ruby's reporter and pytest's: the name each is loaded by, and its text.

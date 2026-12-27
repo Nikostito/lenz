@@ -67,6 +67,9 @@ pub fn shown_type<'a>(kind: Option<&'a str>, value: &str) -> Option<Cow<'a, str>
         "NilClass" | "TrueClass" | "FalseClass" | "Integer" | "Float" | "String" | "Symbol" | "int" | "float64" | "string" | "bool" | "str" | "float" | "NoneType" | "boolean" | "double" => true,
         // JavaScript's; Bun calls all that is no such value an object.
         "number" | "undefined" | "bigint" | "symbol" | "object" => true,
+        // Rust's; LLDB knows only the size of a number.
+        "i8" | "i16" | "i32" | "i64" | "i128" | "u8" | "u16" | "u32" | "u64" | "u128" | "f32" | "f64" | "&str" | "()" => true,
+        "char" => value.starts_with('\''),
         "Function" | "function" | "class" => value.starts_with('ƒ') || value.starts_with("class "),
         // js-debug begins with the length: `(2) [1, 2]`.
         "Array" | "list" => value.starts_with('[') || value.strip_prefix('(').and_then(|v| v.split_once(") [")).is_some_and(|(n, _)| is_number(n)),
@@ -178,6 +181,12 @@ mod tests {
         for (kind, value) in [("User", "{name: 'Ada'}"), ("Array", "(none)"), ("Object", "null")] { assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind), "{value}") }
         let p = &lenz_content::theme::DARCULA;
         assert_eq!((value_color("undefined", p), value_color("'tea'", p), value_color("2", p), value_color("ƒ f()", p)), (Some(p.syntax.keyword), Some(p.syntax.string), Some(p.syntax.number), None));
+    }
+
+    #[test]
+    fn a_rust_value_shows_its_type_only_when_it_does_not_say_it() {
+        for (kind, value) in [("i32", "2"), ("u8", "2"), ("f64", "3.5"), ("bool", "true"), ("String", "\"tea\""), ("&str", "\"tea\""), ("char", "'x'"), ("()", "")] { assert_eq!(shown_type(Some(kind), value), None, "{kind} {value}") }
+        for (kind, value) in [("Vec<Item>", "size=1"), ("&Cart", "{items:size=1}"), ("Option<String>", "None"), ("Kind", "Sized{width:2}")] { assert_eq!(shown_type(Some(kind), value).as_deref(), Some(kind), "{value}") }
     }
 
     #[test]

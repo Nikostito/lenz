@@ -189,7 +189,8 @@ _Avoid_: kind (that is the file's key), type, runner
 
 **Debugger**:
 The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem, Go's is Delve,
-Python's is debugpy, Java's is java-debug, and JavaScript's is js-debug, or Bun's own where Bun runs the program.
+Python's is debugpy, Java's is java-debug, JavaScript's is js-debug, or Bun's own where Bun runs the program, and Rust's
+is LLDB.
 _Avoid_: adapter (that is a part of one), debug server
 
 **Adapter**:

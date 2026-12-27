@@ -1159,7 +1159,7 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
     let ruby = ["Rails server", "Rails console", "Rake task", "Ruby script", "RSpec", "Minitest"];
     let mut expected = vec![(Some("In this project"), "Rails server · backend".to_owned()), (None, "Rails console · backend".to_owned())];
     let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Go"), "Go program".to_owned()), (None, "go test".to_owned()), (Some("Python"), "Python script or module".to_owned()), (None, "Django server".to_owned()), (None, "pytest".to_owned()), (Some("Java"), "Java application".to_owned()), (None, "Maven".to_owned()), (None, "Gradle".to_owned()), (None, "JUnit".to_owned()),
-        (Some("JavaScript, TypeScript"), "Package script".to_owned()), (None, "Node file".to_owned()), (None, "Vitest".to_owned()), (None, "Jest".to_owned()), (None, "Node tests".to_owned()), (None, "Bun file".to_owned()), (None, "Bun tests".to_owned()), (Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
+        (Some("JavaScript, TypeScript"), "Package script".to_owned()), (None, "Node file".to_owned()), (None, "Vitest".to_owned()), (None, "Jest".to_owned()), (None, "Node tests".to_owned()), (None, "Bun file".to_owned()), (None, "Bun tests".to_owned()), (Some("Rust"), "Cargo".to_owned()), (None, "cargo test".to_owned()), (Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
     expected.extend(all.iter().cloned());
     assert_eq!(shown(&s), expected);
     assert!(dialog(&s).offers_import());
@@ -1198,11 +1198,11 @@ fn a_menu_with_headings_keeps_the_highlighted_row_in_view() {
 #[test]
 fn only_files_a_debugger_reads_take_breakpoints() {
     let d = tempfile::tempdir().unwrap();
-    let files = [("app/x.rb", SCRIPT), ("main.rs", "fn main() {\n\n  let a = 1;\n}\n"), ("app/show.html.erb", "<p>\n<%= 1 %>\n</p>\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n")];
+    let files = [("app/x.rb", SCRIPT), ("main.c", "int main() {\n\n  int a = 1;\n}\n"), ("app/show.html.erb", "<p>\n<%= 1 %>\n</p>\n"), ("bin/worker", "#!/usr/bin/env ruby\nputs 1\n")];
     let mut s = project_with(d.path(), &files, "app/x.rb");
     let column = |s: &Session| s.state().has_debug_column(s.state().active().unwrap().id());
-    open_file(&mut s, &d.path().join("main.rs"));
-    for id in [CommandId::ToggleBreakpoint, CommandId::EditBreakpointCondition] { assert_eq!(s.disabled(id), Some("Lenz has no debugger for Rust yet")) }
+    open_file(&mut s, &d.path().join("main.c"));
+    for id in [CommandId::ToggleBreakpoint, CommandId::EditBreakpointCondition] { assert_eq!(s.disabled(id), Some("Lenz has no debugger for this kind of file")) }
     s.dispatch(Command::ToggleBreakpoint { line: Some(2) });
     assert!(s.state().breakpoints().is_empty() && !column(&s));
     // A template takes them, but a click on its line number still selects the line until it has one.
@@ -1221,10 +1221,10 @@ fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().canonicalize().unwrap();
     let mut s = project_with_fake_rdbg(&root);
-    std::fs::write(root.join("main.rs"), "fn main() {\n\n  let a = 1;\n}\n").unwrap();
+    std::fs::write(root.join("main.c"), "int main() {\n\n  int a = 1;\n}\n").unwrap();
     std::fs::write(root.join("bin/worker"), "#!/usr/bin/env ruby\nputs 1\n").unwrap();
     // As restored from a Lenz that set them in any file.
-    for (name, line) in [("bin/worker", 1), ("app/x.rb", 1), ("main.rs", 2)] {
+    for (name, line) in [("bin/worker", 1), ("app/x.rb", 1), ("main.c", 2)] {
         open_file(&mut s, &root.join(name));
         let doc = s.state().source(s.state().active().unwrap().id()).unwrap().clone();
         s.state.breakpoints.toggle(&root.join(name), &doc, line);
@@ -1243,10 +1243,10 @@ fn a_breakpoint_no_debugger_uses_is_kept_faded_unsent_and_can_be_removed() {
     let tab = s.state().active().unwrap().id();
     assert!(s.state().has_debug_column(tab), "its mark needs the column");
     assert_eq!(s.state().debug_marks(tab, 0..10), [(2, DebugMark::Breakpoint { verified: None, conditional: false, enabled: true, muted: true })]);
-    assert_eq!(s.state().debug_mark_tooltip(tab, 2).as_deref(), Some("Breakpoint (not used: Lenz has no debugger for Rust yet); click to remove"));
+    assert_eq!(s.state().debug_mark_tooltip(tab, 2).as_deref(), Some("Breakpoint (not used: Lenz has no debugger for this kind of file); click to remove"));
     s.dispatch(Command::Debug(DebugCommand::Tab(crate::session::DebugTab::Breakpoints)));
     let listed: Vec<(String, bool)> = s.state().debug_pane().into_iter().filter_map(|r| match r { crate::session::PaneRow::Breakpoint { place, used, .. } => Some((place, used)), _ => None }).collect();
-    assert_eq!(listed.iter().map(|(p, used)| (p.as_str(), *used)).collect::<std::collections::BTreeSet<_>>(), [("app/x.rb:2", true), ("bin/worker:2", true), ("main.rs:3", false)].into());
+    assert_eq!(listed.iter().map(|(p, used)| (p.as_str(), *used)).collect::<std::collections::BTreeSet<_>>(), [("app/x.rb:2", true), ("bin/worker:2", true), ("main.c:3", false)].into());
     s.dispatch(Command::ToggleBreakpoint { line: Some(0) });
     assert_eq!(s.state().breakpoints().all().len(), 3, "no new one there");
     s.dispatch(Command::ToggleBreakpoint { line: Some(2) });

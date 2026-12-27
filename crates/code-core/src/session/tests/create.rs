@@ -329,3 +329,67 @@ fn create_test_proposes_a_path_that_can_be_edited_but_stays_inside_the_project()
     assert_eq!(std::fs::read_to_string(root.join("spec/unit/parser_spec.rb")).unwrap(), text);
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("spec/unit/parser_spec.rb")));
 }
+
+/// Where Rust's tests go: into the file they are about, as an edit that is not saved.
+#[test]
+fn a_rust_test_module_goes_into_the_open_file() {
+    const MODULE: &str = "#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn () {\n    }\n}\n";
+    let crlf = MODULE.replace('\n', "\r\n");
+    for (name, source, added) in [
+        ("whole", "pub fn total() {}\n", format!("\n{MODULE}")), ("no_end", "pub fn total() {}", format!("\n\n{MODULE}")), ("empty", "", MODULE.to_owned()),
+        ("blank", "pub fn total() {}\n\n", MODULE.to_owned()), ("crlf", "pub fn total() {}\r\n", format!("\r\n{crlf}")),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let file = root.join("src/cart.rs");
+        let mut s = project_with(&root, &[("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/lib.rs", "mod cart;\n"), ("src/cart.rs", source)], "src/lib.rs");
+        s.enable_text_input_for_test();
+        super::js_tests::open(&mut s, &file);
+        settle(&mut s, |s| s.state().active().unwrap().tests.is_some());
+        assert_eq!(s.disabled(CommandId::CreateTest), None);
+        assert!(s.create_test_proposal().is_err(), "there is no path to ask for");
+        s.dispatch(Command::CreateTest);
+        assert!(s.state().messages.iter().any(|m| m == "Added mod tests to src/cart.rs. Undo takes it back"), "{:?}", s.state().messages);
+        let text = |s: &Session| { let doc = s.state().current_source().unwrap(); doc.range(0..doc.len_bytes()).unwrap().into_owned() };
+        assert_eq!(text(&s), format!("{source}{added}"), "{name}");
+        assert!(before_caret(&s).ends_with("    fn "), "{name}: {:?}", before_caret(&s));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source, "nothing is saved");
+        let tab = s.state().active().unwrap().id();
+        s.dispatch(Command::Undo { tab });
+        assert_eq!(text(&s), source, "{name}: one Undo");
+        s.dispatch(Command::Redo { tab });
+        assert_eq!(text(&s), format!("{source}{added}"), "{name}: one Redo");
+    }
+}
+
+#[test]
+fn a_file_with_tests_shows_them() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let has = "pub fn total() {}\n\n#[cfg(test)]\nmod checks {}\n";
+    let mut s = project_with(&root, &[
+        ("Cargo.toml", "[package]\nname = \"shop\"\n"), ("src/lib.rs", "mod has;\n"), ("src/has.rs", has), ("src/broken.rs", "pub fn total( {\n"), ("tests/api.rs", "\n"),
+        ("tests/common/mod.rs", "\n"), ("examples/demo.rs", "fn main() {}\n"), ("benches/fast.rs", "\n"), ("build.rs", "fn main() {}\n"),
+    ], "src/lib.rs");
+    s.enable_text_input_for_test();
+    let create = |s: &mut Session, file: &str| {
+        super::js_tests::open(s, &root.join(file));
+        settle(s, |s| s.state().active().unwrap().tests.is_some());
+        let before = s.state().current_source().unwrap().key();
+        s.dispatch(Command::CreateTest);
+        assert_eq!(s.state().current_source().unwrap().key(), before, "{file}: no edit");
+        super::run_debug::said(s).to_owned()
+    };
+    assert_eq!(create(&mut s, "src/has.rs"), "src/has.rs has a test module already");
+    assert_eq!(s.caret_line(s.state().active().unwrap()), Some(3));
+    for (file, why) in [
+        ("src/broken.rs", "Lenz cannot see yet whether this file has tests"), ("tests/api.rs", "This file is a test"), ("tests/common/mod.rs", "This file is a test"),
+        ("examples/demo.rs", "cargo test does not run tests in this file"), ("benches/fast.rs", "cargo test does not run tests in this file"), ("build.rs", "cargo test does not run tests in this file"),
+    ] { assert_eq!(create(&mut s, file), format!("Create Test: {why}"), "{file}") }
+    // As every other edit it is refused where the text is only read; what is there is shown.
+    for (file, expected) in [("src/lib.rs", "Create Test: Read-only mode is on"), ("src/has.rs", "src/has.rs has a test module already")] {
+        super::js_tests::open(&mut s, &root.join(file));
+        s.dispatch(Command::SetReadOnly(true));
+        assert_eq!(create(&mut s, file), expected);
+    }
+}

@@ -26,12 +26,13 @@ pub mod javascript;
 pub mod python;
 pub mod ruby;
 pub mod rubymine;
+pub mod rust;
 
 pub use debuggers::{Aid, Begin, Debugger, Way, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
 pub use find::{Found, SUBPROJECTS, find};
 pub(crate) use frameworks::same_group;
-pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
-pub(crate) use frameworks::new_tests;
+pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, Made, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
+pub(crate) use frameworks::{Here, made, new_tests};
 pub use ruby::{Debuggable, debuggable};
 
 /// The project file of hand-written configurations.
@@ -365,7 +366,7 @@ pub fn join_args(args: &[String]) -> String {
     args.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ")
 }
 
-fn quote_arg(a: &str) -> String {
+pub(crate) fn quote_arg(a: &str) -> String {
     if !a.is_empty() && a.chars().all(|c| c.is_alphanumeric() || "-_./:=@%+,^".contains(c)) { a.to_owned() } else { format!("'{}'", a.replace('\'', "'\\''")) }
 }
 
@@ -608,7 +609,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);

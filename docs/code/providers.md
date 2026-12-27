@@ -364,6 +364,17 @@ an explicit rebuild still parse sources; the main cache benefit is reopening unc
 | Known limits | Definitions inside macro expansions or generated code may point at sources rust-analyzer cannot show. |
 | Editing (ticket 46) | Verified on rust-analyzer 1.97.0 (rustup component, with rust-src and rustfmt), Linux, 2026-10-25, with `real_rust_editing` and `real_rust_completion` in `crates/code-core/tests/providers.rs` and `real_rust_analyzer_fix_and_format_match_in_both_adapters` in `crates/code-tui/src/parity_tests.rs`: the "Import `std::collections::HashMap`" assist as one Undo step (Alt+Enter in both adapters), type-aware members of a `HashMap<u32, u32>`, completing `HashSet` with its merged `use std::collections::{HashMap, HashSet};` as one Undo step, parameter information for `insert` with the active parameter, rustfmt through Format Document (Ctrl+Alt+L in both adapters), and a format answered after an edit refused. Problems are rust-analyzer's own: it answers `textDocument/diagnostic` (empty while loading, then `workspace/diagnostic/refresh`, which Lenz answers by asking again). Lenz starts it with `checkOnSave: false`, so compiler errors from `cargo check` (an undeclared `HashMap`, for one) are not shown. |
 
+### Debugging Rust
+
+Rust is debugged with [LLDB](debugging.md#lldb), which needs no language server. Lenz finds `lldb-dap` on the `PATH`. `debugger`
+under `providers.rust-analyzer` names another one:
+
+```json
+{ "providers": { "rust-analyzer": { "debugger": "/opt/llvm/bin/lldb-dap" } } }
+```
+
+The `env` there is what programs and tests run with too: its `PATH` chooses `cargo` and `lldb-dap`.
+
 ## gopls (Go)
 
 | | |

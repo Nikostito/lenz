@@ -13,7 +13,7 @@ use debug_core::{Adapter, Connection, ConsoleKind, Debugger, Fold, Incoming, Pat
 
 static GEM: Adapter = Adapter {
     id: "rdbg", begin: "launch", launch: |_| serde_json::json!({}), lingers: false, attach: || serde_json::json!({"nonstop": true}), name: "debug gem",
-    update: "update it (gem \"debug\")", threads: "it is not paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true,
+    update: "update it (gem \"debug\")", threads: "it is not paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 fn paths() -> Paths {

@@ -12,6 +12,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
 | [Java](#java) | Main classes and Spring Boot applications, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
 | [JavaScript, TypeScript](#javascript-and-typescript) | Scripts of `package.json`, files with Node or Bun, tests (Vitest, Jest, Node's, Bun's) | [Vitest, Jest, Node's and Bun's](testing.md#javascript-and-typescript) | js-debug; Bun's own |
+| [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -20,7 +21,7 @@ Linux and macOS (the program runs in a terminal tab); native macOS is unverified
 
 **Run → Run…** (Alt+Shift+F10) and **Run → Debug…** (Alt+Shift+F9) list the project's configurations; type to filter,
 Enter to start one. What Lenz finds by itself needs no setup (a Rails app's server and console, a Go module's programs
-and tests, a Django project's server, a Spring Boot application, a package's `dev` script), and the list ends with the open file, when Lenz can
+and tests, a Django project's server, a Spring Boot application, a package's `dev` script, a Cargo workspace's binaries), and the list ends with the open file, when Lenz can
 run its kind (also **Run Current File** / **Debug Current File**).
 
 The top bar holds a **run widget**, as RubyMine's: the chosen configuration's name (a click lists the project's
@@ -59,7 +60,7 @@ Alt+O (the file).
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
 `Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt` or
-the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java), in the project's file list, so ignored
+the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java, a `package.json` for JavaScript, a `Cargo.toml` for Rust), in the project's file list, so ignored
 folders are left out. What one in a subfolder offers carries the folder's name, `backend: Rails server`, and runs from
 there; at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
@@ -123,6 +124,8 @@ configurations = ["API", "web"]
 | `package-script` | `script` |
 | `node`, `bun` | `file`, and `node_args` or `bun_args` |
 | `vitest`, `jest`, `node-test`, `bun-test` | `path`, `test` |
+| `cargo` | `bin` or `example`, `package`, `cargo_args` |
+| `cargo-test` | `package`, `target`, `test`, `cargo_args` |
 | `compound` | `configurations` (names; it takes no `args`, `env` or `cwd`) |
 
 A configuration in the file with a detected one's name replaces it. An entry Lenz cannot use, such as a `kind` a newer
@@ -135,7 +138,7 @@ save, delete or import in the dialog.
 
 The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
 settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; JavaScript's and
-TypeScript's: `providers.typescript-language-server`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
+TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
 show beside the tests, and Show Test Difference, Rerun Last Test Run and Rerun Failed Tests work on it. It can run
@@ -193,7 +196,7 @@ in place without sending it. **Show Debugger** lists every breakpoint (with no d
 its line.
 
 **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one [leaves the
-project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, JavaScript and TypeScript. Go has no such choice: it always
+project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, JavaScript and TypeScript, and at every [panic](#lldb) in Rust. Go has no such choice: it always
 stops at a [panic that ends the program](#delve).
 
 ## Debugging
@@ -247,7 +250,8 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
   method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view: a
   Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it, a
-  Python one as its `repr`, a Java one as its `toString`, a JavaScript one by its class and fields (`Cart {items: Array(2)}`);
+  Python one as its `repr`, a Java one as its `toString`, a JavaScript one by its class and fields (`Cart {items: Array(2)}`), a Rust one by its
+  fields (`{id:1, items:size=2}`);
 - the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
   and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
   **Watch…**; **View Breakpoints** and **Mute Breakpoints**. Resting the pointer on one names it and its key, or why it
@@ -681,3 +685,65 @@ sockets that only you can open.
 Tested on Linux: js-debug 1.151.0 with Node 26, npm, Yarn 1, tsx, Vitest 5 and Jest 30, on servers of Express 5, Vite 8 (its
 configuration and plugins) and Next.js 16 (a page's server component); and Bun 1.3.14 to 1.4.5. pnpm and newer versions of
 Yarn are written for, not tried.
+
+## Rust
+
+Each folder with a `Cargo.toml` offers the binaries of its workspace and its tests. Lenz reads the `Cargo.toml` files for
+that and runs nothing. A **Cargo** configuration has a Binary or an Example (▾ lists them), a Package, Program arguments
+and Cargo arguments (`--release --features tls`); **cargo test** has a Package, a Target (one test program: `lib`,
+`bin shop`, `test api`), a Test name, Test arguments and Cargo arguments. Both have Environment variables and a Working
+directory:
+
+```toml
+[[configuration]]
+name = "API"
+kind = "cargo"
+package = "api"
+bin = "api"                      # or example = "demo"
+args = ["--port", "8080"]
+cargo_args = ["--features=tls"]
+
+[[configuration]]
+name = "Cart tests"
+kind = "cargo-test"
+package = "store"
+target = "lib"                   # or "bin api", "test orders", "example demo"
+test = "cart::tests::adds"
+```
+
+- A binary that needs features (`required-features`) is offered with them in Cargo arguments.
+- **Run Current File** runs the file of a binary or an example. A file with tests has [its own buttons](testing.md#rust).
+- `cargo` is the one on the `PATH` of `providers.rust-analyzer`, or of the configuration's own variables, else rustup's in
+  `~/.cargo/bin`.
+
+### LLDB
+
+Rust is debugged with [LLDB](https://lldb.llvm.org), **version 18 or newer**, which you install: the package `lldb` on Linux,
+Xcode's command line tools on macOS. Lenz takes `lldb-dap` on the `PATH`, else the newest with a version in its name
+(`lldb-dap-20`), or the one you [name by hand](providers.md#debugging-rust). Running and testing do not need it.
+
+- **Cargo builds and starts the program**, as without the debugger, and the tab shows the build and its errors. LLDB comes
+  when the build is done. A `runner` in the project's Cargo settings is not used while debugging.
+- **Values** read as Rust writes them: `String`, `Vec`, slices, `Option`, `Result`, enums, `HashMap`, `Arc`. A `BTreeMap` shows
+  its inner nodes. LLDB has one name for `usize` and `u64`, so a `Vec<usize>` says `Vec<u64>`.
+- **Evaluate**, watches and breakpoint conditions know names, fields and numbers: `total * 2.0`, `cart.total > 3`. An item of a
+  list can be read (`cart.items[0].price`) but not used in a calculation or a condition: a breakpoint with such a condition
+  stops every time. LLDB cannot call functions, so `items.len()` has no answer. `total = 10.5` changes a number, and only
+  numbers can be changed.
+- **Stop on Exceptions** stops at every panic, also one that is caught, at the project's own line. A failing `assert!` in a
+  test is a panic too.
+- **Step Into** passes by the standard library, and not by other crates.
+- **A test** is debugged by its button or Debug Test at Caret. A configuration that would start several test programs asks
+  you to choose a Target first: one is debugged at a time. Tests in documentation are not debugged.
+- With `--release`, or `debug = "line-tables-only"` in the profile, breakpoints stop but values are missing.
+- After you move or copy a project together with its `target` folder, run `cargo clean`: the built program still names the
+  old folder, and its breakpoints stay faded.
+- A breakpoint on the line of a `for` stops once, before the loop: for a condition on its variable or a hit count, set it in
+  the loop's body.
+- A breakpoint on the last line of a `#[tokio::test]` stops once before the test begins.
+- Lenz has LLDB ask no server on the internet for symbols, and opens no port: LLDB finds the program through a file that only
+  you can open.
+- Not yet: attaching to a running program, programs for another kind of computer, a `.rs` file without a `Cargo.toml`.
+
+Tested on Linux with Rust 1.100 and LLDB 18, 20, 21, 22 and 23, on an axum service, tokio's tests and a workspace of ten
+packages. Native macOS and older versions of Rust are unverified.

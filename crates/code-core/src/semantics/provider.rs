@@ -1048,7 +1048,7 @@ fn glob(pattern: &str, path: &Path) -> bool {
     pats.len() == parts.len() && pats.iter().zip(&parts).all(|(p, s)| segment(p, s))
 }
 
-fn segment(pattern: &str, s: &str) -> bool {
+pub(crate) fn segment(pattern: &str, s: &str) -> bool {
     match pattern.split_once('*') {
         None => pattern == s,
         Some((head, tail)) => s.strip_prefix(head).is_some_and(|rest| (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| segment(tail, &rest[i..]))),
@@ -1165,6 +1165,7 @@ pub struct ProviderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<PathBuf>,
     /// Java: Microsoft's java-debug, a jar that Eclipse JDT LS runs. JavaScript and TypeScript: js-debug's `dapDebugServer.js`.
+    /// Rust: LLDB's `lldb-dap`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debugger: Option<PathBuf>,
     /// Arguments instead of the provider's own.

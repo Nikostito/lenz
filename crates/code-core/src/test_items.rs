@@ -2,12 +2,12 @@
 //! in the tab's current text. Edits move the lines without a parse, and a draft that does not parse keeps the last
 //! list, so controls neither vanish nor drift while typing.
 
-use crate::run_config::{Kind, go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::{MINITEST, RSPEC}};
+use crate::run_config::{Kind, go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::{MINITEST, RSPEC}, rust::CARGO_TEST};
 use crate::test_run::Selector;
 use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
 use std::sync::Arc;
 
-/// The framework of a test written in `style` in project-relative file `rel`: Go, Python and Java have one each; JavaScript's first
+/// The framework of a test written in `style` in project-relative file `rel`: Go, Python, Java and Rust have one each; JavaScript's first
 /// stands for all of them, until [`crate::run_config::runner`] says which; Ruby's test-case classes are Minitest;
 /// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's spec
 /// syntax).
@@ -20,6 +20,7 @@ pub fn framework(style: TestStyle, rel: &str) -> Kind {
         TestStyle::Python => &PYTEST,
         TestStyle::Java => &JUNIT,
         TestStyle::Script => &VITEST,
+        TestStyle::Rust => &CARGO_TEST,
         TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => &MINITEST,
         TestStyle::Spec => &RSPEC,
     }
@@ -43,7 +44,7 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
         parent.map_or(t.item.name.as_str(), |p| t.item.name.strip_prefix(p.item.name.as_str()).unwrap_or(&t.item.name).trim_start()).to_owned()
     };
     match (test.item.style, test.is_group()) {
-        (TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script, _) => None,
+        (TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script | TestStyle::Rust, _) => None,
         (TestStyle::Unit, false) => test.item.method.clone().map(Selector::Method),
         (TestStyle::Unit, true) => Some(Selector::Class(test.item.name.clone())),
         (TestStyle::Spec, false) => Some(Selector::Example(own(test))),
@@ -69,6 +70,8 @@ pub struct TabTests {
     lines: Arc<[(u32, u32)]>,
     /// The document version the lines are for.
     version: u64,
+    /// The version that was parsed.
+    parsed: u64,
 }
 
 /// One test as the tab shows it now.
@@ -90,7 +93,7 @@ impl Test<'_> {
 impl TabTests {
     pub(crate) fn new(items: Arc<TestItems>, version: u64) -> Self {
         let lines = items.items.iter().map(|t| (t.first_line, t.last_line)).collect();
-        TabTests { items, lines, version }
+        TabTests { items, lines, version, parsed: version }
     }
 
     /// The list for a new parse of `version`: the parse's own, unless the text does not parse and an earlier list
@@ -104,6 +107,13 @@ impl TabTests {
 
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// The line of the first module of tests in the text of `version`, with tests or without. The outer `None`: the parse at
+    /// hand does not tell.
+    pub(crate) fn module(&self, version: u64) -> Option<Option<usize>> {
+        let known = self.parsed == version && !self.items.syntax_errors && (!self.items.limited || self.items.module.is_some());
+        known.then(|| self.items.module.map(|line| line as usize))
     }
 
     pub fn len(&self) -> usize {
@@ -172,7 +182,7 @@ impl TabTests {
             let first = line(first, false);
             (first, line(last, true).max(first))
         }).collect();
-        TabTests { items: self.items.clone(), lines, version: next.key().version }
+        TabTests { items: self.items.clone(), lines, version: next.key().version, parsed: self.parsed }
     }
 }
 
@@ -181,7 +191,7 @@ pub fn short_name(test: &Test<'_>) -> String {
     let name = &test.item.name;
     match (test.item.style, &test.item.method) {
         (TestStyle::Unit, Some(method)) => method.clone(),
-        (TestStyle::Unit | TestStyle::Spec | TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script, _) => name.clone(),
+        (TestStyle::Unit | TestStyle::Spec | TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script | TestStyle::Rust, _) => name.clone(),
     }
 }
 

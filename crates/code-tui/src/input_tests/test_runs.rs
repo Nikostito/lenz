@@ -379,3 +379,25 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     assert!(a.session.tab_menu().contains(&code_core::session::MenuEntry::Command(CommandId::RunTestsInDirectory)));
     assert!(!menu_path(&a, CommandId::RunTestsInDirectory).is_empty());
 }
+
+/// Where tests stand beside what they test, Create Test asks for no path: it writes into the open file, and the keys go on there.
+#[test]
+fn create_test_writes_a_rust_module_into_the_open_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"shop\"\n").unwrap();
+    let file = dir.path().join("src/lib.rs");
+    std::fs::write(&file, "pub fn total() {}\n").unwrap();
+    let mut a = app(dir.path());
+    a.enable_draft_input_for_test();
+    a.dispatch(Command::OpenRetained(file.clone()));
+    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.title() == "lib.rs") && a.session.state().highlights().is_some());
+    draw(&mut a, 90, 30);
+    a.run(CommandId::CreateTest);
+    assert!(a.modal.is_none(), "no path to ask for");
+    assert!(a.session.state().notices().iter().any(|m| m.starts_with("Added mod tests to src/lib.rs")), "{:?}", a.session.state().notices());
+    key(&mut a, KeyCode::Char('x'), KeyModifiers::NONE);
+    let text = |a: &App| { let doc = a.session.state().current_source().unwrap(); doc.copy_range(0..doc.len_bytes()).unwrap() };
+    assert_eq!(text(&a), "pub fn total() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn x() {\n    }\n}\n");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "pub fn total() {}\n");
+}

@@ -8,7 +8,7 @@ use crate::test_items::{TabTests, Test, framework};
 use crate::test_report::{self as report, Event};
 use crate::test_results::{Difference, Entry, Extent, Frame, Outcome};
 use crate::test_run::{Selector, Target};
-use run_debug::{Reach, Site};
+use run_debug::Site;
 use std::collections::{HashMap, VecDeque};
 
 /// The terminal tab test runs reuse; a run's second group and those after it have one each (`lenz-tests:2`).
@@ -315,10 +315,11 @@ impl Session {
     }
 
     /// Whether a tab's menus offer running tests: a file Lenz runs tests of, with some, or one in the open project (a source file
-    /// runs its test). A scratch file outside the project gets none.
+    /// runs its test, where a language keeps those in files of their own). A scratch file outside the project gets none.
     pub(super) fn offers_test_runs(&self, tab: &Tab) -> bool {
+        let elsewhere = || run_config::new_tests(&self.project_relative(&tab.source)).is_some();
         runs_tests(&tab.source)
-            && (tab.runnable_tests().is_some() || self.project_file(&tab.source))
+            && (tab.runnable_tests().is_some() || self.project_file(&tab.source) && elsewhere())
     }
 
     /// A tab's run entries in its menus: its file, then (for a file of the open project) its folder's tests.
@@ -603,8 +604,9 @@ impl Session {
             Some((with, id, reach, last))
         } else { None };
         let (tab, mut effect) = match &debugging {
-            None | Some((_, _, Reach::Socket(..), _)) => { let (tab, effect) = self.run_plan(&plan, &key, front)?; (Some(tab), effect) }
-            Some(_) => (None, Effect::default()),
+            Some((_, _, reach, _)) if !reach.tab_first() => (None, Effect::default()),
+            Some((_, id, ..)) => { let (tab, effect) = self.run_plan(&plan, &key, front).inspect_err(|_| self.forget_socket(*id))?; (Some(tab), effect) }
+            None => { let (tab, effect) = self.run_plan(&plan, &key, front)?; (Some(tab), effect) }
         };
         if let Some((with, id, reach, last)) = debugging { self.debug_test_started(with, id, tab, plan.label.clone(), reach, last); }
         self.state.messages.push(match &plan.from {

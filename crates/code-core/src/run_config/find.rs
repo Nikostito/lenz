@@ -41,8 +41,10 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found 
     for (group, has, folders) in seen {
         if has { found.groups.push(group.name) }
         list.extend((group.offers)(root, root).into_iter().map(|c| (group.name, c)));
-        for (_, dir) in folders.into_iter().take(SUBPROJECTS) {
-            for c in (group.offers)(&root.join(dir), root) {
+        // Some offer nothing by themselves: the packages of a Cargo workspace.
+        let offers = folders.into_iter().take(10 * SUBPROJECTS).map(|(_, dir)| (dir, (group.offers)(&root.join(dir), root))).filter(|(_, all)| !all.is_empty());
+        for (dir, all) in offers.take(SUBPROJECTS) {
+            for c in all {
                 // A program called what its folder is called: once is enough, unless that name is taken.
                 let own = dir.rsplit('/').next() == Some(c.name.as_str()) && !list.iter().any(|(g, other)| *g == group.name && other.name == dir);
                 let name = if own { dir.to_owned() } else { format!("{dir}: {}", c.name) };

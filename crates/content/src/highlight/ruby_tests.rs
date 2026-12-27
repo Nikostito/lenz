@@ -27,6 +27,8 @@ pub enum TestStyle {
     Java,
     /// A JavaScript or TypeScript test or suite by its titles, joined by [`super::JS_APART`] (`Cart › adds prices`).
     Script,
+    /// A Rust test function or a module of them, from its file on (`tests::adds`).
+    Rust,
 }
 
 /// Whether an item holds other tests or is one.
@@ -50,7 +52,8 @@ pub struct TestItem {
     /// `FooTest#test_bar`.
     pub name: String,
     /// A unit test's method name, for runners that select tests by name (`test "a b"` is `test_a_b`); `None` for
-    /// groups, spec-style examples, and `test` blocks named with interpolation.
+    /// groups, spec-style examples, and `test` blocks named with interpolation. A Rust test's function, unless it runs once
+    /// for each of several values.
     pub method: Option<String>,
     /// The innermost enclosing group's index in [`TestItems::items`].
     pub parent: Option<u32>,
@@ -65,6 +68,8 @@ pub struct TestItems {
     /// The file does not parse (typically mid-edit: a `do` without its `end`). Complete blocks before the error
     /// are still listed, but a test the error swallowed is missing, so a caller may keep its previous list.
     pub syntax_errors: bool,
+    /// The line of a Rust file's first test module, with tests or without.
+    pub module: Option<u32>,
 }
 
 /// RSpec's (and Minitest spec's) group methods; `x` and `f` prefixes skip and focus.
@@ -344,7 +349,7 @@ mod tests {
 
     fn summary(items: &TestItems) -> Vec<Row<'_>> {
         items.items.iter().map(|t| {
-            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
+            let k = match (t.style, t.kind) { (TestStyle::Go, _) => 'G', (TestStyle::Python, _) => 'P', (TestStyle::Java, _) => 'J', (TestStyle::Script, _) => 'S', (TestStyle::Rust, _) => 'R', (TestStyle::Spec, TestKind::Group) => 'g', (TestStyle::Spec, TestKind::Example) => 'e', (TestStyle::Unit, TestKind::Group) => 'C', (TestStyle::Unit, TestKind::Example) => 'T' };
             (k, t.first_line, t.last_line, t.name.as_str(), t.method.as_deref(), t.parent)
         }).collect()
     }
@@ -521,7 +526,7 @@ end
         let ruby = "describe 'a' do\n  it 'b' do; end\nend\n";
         let off = parse_with(Language::Ruby, ruby.into(), Want { folds: true, ..Want::default() }, || true).unwrap();
         assert!(off.tests.is_none());
-        let script = parse_with(Language::Rust, "#[test]\nfn a() {}\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
+        let script = parse_with(Language::C, "void test_a(void) {}\n".into(), Want { tests: true, ..Want::default() }, || true).unwrap();
         assert!(script.tests.is_none());
     }
 
@@ -529,7 +534,7 @@ end
     fn a_parse_stopped_at_its_time_limit_lists_no_tests_and_says_so() {
         let src = "describe 'a' do\n  it 'b' do; end\nend\n";
         let limited = crate::highlight::parse_within(Language::Ruby, src, &|| true, Want { tests: true, ..Want::default() }, std::time::Duration::ZERO).unwrap();
-        assert_eq!(limited.tests, Some(TestItems { items: Vec::new(), limited: true, syntax_errors: false }));
+        assert_eq!(limited.tests, Some(TestItems { limited: true, ..TestItems::default() }));
     }
 
     #[test]

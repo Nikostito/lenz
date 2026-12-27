@@ -3,9 +3,9 @@
 //! tests [`super::test_runs`]'.
 
 use super::*;
-use crate::run_config::{self, COMPOUND, Configuration, Contents, Origin};
+use crate::run_config::{self, COMPOUND, Configuration, Contents, Origin, Way};
 use crate::terminal::{self, Panel};
-use run_debug::{DebugHover, Reach, Site};
+use run_debug::{DebugHover, Site};
 
 /// The reuse key of a configuration's Run tab starts so; its folder and name follow.
 const REUSE: &str = "lenz-run";
@@ -581,8 +581,8 @@ impl Session {
         let at = plan.cwd.clone();
         let debugger = match with { Some(with) => Some((with, self.reach(with, id, &mut plan, Site { root: &root, own, key: &key, at: &at })?)), None => None };
         let (tab, mut effect) = match &debugger {
-            None | Some((_, Reach::Socket(..))) => { let (tab, effect) = self.run_plan(&plan, &key, true)?; (Some(tab), effect) }
-            Some(_) => (None, Effect::default()),
+            Some((_, reach)) if !reach.tab_first() => (None, Effect::default()),
+            _ => { let (tab, effect) = self.run_plan(&plan, &key, true).inspect_err(|_| self.forget_socket(id))?; (Some(tab), effect) }
         };
         let label = plan.label.clone();
         let said = match &plan.from {
@@ -723,14 +723,16 @@ impl Session {
     /// it was told so before, with its tab's program.
     pub(super) fn stop_program(&mut self, id: u64) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
+        let folder = self.folder_of(id);
         let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id) else { return repaint };
         p.restart = false;
         let terminal = p.terminal;
         if let Some(d) = self.state.session_mut(id) {
             let attached = d.debugger.attached();
+            if let (Way::Held { .. }, Some(folder)) = (&d.with.way, &folder) { held::end(folder) }
             // An adapter that has not asked for the tab yet has no program to end: it goes itself. Some debuggers only let go of
             // the program: the tab's end is the program's.
-            if d.with.ends() && d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
+            if d.with.ends() && !d.held() && d.connection.is_some() && !d.ended() && (attached || terminal.is_some()) && !std::mem::replace(&mut d.stopping, true) {
                 // A program Lenz attached to goes on: Stop detaches from it.
                 d.debugger.disconnect(!attached);
                 d.debugger.note(if attached { "Detaching…" } else { "Stopping the program…" });
@@ -769,23 +771,32 @@ impl Session {
         let Some(p) = self.launches.programs.iter_mut().find(|p| p.id == id && !p.over) else { return Effect::default() };
         p.over = true;
         let again = if p.restart && open { p.again.clone() } else { None };
-        let (tests, tab) = (p.tests, p.terminal.is_some());
+        let (tests, tab) = (p.tests, p.terminal);
+        // A program that never came, though what was to build it ended well.
+        let none = self.folder_of(id).is_some_and(|folder| !held::came(&folder)) && self.state.terminal.tabs.iter().any(|t| Some(t.id()) == tab && t.exit.is_some_and(|e| e.success()));
         self.forget_socket(id);
         self.state.semantics.close_debugger(id);
         let mut ended = std::borrow::Cow::Borrowed(ended);
+        // Its debugger's failure, which was said, ended it.
+        let mut failed = false;
         if let Some(d) = self.state.session_mut(id) {
             let stopped = d.cancel.swap(true, Ordering::Relaxed);
-            // Its build failed, or ran no program of its own.
-            if tab && !stopped && d.by_server() && *d.debugger.status() == debug_core::Status::Starting {
-                ended.to_mut().push_str(" · No Java program of this run came to the debugger");
+            if tab.is_some() && !stopped && *d.debugger.status() == debug_core::Status::Starting {
+                match d.with.way {
+                    // Its build failed, or ran no program of its own.
+                    Way::LanguageServer { .. } => ended.to_mut().push_str(" · No Java program of this run came to the debugger"),
+                    Way::Held { none: why, .. } if none => { ended.to_mut().push_str(" · "); ended.to_mut().push_str(why) }
+                    _ => {}
+                }
             }
             // An adapter goes with its connection.
             d.connection = None;
             d.debugger.closed();
             d.debugger.note(&ended);
+            failed = d.failed;
         }
-        if tests && !tab { self.tests_without_tab(&ended); }
-        if !tests && again.is_none() { self.state.messages.push(ended.into_owned()) }
+        if tests && tab.is_none() { self.tests_without_tab(&ended); }
+        if !tests && !failed && again.is_none() { self.state.messages.push(ended.into_owned()) }
         self.refresh_debug_view();
         let Some(again) = again else { return Effect { repaint: true, ..Effect::default() } };
         // Started again with its compound: Rerun still means the compound.

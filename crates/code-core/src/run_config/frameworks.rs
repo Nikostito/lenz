@@ -206,7 +206,7 @@ pub struct Group {
     /// test is made for it.
     pub test_path: fn(&str) -> bool,
     /// What Create Test makes for a file of this language that is no test.
-    pub new_test: Option<&'static NewTests>,
+    pub new_test: Option<Made>,
     /// What the project in a folder, inside the opened one, offers without a file of configurations.
     pub offers: fn(&Path, &Path) -> Vec<Configuration>,
     /// The configuration that runs a file (Run Current File), or why it does not run by itself; `None` for a file that is
@@ -219,6 +219,32 @@ pub struct Group {
     pub tool: Option<Tool>,
     /// The debugger its programs run under, once Lenz knows one.
     pub debugger: Option<&'static Debugger>,
+}
+
+/// What Create Test does for one language's source files.
+#[derive(Clone, Copy)]
+pub enum Made {
+    /// A test file of its own.
+    File(&'static NewTests),
+    /// Tests in the open file itself.
+    Here(&'static Here),
+}
+
+impl Made {
+    pub fn file(self) -> Option<&'static NewTests> {
+        match self { Self::File(tests) => Some(tests), Self::Here(_) => None }
+    }
+}
+
+/// The tests that go into the file they are about.
+pub struct Here {
+    /// Why they do not go into this file of the opened folder, the second path.
+    pub refusal: fn(&Path, &Path) -> Option<&'static str>,
+    /// What they are called, for what is said of them.
+    pub name: &'static str,
+    /// What goes after the file's last line, with `\n` for its line ends, and where the caret goes in it.
+    pub text: &'static str,
+    pub caret: usize,
 }
 
 /// What Create Test makes for one language's source files.
@@ -293,7 +319,7 @@ impl Group {
     }
 }
 
-pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
+pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &super::rust::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
 
 /// Every framework, in the order they are listed.
 pub fn frameworks() -> impl Iterator<Item = Kind> {
@@ -339,8 +365,13 @@ pub fn test_path(rel: &str) -> bool {
 }
 
 /// How a test is made for the file at `rel`, by its language.
-pub(crate) fn new_tests(rel: &str) -> Option<&'static NewTests> {
+pub(crate) fn made(rel: &str) -> Option<Made> {
     GROUPS.iter().find(|g| (g.file)(rel))?.new_test
+}
+
+/// The same, for a language whose tests have files of their own.
+pub(crate) fn new_tests(rel: &str) -> Option<&'static NewTests> {
+    made(rel)?.file()
 }
 
 /// Whether Lenz runs tests of `path`'s language.

@@ -70,6 +70,8 @@ pub use hierarchy_marks::TabMarks;
 #[path = "session/test_runs.rs"]
 mod test_runs;
 pub use test_runs::RunScope;
+#[path = "session/held.rs"]
+mod held;
 #[path = "session/run_debug.rs"]
 mod run_debug;
 mod launches;
@@ -5068,9 +5070,11 @@ impl Session {
                 Some(t) if t.untitled() => Some(UNTITLED_NO_FILE),
                 Some(t) => match self.state.project.as_ref().and_then(|p| p.relative(&t.source)) {
                     None => Some("Open the file's project folder first"),
-                    Some(rel) if crate::run_config::new_tests(&rel).is_none() => Some("Lenz cannot create tests for this kind of file yet"),
-                    Some(rel) if crate::run_config::test_path(&rel) => Some("This file is a test"),
-                    Some(_) => None,
+                    Some(rel) => match crate::run_config::made(&rel) {
+                        None => Some("Lenz cannot create tests for this kind of file yet"),
+                        Some(crate::run_config::Made::File(_)) => crate::run_config::test_path(&rel).then_some("This file is a test"),
+                        Some(crate::run_config::Made::Here(_)) => None,
+                    },
                 },
             },
             CommandId::CopyPathLine | CommandId::CopyReference => match self.state.active() {

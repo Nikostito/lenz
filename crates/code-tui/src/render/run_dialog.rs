@@ -214,7 +214,8 @@ impl App {
             let buf = frame.buffer_mut();
             let choices = d.choices();
             let w = choices.iter().map(|c| c.label().width()).max().unwrap_or(0) as u16 + 7;
-            let room = content.height.saturating_sub(1);
+            // Below the dialog too: every language adds to it.
+            let room = screen.bottom().saturating_sub(tree_area.y.saturating_add(1));
             let fits = room.saturating_sub(2) as usize;
             let (rows, first) = menu_rows(&choices, at, top, fits);
             (g.first, g.total, g.fits) = (first, rows.len(), fits);

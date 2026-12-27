@@ -197,6 +197,10 @@ enum Pending {
     /// `sent`: the indices of the file's breakpoints the request holds, in its order.
     Breakpoints { path: PathBuf, version: u64, sent: Vec<usize> },
     Exceptions,
+    /// [`Adapter::settle`].
+    Settle,
+    /// Sets or removes [`Adapter::exceptions`].
+    Command,
     ConfigurationDone,
     Threads,
     ExceptionInfo { generation: u64 },
@@ -287,10 +291,23 @@ pub struct Debugger {
     /// Run to Cursor's line, still stopped at while the breakpoints are muted.
     pass: Option<(PathBuf, u32)>,
     supported_filters: Vec<(String, String)>,
+    /// Breakpoints were sent since [`Adapter::settle`].
+    unsettled: bool,
+    /// The adapter does not know that command, which was said.
+    unscripted: bool,
+    /// The stop of [`Adapter::exceptions`] is set.
+    catching: bool,
+    /// Its number among the adapter's breakpoints.
+    caught: Option<i64>,
+    /// Pause was asked, and no stop came since.
+    pausing: bool,
     threads: Vec<Thread>,
     stop: Option<Stop>,
-    /// Stops of other threads, behind the one shown ([`Adapter::one_thread`]): the first is the next.
+    /// Stops of other threads, behind the one shown: the first is the next. With [`Adapter::one_thread`] each came by
+    /// itself; elsewhere they came with the one shown, and Resume lets nothing go on before each was shown.
     waiting: Vec<Stop>,
+    /// The adapter would not show the thread of the stop shown, but another's of the same moment.
+    beside: bool,
     /// Pause held every thread, and Resume has not let them go.
     held: bool,
     /// The thread that a step runs, whose stop is shown before those that wait.
@@ -381,6 +398,20 @@ pub struct Paths {
     pub real: PathBuf,
 }
 
+/// The one stop that an adapter has in place of exception filters.
+pub struct Caught {
+    /// The commands that set and remove it. The first answers `Breakpoint 2: …`.
+    pub set: &'static str,
+    pub remove: &'static str,
+    /// What the stop is called.
+    pub name: &'static str,
+    /// Whether a file is a library's: such a frame is shown as one, and a stop on an exception shows the first other.
+    pub library: fn(&str) -> bool,
+}
+
+/// What stands for a variable's name, value and type: its value and type.
+pub type Written = fn(&str, &str, &str) -> Option<(String, String)>;
+
 /// What a session is told of its debug adapter, and what its messages call it.
 pub struct Adapter {
     /// `initialize`'s `adapterID`.
@@ -410,6 +441,22 @@ pub struct Adapter {
     pub one_thread: bool,
     /// The code in `exited` is the program's.
     pub exit_code: bool,
+    /// A command of Lenz's own that puts the breakpoints in order after they changed, and before the program runs.
+    pub settle: Option<&'static str>,
+    pub exceptions: Option<Caught>,
+    /// Its first `threads` after a stop may be those of the stop before: the second answer is right.
+    pub old_threads: bool,
+    /// What a failed evaluation says in place of the adapter's text, the second, when that holds the first.
+    pub evaluates: Option<[&'static str; 2]>,
+    /// The context of what the user evaluates.
+    pub context: &'static str,
+    /// Its `evaluateName` reads the value again.
+    pub names: bool,
+    /// How those lines of its own begin that tell the user nothing.
+    pub quiet: &'static [&'static str],
+    /// A value and its type as the program's language writes them, of a variable's name and the adapter's own; none for a
+    /// variable that the compiler made. What is evaluated has no name.
+    pub written: Option<Written>,
 }
 
 /// What an adapter asks Lenz to run in a terminal.
@@ -424,6 +471,9 @@ pub struct RunRequest {
 /// Why Lenz gives up an adapter that opens a port to more than its own processes: whoever connects there can debug
 /// anything of the user's.
 pub const OPEN_PORT: &str = "Lenz cannot keep this version of debugpy closed to other programs, so it does not start it: install debugpy 1.8.23";
+
+/// What an adapter that does not know Lenz's own command is short of.
+const NO_SCRIPTS: &str = "This LLDB has no Python: a line may stop several times, and values stay in their raw form";
 
 /// `text` without its colour codes.
 fn plain(text: &str) -> String {
@@ -443,7 +493,7 @@ impl Debugger {
             adapter, begin: (adapter.begin, launch),
             seq: 0, outbox: Vec::new(), pending: HashMap::new(), status: Status::Starting, initialized: false,
             configured: false, generation: 0, breakpoints: BTreeMap::new(), exception_filters: Vec::new(), muted: false, pass: None,
-            supported_filters: Vec::new(), threads: Vec::new(), stop: None, waiting: Vec::new(), held: false, stepping: None, frames: Vec::new(), total_frames: None,
+            supported_filters: Vec::new(), unsettled: false, unscripted: false, catching: false, caught: None, pausing: false, threads: Vec::new(), stop: None, waiting: Vec::new(), beside: false, held: false, stepping: None, frames: Vec::new(), total_frames: None,
             selected: 0, scopes: Vec::new(), nodes: HashMap::new(), expanded: HashSet::new(), opened: HashSet::new(),
             console: VecDeque::new(), watches: Vec::new(), exit_code: None, revision: 0, said: 0, attached: false, capabilities: Capabilities::default(), thread: None, unreadable: None,
             quiet: HashMap::new(), quiet_epoch: 0, inspected: HashMap::new(), inspect_seq: 0, inspect_latest: HashMap::new(), indexed: HashMap::new(),
@@ -497,6 +547,7 @@ impl Debugger {
 
     /// The requests to send now, in order.
     pub fn take_outbox(&mut self) -> Vec<Value> {
+        self.settle();
         std::mem::take(&mut self.outbox)
     }
 
@@ -523,6 +574,11 @@ impl Debugger {
         self.failure
     }
 
+    /// Whether the adapter has had a program that it was ready to run.
+    pub fn begun(&self) -> bool {
+        self.configured
+    }
+
     /// Bumped whenever anything shown may have changed.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -538,6 +594,7 @@ impl Debugger {
 
     /// The stops of other threads behind the one shown, the next of them first: also while a step runs.
     pub fn waiting(&self) -> &[Stop] {
+        if self.status == Status::Running && !self.adapter.one_thread { return &[] }
         &self.waiting
     }
 
@@ -651,6 +708,7 @@ impl Debugger {
         for (_, why) in &refused { self.say(ConsoleKind::Error, why) }
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.request("setBreakpoints", json!({"source": {"path": path, "name": name}, "breakpoints": list}), Pending::Breakpoints { path, version, sent });
+        self.unsettled = true;
     }
 
     /// Whether the breakpoints are muted.
@@ -687,7 +745,20 @@ impl Debugger {
         self.changed();
     }
 
+    /// After the last of the breakpoints just sent: the adapter takes its requests in their order.
+    fn settle(&mut self) {
+        if !std::mem::take(&mut self.unsettled) || self.unscripted || self.status == Status::Ended { return }
+        if let Some(command) = self.adapter.settle { self.request("evaluate", json!({"expression": command, "context": "repl"}), Pending::Settle) }
+    }
+
     fn send_exceptions(&mut self) {
+        if let Some(Caught { set, remove, .. }) = self.adapter.exceptions {
+            let catch = !self.muted && !self.exception_filters.is_empty();
+            if std::mem::replace(&mut self.catching, catch) != catch {
+                self.request("evaluate", json!({"expression": if catch { set } else { remove }, "context": "repl"}), Pending::Command);
+            }
+            return;
+        }
         let filters = if self.muted { Vec::new() } else { self.exception_filters.clone() };
         self.request("setExceptionBreakpoints", json!({"filters": filters}), Pending::Exceptions);
     }
@@ -718,6 +789,8 @@ impl Debugger {
             self.show(chosen);
             return true;
         }
+        // Seen: it need not be shown again.
+        self.waiting.retain(|s| s.thread != id);
         self.thread = Some(id);
         self.unreadable = None;
         self.frames.clear();
@@ -742,6 +815,7 @@ impl Debugger {
     /// Continue after a stop; the next one that waits is then shown.
     pub fn resume(&mut self) -> bool {
         let Some(thread) = self.thread().filter(|_| self.status == Status::Stopped) else { return false };
+        if !self.adapter.one_thread && self.show_next() { return true }
         let thread = if std::mem::take(&mut self.held) { 0 } else { thread };
         self.request("continue", json!({"threadId": thread}), Pending::Control);
         if !self.show_next() { self.running() }
@@ -765,7 +839,7 @@ impl Debugger {
         let (thread, generation) = (stop.thread, self.generation);
         let unsaid = stop.reason == "exception" && stop.description.is_none();
         self.stop = Some(stop);
-        self.request("threads", json!({}), Pending::Threads);
+        for _ in 0..if self.adapter.old_threads { 2 } else { 1 } { self.request("threads", json!({}), Pending::Threads) }
         // A pause of every thread names none: one is chosen once they are known.
         if thread != 0 || !self.held { self.request("stackTrace", json!({"threadId": thread, "startFrame": 0, "levels": FRAME_PAGE}), Pending::StackTrace { generation, start: 0, thread }) }
         if unsaid { self.request("exceptionInfo", json!({"threadId": thread}), Pending::ExceptionInfo { generation }) }
@@ -776,6 +850,8 @@ impl Debugger {
         let Some(thread) = self.thread().filter(|_| self.status == Status::Stopped) else { return false };
         let command = match step { Step::Over => "next", Step::Into => "stepIn", Step::Out => "stepOut" };
         self.request(command, json!({"threadId": thread}), Pending::Control);
+        // The adapter tells anew of those that still wait at the next stop: a step may let them go on.
+        if !self.adapter.one_thread { self.waiting.clear() }
         self.running();
         self.stepping = self.adapter.one_thread.then_some(thread);
         true
@@ -784,9 +860,10 @@ impl Debugger {
     /// Stop the running program wherever it is; threads that wait during a step are stopped already.
     pub fn pause(&mut self) -> bool {
         if self.status != Status::Running { return false }
-        if self.show_next() { return true }
+        if self.adapter.one_thread && self.show_next() { return true }
         let thread = if self.adapter.one_thread { 0 } else { self.threads.first().map_or(1, |t| t.id) };
         self.request("pause", json!({"threadId": thread}), Pending::Control);
+        self.pausing = true;
         true
     }
 
@@ -879,7 +956,7 @@ impl Debugger {
         let expression = expression.trim();
         if expression.is_empty() || self.status == Status::Ended { return }
         self.say(ConsoleKind::Input, expression);
-        let mut args = json!({"expression": expression, "context": "repl"});
+        let mut args = json!({"expression": expression, "context": self.adapter.context});
         if let Some(f) = self.selected_frame() { args["frameId"] = json!(f.id) }
         let generation = self.generation;
         self.request("evaluate", args, Pending::Evaluate { generation, purpose: Purpose::Console });
@@ -895,7 +972,7 @@ impl Debugger {
         self.inspect_latest.insert(slot, seq);
         self.expanded.retain(|k| k.first().is_none_or(|r| r != slot.root()));
         self.inspected.insert(slot, Inspected { expression: expression.to_owned(), answer: Answer::Asking });
-        let mut args = json!({"expression": expression, "context": "repl"});
+        let mut args = json!({"expression": expression, "context": self.adapter.context});
         if let Some(f) = self.selected_frame() { args["frameId"] = json!(f.id) }
         let generation = self.generation;
         self.request("evaluate", args, Pending::Evaluate { generation, purpose: Purpose::Inspect { slot, seq } });
@@ -1152,11 +1229,30 @@ impl Debugger {
         self.run_asked = Some(seq);
     }
 
+    /// The body of an answer to `pending`, its values and types in the words of the program's language.
+    fn body(&self, m: &Value, pending: &Pending) -> Value {
+        let mut body = m.get("body").cloned().unwrap_or(Value::Null);
+        let Some(written) = self.adapter.written else { return body };
+        let put = |v: &mut Value, key: &str| {
+            let (Some(value), Some(kind)) = (string(v, key), string(v, "type")) else { return true };
+            let Some((value, kind)) = written(&string(v, "name").unwrap_or_default(), &value, &kind) else { return false };
+            (v[key], v["type"]) = (value.into(), kind.into());
+            true
+        };
+        match pending {
+            Pending::Evaluate { .. } => { put(&mut body, "result"); }
+            Pending::Variables { .. } => if let Some(all) = body.get_mut("variables").and_then(Value::as_array_mut) { all.retain_mut(|v| put(v, "value")) },
+            _ => {}
+        }
+        body
+    }
+
     fn response(&mut self, m: &Value) {
         let Some(pending) = m.get("request_seq").and_then(Value::as_i64).and_then(|s| self.pending.remove(&s)) else { return };
         let ok = m.get("success").and_then(Value::as_bool).unwrap_or(false);
-        let body = m.get("body").cloned().unwrap_or(Value::Null);
-        let message = if ok { String::new() } else { error_words(m) };
+        let body = self.body(m, &pending);
+        let mut message = if ok { String::new() } else { error_words(m) };
+        if let (Pending::Evaluate { .. }, Some([text, own])) = (&pending, self.adapter.evaluates) && message.contains(text) { message = own.to_owned() }
         match pending {
             Pending::Initialize => {
                 if !ok { return self.refused("initialize", &message) }
@@ -1189,6 +1285,17 @@ impl Debugger {
                 self.changed();
             }
             Pending::Exceptions => if !ok { self.refused("setExceptionBreakpoints", &message) },
+            Pending::Settle | Pending::Command => {
+                // LLDB's console answers with its error's text.
+                let said = body.get("result").and_then(Value::as_str).unwrap_or(&message);
+                if matches!(pending, Pending::Settle) {
+                    if !std::mem::replace(&mut self.unscripted, said.contains("is not a valid command")) && self.unscripted { self.say(ConsoleKind::Info, NO_SCRIPTS) }
+                } else if let Some(number) = said.lines().find_map(|l| l.strip_prefix("Breakpoint ")?.split_once(':')?.0.parse().ok()) {
+                    self.caught = Some(number);
+                } else if said.trim_start().starts_with("error:") || !ok {
+                    self.say(ConsoleKind::Error, said.trim());
+                }
+            }
             Pending::ConfigurationDone => {
                 if !ok { return self.refused("configurationDone", &message) }
                 if self.status == Status::Starting { self.status = Status::Running; self.changed(); }
@@ -1225,7 +1332,14 @@ impl Debugger {
                     path: f.get("source").and_then(|s| s.get("path")).and_then(Value::as_str).filter(|p| !p.is_empty()).map(PathBuf::from),
                     line: f.get("line").and_then(Value::as_u64).unwrap_or(0) as u32,
                     subtle: f.get("presentationHint").and_then(Value::as_str) == Some("subtle"),
-                })));
+                })).map(|mut f| {
+                    if let Some(caught) = &self.adapter.exceptions {
+                        // LLDB gives a function without source as a file of its assembly: `shop`main`.
+                        if f.path.as_deref().and_then(Path::to_str).is_some_and(|p| p.contains('`')) { (f.path, f.line) = (None, 0) }
+                        f.subtle |= f.path.as_deref().is_none_or(|p| (caught.library)(&p.to_string_lossy()));
+                    }
+                    f
+                }));
                 self.total_frames = body.get("totalFrames").and_then(Value::as_u64).map(|n| n as usize).or(self.total_frames);
                 // The whole stack, as RubyMine shows it, up to FRAME_LIMIT frames.
                 let next = self.frames.len();
@@ -1269,7 +1383,7 @@ impl Debugger {
                         value: bounded(v.get("value").and_then(Value::as_str).unwrap_or_default()),
                         kind: string(v, "type").filter(|t| !t.is_empty()),
                         reference: v.get("variablesReference").and_then(Value::as_i64).unwrap_or(0),
-                        expression: string(v, "evaluateName").filter(|e| !e.is_empty()),
+                        expression: string(v, "evaluateName").filter(|e| self.adapter.names && !e.is_empty()),
                         lazy: v.pointer("/presentationHint/lazy").and_then(Value::as_bool).unwrap_or(false),
                     })).collect()).unwrap_or_default())
                 } else {
@@ -1366,6 +1480,7 @@ impl Debugger {
                 let paths: Vec<PathBuf> = self.breakpoints.keys().cloned().collect();
                 for p in paths { self.send_breakpoints(p) }
                 self.send_exceptions();
+                self.settle();
                 self.request("configurationDone", json!({}), Pending::ConfigurationDone);
                 self.configured = true;
             }
@@ -1383,6 +1498,14 @@ impl Debugger {
                     let message = plain(&string(&body, "description").filter(|d| d != "exception: no description").unwrap_or_default());
                     description = Some(if message.trim().is_empty() { name.to_owned() } else { format!("{name}: {}", message.trim()) });
                 }
+                // LLDB pauses a program by a signal, and tells of that one as of any other.
+                let paused = std::mem::take(&mut self.pausing) && description.as_deref() == Some("signal SIGSTOP");
+                let hit = |number: i64| body.get("hitBreakpointIds").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|id| id.as_i64() == Some(number)));
+                let (reason, description) = match &self.adapter.exceptions {
+                    _ if paused => ("pause".to_owned(), None),
+                    Some(caught) if self.caught.is_some_and(hit) => ("exception".to_owned(), Some(caught.name.to_owned())),
+                    _ => (reason, description),
+                };
                 let stop = Stop { thread, reason, description: description.map(|d| bounded(d.trim())) };
                 if self.adapter.one_thread && body.get("allThreadsStopped").and_then(Value::as_bool) == Some(true) {
                     self.held = true;
@@ -1396,6 +1519,19 @@ impl Debugger {
                     self.request("threads", json!({}), Pending::Threads);
                     return self.changed();
                 }
+                let beside = body.get("preserveFocusHint").and_then(Value::as_bool) == Some(true);
+                self.waiting.retain(|s| s.thread != thread);
+                // A step let this thread go on, off its breakpoint: LLDB has no better word for that. A trap of the program's own
+                // comes as the thread to show.
+                if beside && stop.description.as_deref() == Some("signal SIGTRAP") { return self.changed() }
+                if !self.adapter.one_thread && self.status == Status::Stopped && self.stop.as_ref().is_some_and(|s| s.thread != thread) {
+                    if beside {
+                        self.waiting.push(stop);
+                        return self.changed();
+                    }
+                    if self.beside && let Some(shown) = self.stop.take() { self.waiting.insert(0, shown) }
+                }
+                self.beside = beside;
                 self.show(stop);
             }
             // One that ends has no stop to come: not to be waited for, nor shown.
@@ -1417,7 +1553,9 @@ impl Debugger {
                 if category == "telemetry" { return }
                 let text = string(&body, "output").unwrap_or_default();
                 let text = text.strip_suffix('\n').unwrap_or(&text);
-                if !text.is_empty() { self.say(ConsoleKind::Output, text) }
+                let quiet = self.adapter.quiet;
+                let news: Vec<&str> = if quiet.is_empty() { vec![text] } else { text.lines().filter(|l| !quiet.iter().any(|q| l.starts_with(q))).collect() };
+                if news.iter().any(|l| !l.is_empty()) { self.say(ConsoleKind::Output, &news.join("\n")) }
             }
             // java-debug's, for a condition or a message that it cannot evaluate.
             "usernotification" => self.say(ConsoleKind::Error, &string(&body, "message").unwrap_or_default()),

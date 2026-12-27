@@ -334,6 +334,115 @@ fn gui_the_java_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
         [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
 }
 
+/// A Cargo workspace whose program `Shop` Cargo builds until the file `built` is there, open. Its debugger says nothing.
+#[cfg(target_os = "linux")]
+fn rust_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("shop");
+    for dir in [".lenz", "tools", "shop/src/bin", "shop/tests", "store/src"] { std::fs::create_dir_all(root.join(dir)).unwrap() }
+    let root = std::fs::canonicalize(&root).unwrap();
+    let at = root.display();
+    let run = format!("[[configuration]]\nname = \"Shop\"\nkind = \"cargo\"\npackage = \"shop\"\nenv = {{ PATH = \"{at}/tools:/usr/bin:/bin\" }}\n");
+    let cargo = format!("#!/bin/sh\necho '   Compiling shop v0.1.0'\nuntil [ -e '{at}/built' ]; do sleep 0.02; done\n");
+    for (file, text) in [("Cargo.toml", "[workspace]\nmembers = [\"shop\", \"store\"]\n"), ("shop/Cargo.toml", "[package]\nname = \"shop\"\n"), ("store/Cargo.toml", "[package]\nname = \"store\"\n"), ("shop/src/main.rs", "fn main() {\n    let (cart, total) = load();\n    println!(\"{cart:?} {total}\"); // both\n}\n"),
+        ("shop/src/bin/seed.rs", "fn main() {}\n"), ("shop/tests/api.rs", "#[test]\nfn lists() {}\n"), ("store/src/lib.rs", ""), (".gitignore", "tools\nbuilt\n"), (".lenz/run.toml", &run), ("tools/cargo", &cargo), ("tools/lldb-dap", "#!/bin/sh\nexec cat > /dev/null\n")] { std::fs::write(root.join(file), text).unwrap() }
+    for tool in ["cargo", "lldb-dap"] { std::fs::set_permissions(root.join("tools").join(tool), std::fs::Permissions::from_mode(0o755)).unwrap() }
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, |r| r.session().state().run_selected() == Some("Shop"));
+    f.view.update(cx, |v, cx| v.open(root.join("shop/src/main.rs"), cx));
+    settle(cx, &f, active_is("main.rs"));
+    (f, root)
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_a_build_under_debug_is_seen(cx: &mut TestAppContext) {
+    use code_core::terminal::Panel;
+    let (f, root) = rust_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0)));
+    draw(&mut v);
+    let at = |v: &mut VisualTestContext, id: CommandId| f.view.read_with(v, |r, _| r.nav_buttons().iter().find(|b| b.2 == id).map(|b| point(px((b.0 + b.1) / 2.0), px(crate::frame::toolbar_h() / 2.0))));
+    let headline = |r: &ReaderView| r.session().state().debug_headline().map(|h| h.0.to_string()).unwrap_or_default();
+    let debug = at(&mut v, CommandId::DebugSelectedConfiguration).unwrap();
+    v.simulate_click(debug, Modifiers::default());
+    settle(&mut v, &f, |r| headline(r) == "Waiting for the build" && r.session().state().terminal().view(Panel::Run).tabs().count() == 1);
+    draw(&mut v);
+    assert!(at(&mut v, CommandId::StopLaunch).is_some(), "Stop is on");
+    for step in [CommandId::StepOver, CommandId::StepInto, CommandId::StepOut, CommandId::Resume, CommandId::Pause] { assert!(f.view.read_with(&v, |r, _| r.session().disabled(step).is_some()), "{step:?}") }
+    for (w, h) in [(300.0, 200.0), (120.0, 90.0), (1200.0, 700.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+    let stop = at(&mut v, CommandId::StopLaunch).unwrap();
+    v.simulate_click(stop, Modifiers::default());
+    settle(&mut v, &f, |r| headline(r) == "Ended" && !runs(r, "Shop"));
+    // The stop after a build shows Rust's own words beside its line and in its rows.
+    let path = root.join("shop/src/main.rs");
+    f.view.update(&mut v, |r, cx| { r.session_mut_for_tests().debug_stop_for_tests(&path, 3); cx.notify(); });
+    draw(&mut v);
+    let inline = f.view.read_with(&v, |r, _| r.inline_problem_labels());
+    assert!(inline.iter().any(|(line, text, _)| *line == 1 && text == "cart = {items:size=1}  total = 2"), "{inline:?}");
+    let rows = f.view.read_with(&v, |r, _| r.debug_pane_drawn.clone().expect("the second column").rows);
+    let types: Vec<_> = rows.iter().filter_map(|(_, _, row, _)| match row {
+        code_core::session::PaneRow::Variable { name, kind: Some(kind), value, .. } => Some((name.clone(), code_core::session::debug_text::shown_type(Some(kind), value).map(|t| t.into_owned()))),
+        _ => None,
+    }).collect();
+    assert_eq!(types, [("cart".into(), Some("&Cart".into())), ("stock".into(), Some("HashMap<String, u32>".into())), ("total".into(), None)]);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn gui_the_rust_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
+    use code_core::session::{DialogButton, DialogCommand};
+    let (f, root) = rust_project(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(900.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::Open(None)), cx));
+    draw(&mut v);
+    let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
+    let error = |v: &mut VisualTestContext| layout(v).fields.iter().find_map(|s| s.view.error);
+    let ok = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().disabled(DialogButton::Ok).map(|w| w.to_string()));
+    let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
+    let rust = choices.iter().position(|c| c.heading == Some("Rust")).expect("its heading");
+    assert_eq!(choices[rust..].iter().take(2).map(|c| c.label()).collect::<Vec<_>>(), ["Cargo", "cargo test"]);
+    assert!(choices.get(rust + 2).is_none_or(|c| c.heading.is_some()));
+    // Each field's own names are there to choose from; what does not go together says so.
+    let pickers: [&[(&str, &[&str], &str)]; 2] = [&[("bin", &["shop", "seed"], "seed"), ("package", &["shop", "store"], "shop")], &[("package", &["shop", "store"], "shop"), ("target", &["lib", "bin shop", "bin seed", "test api"], "test api")]];
+    for (i, name) in ["Seed", "Api"].into_iter().enumerate() {
+        v.simulate_keystrokes("ctrl-n");
+        draw(&mut v);
+        let label = choices[rust + i].label();
+        for _ in 0..40 {
+            if layout(&mut v).menu.unwrap().rows.iter().any(|(b, _, c)| c.label() == label && layout(&mut v).menu.unwrap().bounds.contains(&b.center())) { break }
+            v.simulate_keystrokes("down");
+            draw(&mut v);
+        }
+        let row = layout(&mut v).menu.unwrap().rows.iter().find(|(.., c)| c.label() == label).unwrap().0.center();
+        v.simulate_click(row, Modifiers::default());
+        draw(&mut v);
+        type_text(&mut v, name);
+        assert_eq!((error(&mut v), ok(&mut v)), (None, None), "{label}: nothing is needed");
+        v.simulate_resize(size(px(400.0), px(300.0)));
+        draw(&mut v);
+        v.simulate_keystrokes("tab");
+        v.simulate_resize(size(px(1100.0), px(900.0)));
+        draw(&mut v);
+        for (field, names, choose) in pickers[i] {
+            f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(DialogCommand::OpenPicker(field)), cx));
+            draw(&mut v);
+            let shown: Vec<String> = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().picker.iter().flat_map(|p| p.shown()).map(|o| o.label).collect());
+            assert_eq!(shown, *names, "{label} {field}");
+            type_text(&mut v, choose);
+            v.simulate_keystrokes("enter");
+            draw(&mut v);
+            assert_eq!((error(&mut v), ok(&mut v)), (None, None), "{label} {field}");
+        }
+    }
+    let button = layout(&mut v).buttons.iter().find(|(_, b, _)| *b == DialogButton::Ok).unwrap().0.center();
+    v.simulate_click(button, Modifiers::default());
+    let list = code_core::run_config::read(&root).unwrap().configurations;
+    assert_eq!(list.iter().map(|c| c.detail()).collect::<Vec<_>>(), ["cargo run -p shop", "cargo run -p shop --bin seed", "cargo test -p shop --test api"]);
+}
+
 /// A project with two scripts and a server of its own, open.
 fn js_project(cx: &mut TestAppContext) -> (Fixture, PathBuf) {
     let f = fixture(cx, None);

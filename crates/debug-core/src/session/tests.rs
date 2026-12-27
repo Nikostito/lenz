@@ -2,7 +2,7 @@ use super::*;
 
 static GEM: Adapter = Adapter {
     id: "rdbg", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({"nonstop": true}), name: "debug gem", update: "update it (gem \"debug\")",
-    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true,
+    threads: "the debug gem reads a thread's stack only while it is paused in Ruby code", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 fn paths() -> Paths {
@@ -86,6 +86,7 @@ impl Fake {
                     else { json!([{"name": "@_action_name", "value": "\"index\"", "type": "String", "variablesReference": 0}]) };
                 self.reply(d, r, true, json!({"variables": vars}));
             }
+            "evaluate" if args["expression"] == "`set panics" => self.reply(d, r, true, json!({"result": "(lldb) set panics\nBreakpoint 7: 2 locations.", "variablesReference": 0})),
             "evaluate" => {
                 let e = args["expression"].as_str().unwrap();
                 if e == "no_such_name" { self.reply(d, r, false, Value::Null) }
@@ -539,7 +540,7 @@ fn muted_breakpoints_are_not_sent_until_unmuted_and_run_to_cursor_still_stops() 
 
 #[test]
 fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
-    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None, one_thread: false, exit_code: true };
+    static X: Adapter = Adapter { id: "x", begin: "launch", launch: |_| json!({"mode": "exec"}), lingers: false, attach: || json!({"pid": 7}), name: "x debugger", update: "update x", threads: "x reads one thread", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None };
     for (mut d, command, arguments) in [(Debugger::new(&X, &paths(), json!({})), "launch", json!({"mode": "exec"})), (Debugger::attach(&X, &paths()), "attach", json!({"pid": 7}))] {
         let mut f = Fake::new();
         f.hits = false;
@@ -557,7 +558,7 @@ fn a_session_speaks_to_its_adapter_with_its_arguments_and_names_it() {
 /// Delve 1.28: it starts the program itself and serves until it is told to go. The messages below are its own.
 static DLV: Adapter = Adapter {
     id: "go", begin: "attach", launch: |p| json!({"mode": "remote", "substitutePath": [{"from": p.opened, "to": p.real}]}), lingers: true,
-    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None, one_thread: false, exit_code: true,
+    attach: || json!({}), name: "Delve", update: "update it", threads: "it runs", terminal: false, no_errors: None, one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 /// Answer the newest request of `command`, which is taken from the outbox.
@@ -693,7 +694,7 @@ fn a_pointer_opens_straight_to_what_it_points_to() {
 /// debugpy 1.8.23, started by Lenz: it asks for the program's terminal. The messages below are its own.
 static PY: Adapter = Adapter {
     id: "debugpy", begin: "launch", launch: |p| json!({"console": "integratedTerminal", "pathMappings": [{"localRoot": p.opened, "remoteRoot": p.real}]}), lingers: true,
-    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]), one_thread: false, exit_code: true,
+    attach: || json!({}), name: "debugpy", update: "update it", threads: "it runs", terminal: true, no_errors: Some(&["SystemExit", "XFailed"]), one_thread: false, exit_code: true, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 fn debugpy() -> (Debugger, Fake) {
@@ -833,7 +834,7 @@ fn ports_other_programs_can_use_end_the_session() {
 
 static JAVA: Adapter = Adapter {
     id: "java", begin: "attach", launch: |_| json!({"hostName": "127.0.0.1"}), lingers: false, attach: || json!({}), name: "java-debug", update: "install version 0.53.1",
-    threads: "it is running", terminal: false, no_errors: None, one_thread: true, exit_code: false,
+    threads: "it is running", terminal: false, no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
 };
 
 /// A Java program that runs, with the threads 1 (`main`) and 6.
@@ -1064,4 +1065,247 @@ fn a_lazy_value_is_read_at_once_and_opens_to_its_children() {
     d.toggle(&key);
     assert_eq!(read(&mut d, &mut f), [(71, Some(CHILD_LIMIT as i64))], "no more than are shown");
     assert_eq!(rows(&d)[1..3], [row("list", "ArrayList@63 size=900", "ArrayList", Fold::Open), row("0", "\"tea\"", "String", Fold::Leaf)]);
+}
+
+/// LLDB, with the commands of Lenz's script. The messages below are its own.
+static LLDB: Adapter = Adapter {
+    id: "lldb-dap", begin: "launch", launch: |_| json!({}), lingers: false, attach: || json!({}), name: "LLDB", update: "update it", threads: "it is running",
+    terminal: true, no_errors: None, one_thread: false, exit_code: false, settle: Some("`lenz_once"), exceptions: Some(Caught { set: "`set panics", remove: "`delete panics", name: "panic", library: |path| path.starts_with("/std/") }), old_threads: true,
+    evaluates: Some(["Expression evaluation in Rust not supported", "LLDB knows names, not calls"]), context: "watch", names: false, quiet: &["Attached to", "(lldb) "],
+    written: Some(|name, value, kind| (name != "user").then(|| (value.trim_start_matches('<').into(), format!("&{kind}")))),
+};
+
+/// What is waiting to be sent: each request by its command, an evaluation by its expression, breakpoints by their number.
+fn sent(d: &mut Debugger) -> (Vec<Value>, Vec<String>) {
+    let out = d.take_outbox();
+    let names = out.iter().map(|r| match (r["command"].as_str().unwrap(), &r["arguments"]) {
+        ("evaluate", a) => { assert_eq!((&a["context"], a.get("frameId")), (&json!("repl"), None)); a["expression"].as_str().unwrap().to_owned() }
+        ("setBreakpoints", a) => format!("{} {}", a["source"]["name"].as_str().unwrap(), a["breakpoints"].as_array().unwrap().len()),
+        (c, _) => c.to_owned(),
+    }).collect();
+    (out, names)
+}
+
+fn lines(lines: &[u32]) -> Vec<Spec> {
+    lines.iter().map(|&line| Spec { line, ..Spec::default() }).collect()
+}
+
+/// A session with LLDB and breakpoints in three files, up to what is sent once it is ready for them.
+fn lldb() -> (Debugger, Fake, Vec<String>) {
+    let (mut d, mut f) = (Debugger::new(&LLDB, &paths(), json!({})), Fake::new());
+    for (file, at) in [("/a.rs", 1), ("/b.rs", 2), ("/c.rs", 3)] { d.set_breakpoints(Path::new(file), lines(&[at])) }
+    d.set_exception_filters(vec!["panic".into()]);
+    let first = d.take_outbox();
+    f.answer(&mut d, &first[0]);
+    let (out, names) = sent(&mut d);
+    for r in &out { f.answer(&mut d, r) }
+    f.run(&mut d);
+    (d, f, names)
+}
+
+/// The session of [`lldb`] stops for breakpoint `number`, with a panic's stack.
+fn panicked(d: &mut Debugger, f: &mut Fake, number: i64) {
+    f.event(d, "stopped", json!({"reason": "breakpoint", "threadId": 1, "description": format!("breakpoint {number}.1"), "text": format!("breakpoint {number}.1"), "hitBreakpointIds": [number], "allThreadsStopped": true}));
+    let out = d.take_outbox();
+    let assembly = |name: &str| json!({"name": name, "path": format!("/shop/target/debug/shop`{name}"), "presentationHint": "deemphasize", "sourceReference": 6});
+    f.reply(d, out.iter().find(|r| r["command"] == "stackTrace").unwrap(), true, json!({"totalFrames": 4, "stackFrames": [
+        {"id": 1, "name": "__rustc::rust_panic", "line": 1, "source": assembly("__rustc::rust_panic")}, {"id": 2, "name": "core::panicking::panic_fmt", "line": 0},
+        {"id": 3, "name": "index", "line": 238, "source": {"name": "index.rs", "path": "/std/index.rs"}}, {"id": 4, "name": "shop::main", "line": 22, "source": {"name": "main.rs", "path": "/shop/src/main.rs"}}]}));
+}
+
+#[test]
+fn threads_that_stop_in_one_moment_are_shown_in_turn() {
+    let stopped = |d: &mut Debugger, f: &mut Fake, thread: i64, quiet: bool| f.event(d, "stopped", json!({"reason": "breakpoint", "threadId": thread, "hitBreakpointIds": [1], "allThreadsStopped": true, "preserveFocusHint": quiet}));
+    let shown = |d: &Debugger| (d.stop().map(|s| s.thread), d.waiting().iter().map(|s| s.thread).collect::<Vec<_>>());
+    let commands = |d: &mut Debugger, f: &mut Fake| { let n = f.seen.len(); f.run(d); f.seen[n..].iter().filter(|c| ["continue", "next", "pause"].contains(&c.as_str())).cloned().collect::<Vec<_>>() };
+    // The one that LLDB would show may be told of first or last.
+    for order in [[(6, false), (1, true)], [(1, true), (6, false)]] {
+        let (mut d, mut f, _) = lldb();
+        for (thread, quiet) in order { stopped(&mut d, &mut f, thread, quiet) }
+        assert_eq!(shown(&d), (Some(6), vec![1]));
+        commands(&mut d, &mut f);
+        // A step is the shown thread's: LLDB tells of the other anew while it waits.
+        assert!(d.step(Step::Over));
+        assert_eq!(commands(&mut d, &mut f), ["next"]);
+        assert!(d.pause());
+        assert_eq!(commands(&mut d, &mut f), ["pause"], "the program runs");
+        for (thread, quiet) in order { stopped(&mut d, &mut f, thread, quiet) }
+        assert_eq!(shown(&d), (Some(6), vec![1]));
+        commands(&mut d, &mut f);
+        assert!(d.resume());
+        assert_eq!((shown(&d), commands(&mut d, &mut f)), ((Some(1), vec![]), vec![]), "nothing went on");
+        assert!(d.resume());
+        assert_eq!((commands(&mut d, &mut f), d.status()), (vec!["continue".to_owned()], &Status::Running));
+    }
+    // A step let the waiting one go on: LLDB tells of it no more, or of a trap that nobody set.
+    for order in [vec![6], vec![6, 1], vec![1, 6]] {
+        let (mut d, mut f, _) = lldb();
+        for (thread, quiet) in [(6, false), (1, true)] { stopped(&mut d, &mut f, thread, quiet) }
+        commands(&mut d, &mut f);
+        assert!(d.step(Step::Over));
+        for thread in order {
+            let how = if thread == 6 { json!({"reason": "step", "threadId": 6, "allThreadsStopped": true, "preserveFocusHint": false}) }
+                else { json!({"reason": "exception", "description": "signal SIGTRAP", "text": "signal SIGTRAP", "threadId": 1, "allThreadsStopped": true, "preserveFocusHint": true}) };
+            f.event(&mut d, "stopped", how);
+        }
+        assert_eq!((shown(&d), d.status()), ((Some(6), vec![]), &Status::Stopped));
+        commands(&mut d, &mut f);
+        assert!(d.resume());
+        assert_eq!((commands(&mut d, &mut f), d.status()), (vec!["continue".to_owned()], &Status::Running));
+    }
+    // One that the user looked at does not wait.
+    let (mut d, mut f, _) = lldb();
+    for (thread, quiet) in [(1, false), (6, true)] { stopped(&mut d, &mut f, thread, quiet) }
+    commands(&mut d, &mut f);
+    assert!(d.select_thread(6));
+    assert!(d.resume());
+    assert_eq!(commands(&mut d, &mut f), ["continue"]);
+}
+
+#[test]
+fn an_adapters_chatter_is_not_shown() {
+    let (mut d, mut f, _) = lldb();
+    let before = d.console_count();
+    for (category, text) in [("console", "Attached to process 12.\r\n"), ("console", "(lldb) command script import x\nerror: no module x\n"), ("console", "sum 3\n"), ("console", "Tied to a wall\n"), ("stdout", "Attached to process 13\n")] {
+        f.event(&mut d, "output", json!({"category": category, "output": text}));
+    }
+    assert_eq!(said(&d).split_off(said(&d).len() - (d.console_count() - before) as usize), ["error: no module x", "sum 3", "Tied to a wall"]);
+}
+
+#[test]
+fn a_value_and_its_type_are_in_the_programs_own_words() {
+    let (mut d, mut f, _) = lldb();
+    stop(&mut d, &mut f);
+    assert_eq!(d.local("count"), Some(("1", Some("&Integer"))));
+    assert_eq!(d.local("user"), None, "the compiler made it");
+    d.add_watch("sum");
+    d.inspect(Slot::Window, "user");
+    d.evaluate("n");
+    f.run(&mut d);
+    let shown = |r: &VariableRow| (r.value.clone(), r.kind.clone());
+    assert_eq!(shown(&d.inspect_rows(Slot::Window)[0]), ("user>".into(), Some("&Object".into())));
+    assert_eq!((d.watches()[0].value.clone(), d.watches()[0].kind.as_deref()), (Some(Ok("sum>".into())), Some("&Object")));
+    assert_eq!(said(&d).pop().unwrap(), "n>");
+}
+
+#[test]
+fn a_panic_is_an_exception_and_shows_the_projects_own_line() {
+    let (mut d, mut f, _) = lldb();
+    panicked(&mut d, &mut f, 7);
+    let stop = |d: &Debugger| d.stop().map(|s| (s.reason.clone(), s.description.clone())).unwrap();
+    assert_eq!(stop(&d), ("exception".into(), Some("panic".into())));
+    assert_eq!(d.selected_frame().map(|f| (f.name.as_str(), f.line)), Some(("shop::main", 22)));
+    let frames: Vec<_> = d.frames().iter().map(|f| (f.path.as_deref().map(|p| p.to_str().unwrap()), f.line, f.subtle)).collect();
+    assert_eq!(frames, [(None, 0, true), (None, 0, true), (Some("/std/index.rs"), 238, true), (Some("/shop/src/main.rs"), 22, false)], "assembly is no file");
+    // The user's own breakpoint there is one, and shows its place.
+    f.run(&mut d);
+    panicked(&mut d, &mut f, 3);
+    assert_eq!((stop(&d).0, d.selected_frame().map(|f| f.id)), ("breakpoint".into(), Some(1)));
+}
+
+#[test]
+fn breakpoints_are_settled_before_the_program_starts() {
+    let (mut d, mut f, names) = lldb();
+    assert_eq!(names, ["launch", "a.rs 1", "b.rs 1", "c.rs 1", "`set panics", "`lenz_once", "configurationDone"]);
+    assert_eq!(*d.status(), Status::Running);
+    // While it runs, once for all that is sent together.
+    d.set_breakpoints(Path::new("/a.rs"), lines(&[1, 4]));
+    d.set_breakpoints(Path::new("/b.rs"), lines(&[]));
+    assert_eq!(sent(&mut d).1, ["a.rs 2", "b.rs 0", "`lenz_once"]);
+    assert!(d.take_outbox().is_empty());
+    d.set_muted(true);
+    f.run(&mut d);
+    d.set_pass(Some(("/c.rs".into(), 3)));
+    assert_eq!(sent(&mut d).1, ["c.rs 1", "`lenz_once"]);
+    // Another adapter has no such command.
+    let (mut d, _) = started();
+    d.set_breakpoints(Path::new("/app/c.rb"), Vec::new());
+    assert_eq!(sent(&mut d).1, ["c.rb 0"]);
+}
+
+#[test]
+fn an_lldb_without_python_says_so_once() {
+    let (mut d, _, _) = lldb();
+    for (line, asks) in [(8, true), (9, false)] {
+        d.set_breakpoints(Path::new("/a.rs"), lines(&[line]));
+        let (out, names) = sent(&mut d);
+        assert_eq!(names.contains(&"`lenz_once".to_owned()), asks);
+        if !asks { break }
+        d.handle(&json!({"type": "response", "request_seq": out.last().unwrap()["seq"], "command": "evaluate", "success": true, "body": {"result": "error: 'lenz_once' is not a valid command.\n"}}));
+    }
+    assert_eq!(said(&d), [NO_SCRIPTS]);
+}
+
+#[test]
+fn stop_on_exceptions_by_commands() {
+    let (mut d, _, _) = lldb();
+    d.set_exception_filters(Vec::new());
+    assert_eq!(sent(&mut d).1, ["`delete panics"]);
+    d.set_exception_filters(vec!["panic".into()]);
+    let (out, names) = sent(&mut d);
+    assert_eq!(names, ["`set panics"]);
+    d.set_muted(true);
+    assert_eq!(sent(&mut d).1, ["a.rs 0", "b.rs 0", "c.rs 0", "`delete panics", "`lenz_once"]);
+    d.set_exception_filters(Vec::new());
+    d.set_muted(false);
+    assert_eq!(sent(&mut d).1, ["a.rs 1", "b.rs 1", "c.rs 1", "`lenz_once"], "nothing to set or to remove");
+    // Its answer is no error's, or is shown.
+    for (result, shown) in [("Breakpoint 4: where = shop`rust_panic", 0), ("error: no such option\n", 1)] {
+        d.pending.insert(out[0]["seq"].as_i64().unwrap(), Pending::Command);
+        d.handle(&json!({"type": "response", "request_seq": out[0]["seq"], "command": "evaluate", "success": true, "body": {"result": result}}));
+        assert_eq!(said(&d).len(), shown);
+    }
+    // None set at the start, none removed.
+    let (mut d, mut f) = (Debugger::new(&LLDB, &paths(), json!({})), Fake::new());
+    let first = d.take_outbox();
+    f.answer(&mut d, &first[0]);
+    assert_eq!(sent(&mut d).1, ["launch", "configurationDone"]);
+}
+
+#[test]
+fn the_second_answer_names_the_threads() {
+    let (mut d, mut f, _) = lldb();
+    f.event(&mut d, "stopped", json!({"reason": "breakpoint", "threadId": 7, "description": "breakpoint 1.1", "allThreadsStopped": true}));
+    let asked: Vec<Value> = d.take_outbox().into_iter().filter(|r| r["command"] == "threads").collect();
+    assert_eq!(asked.len(), 2);
+    for (r, name) in asked.iter().zip(["old", "main"]) { f.reply(&mut d, r, true, json!({"threads": [{"id": 7, "name": name}]})) }
+    assert_eq!(d.threads()[0].name, "main");
+}
+
+#[test]
+fn a_pause_by_a_signal_is_a_pause() {
+    let (mut d, mut f, _) = lldb();
+    let signal = json!({"reason": "exception", "threadId": 1, "description": "signal SIGSTOP", "allThreadsStopped": true});
+    let stop = |d: &Debugger| { let s = d.stop().unwrap(); (s.reason.clone(), s.description.clone()) };
+    assert!(d.pause());
+    f.run(&mut d);
+    f.event(&mut d, "stopped", signal.clone());
+    f.run(&mut d);
+    assert_eq!(stop(&d), ("pause".into(), None));
+    assert!(!f.seen.contains(&"exceptionInfo".to_owned()));
+    // From elsewhere it is what it says.
+    d.resume();
+    f.run(&mut d);
+    f.event(&mut d, "stopped", signal);
+    assert_eq!(stop(&d), ("exception".into(), Some("signal SIGSTOP".into())));
+}
+
+#[test]
+fn a_long_refusal_becomes_one_line() {
+    let (mut d, mut f, _) = lldb();
+    f.event(&mut d, "stopped", json!({"reason": "breakpoint", "threadId": 1, "allThreadsStopped": true}));
+    f.run(&mut d);
+    for (text, shown) in [("Expression evaluation in Rust not supported. Falling back to default language. Ran expression as 'Objective C++'.\nerror: <user expression 0>:1:7", "LLDB knows names, not calls"), ("no variable named x", "no variable named x")] {
+        d.evaluate("items.len()");
+        let r = d.take_outbox().pop().unwrap();
+        d.handle(&json!({"type": "response", "request_seq": r["seq"], "command": "evaluate", "success": false, "body": {"error": {"id": 1, "format": text}}}));
+        assert_eq!(said(&d).last(), Some(&shown));
+        // In `repl` LLDB would run a command of that name.
+        assert_eq!(r["arguments"]["context"], "watch");
+    }
+    // Nor do its names read a value again.
+    d.nodes.insert(5, Children::Loading);
+    d.pending.insert(900, Pending::Variables { generation: d.generation, reference: 5 });
+    d.handle(&json!({"type": "response", "request_seq": 900, "command": "variables", "success": true, "body": {"variables": [{"name": "[0]", "value": "3", "evaluateName": "*([0])", "variablesReference": 0}]}}));
+    assert!(matches!(&d.nodes[&5], Children::Loaded(v) if v[0].expression.is_none()));
 }

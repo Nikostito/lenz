@@ -146,6 +146,8 @@ pub struct DebugSession {
     pub(super) stopping: bool,
     /// What the program's tab, of this key, starts with once the adapter asks for it or the language's server is ready.
     awaited: Option<Box<(crate::test_run::Plan, String)>>,
+    /// Its adapter failed with the program waiting for it: that was said, and the program is told to end.
+    pub(super) failed: bool,
 }
 
 /// How Lenz comes to a program's debugger.
@@ -156,6 +158,13 @@ pub(super) enum Reach {
     Adapter { command: Box<std::process::Command>, launch: serde_json::Value, tab: Box<(crate::test_run::Plan, String)> },
     /// The language's server connects to this socket of Lenz's, then says where the program of this plan and key comes.
     LanguageServer { listener: debug_core::connection::Listener, tab: Box<(crate::test_run::Plan, String)> },
+    /// The tab opens at once. When the program waits there, by the files of this folder, Lenz starts the adapter and tells it.
+    Held { folder: PathBuf, command: Box<std::process::Command>, launch: serde_json::Value },
+}
+
+impl Reach {
+    /// Whether the program's tab opens before its debugger is there.
+    pub(super) fn tab_first(&self) -> bool { matches!(self, Self::Socket(..) | Self::Held { .. }) }
 }
 
 /// Gives the debugger's messages on, and what waits for the connection that brings them.
@@ -184,12 +193,18 @@ impl DebugSession {
     fn new(id: u64, label: String, with: &'static run_config::Debugger, debugger: Debugger) -> Self {
         Self {
             label, id, debugger, with, tab: DebugTab::default(), evaluate: String::new(), pane_at: None, program: None, connection: None, cancel: Arc::default(),
-            shown_stop: None, threads_open: false, run_to: None, evaluating: Default::default(), stopping: false, awaited: None,
+            shown_stop: None, threads_open: false, run_to: None, evaluating: Default::default(), stopping: false, awaited: None, failed: false,
         }
     }
 
     /// Whether the language's server debugs it, which lets go of a program and cannot end it.
     pub(super) fn by_server(&self) -> bool { matches!(self.with.way, Way::LanguageServer { .. }) }
+
+    /// Whether its program waits in the tab until the debugger has it, and that has not happened.
+    pub(super) fn held(&self) -> bool { matches!(self.with.way, Way::Held { .. }) && !self.debugger.begun() }
+
+    /// Whether the program that it waits for is still being built.
+    fn building(&self) -> bool { self.held() && self.connection.is_none() }
 
     pub(super) fn ended(&self) -> bool {
         *self.debugger.status() == debug_core::Status::Ended
@@ -651,6 +666,7 @@ impl State {
         let g = &d.debugger;
         let root = self.project.as_ref().map(|p| p.root());
         let (title, place) = match g.status() {
+            debug_core::Status::Starting if d.building() => ("Waiting for the build".to_owned(), None),
             debug_core::Status::Starting => ("Starting…".to_owned(), None),
             debug_core::Status::Running => ("Running".to_owned(), Some(g.waiting().len()).filter(|&n| n > 0).map(|n| format!("{}: Pause shows {}", more_stopped(n), if n == 1 { "it" } else { "them" }))),
             debug_core::Status::Ended => (match g.exit_code() { Some(c) => format!("Ended (exit code {c})"), None => "Ended".to_owned() }, None),
@@ -1014,6 +1030,9 @@ impl Session {
         if exit.success() || d.debugger.exit_code().is_some() { exit.code = d.debugger.exit_code().filter(|_| !d.stopping).map(|c| c as i32) }
     }
 
+    /// The private folder of program `id`'s debugger.
+    pub(super) fn folder_of(&self, id: u64) -> Option<PathBuf> { self.socket_of(id).map(|s| adapters(&s)) }
+
     /// Put `plan` under `with` for debug session `id`: how its debugger is reached.
     pub(super) fn reach(&mut self, with: &'static run_config::Debugger, id: u64, plan: &mut crate::test_run::Plan, site: Site) -> Result<Reach, String> {
         let Site { root, own, key, at } = site;
@@ -1023,10 +1042,14 @@ impl Session {
                 *plan = start(plan.clone(), root, &socket)?;
                 Ok(Reach::Socket(socket, wait))
             }
-            Way::Adapter { begin, .. } => {
+            Way::Adapter { begin, .. } | Way::Held { begin, .. } => {
                 let folder = adapters(&self.socket_path(id)?);
                 lenz_content::write::private_dir_builder().create(&folder).map_err(|e| format!("Debug needs a private folder for its socket: {e}"))?;
-                let begin = match begin(plan, &run_config::Aid { folder: &folder, cache: &self.index_cache_dir, settings: self.state.semantics.settings() }) {
+                let begun = begin(plan, &run_config::Aid { folder: &folder, cache: &self.index_cache_dir, settings: self.state.semantics.settings() }).and_then(|begin| {
+                    if let Way::Held { hold, .. } = with.way { hold(plan, &held::script(&folder)?)? }
+                    Ok(begin)
+                });
+                let begin = match begun {
                     Ok(begin) => begin,
                     Err(why) => { self.forget_socket(id); return Err(why) }
                 };
@@ -1034,6 +1057,7 @@ impl Session {
                 let mut command = std::process::Command::new(begin.program.as_ref().unwrap_or(&plan.program));
                 command.args(begin.args).envs(own).current_dir(&plan.cwd);
                 for name in begin.without { command.env_remove(name); }
+                if matches!(with.way, Way::Held { .. }) { return Ok(Reach::Held { folder, command: Box::new(command), launch: begin.launch }) }
                 Ok(Reach::Adapter { command: Box::new(command), launch: begin.launch, tab: Box::new((plan.clone(), key.to_owned())) })
             }
             Way::LanguageServer { .. } => {
@@ -1054,7 +1078,7 @@ impl Session {
     /// Start a debug session for the program just started, or about to be: the debugger state, its breakpoints, the
     /// debug view, and the connection off the UI thread.
     pub(super) fn start_debugger(&mut self, with: &'static run_config::Debugger, id: u64, label: String, mut reach: Reach) {
-        let launch = match &mut reach { Reach::Adapter { launch, .. } => launch.take(), _ => serde_json::Value::Null };
+        let launch = match &mut reach { Reach::Adapter { launch, .. } | Reach::Held { launch, .. } => launch.take(), _ => serde_json::Value::Null };
         self.start_debugger_with(with, Debugger::new(&with.adapter, &self.debug_paths(), launch), id, label, reach)
     }
 
@@ -1072,7 +1096,7 @@ impl Session {
             None => label.strip_prefix("Debug ").map_or_else(|| label.clone(), str::to_owned),
         };
         let program = launched.and_then(|p| Some((p.terminal?, p.generation)));
-        debugger.note(&format!("Waiting for the debugger of {label}…"));
+        debugger.note(&format!("Waiting for the {} of {label}…", if matches!(reach, Reach::Held { .. }) { "build" } else { "debugger" }));
         let mut session = DebugSession::new(id, label, with, debugger);
         session.program = program;
         let cancel = session.cancel.clone();
@@ -1080,6 +1104,7 @@ impl Session {
             Reach::Socket(socket, wait) => Box::new(move |cancel, deliver| Connection::connect(&socket, wait, cancel, deliver)),
             Reach::Adapter { command, tab, .. } => { session.awaited = Some(tab); Box::new(move |_, deliver| Connection::spawn(*command, deliver)) }
             Reach::LanguageServer { listener, tab } => { session.awaited = Some(tab); Box::new(move |cancel, deliver| Connection::accept(listener, SERVER_WAIT, cancel, deliver)) }
+            Reach::Held { folder, command, .. } => Box::new(move |cancel, deliver| { held::wait(&folder, cancel)?; Connection::spawn(*command, deliver) }),
         };
         // The first of a build's test processes may be over while those after it still come.
         self.state.debug.retain(|d| !d.ended() || d.by_server() && d.connection.is_some());
@@ -1204,6 +1229,7 @@ impl Session {
         let front = self.state.debug_shown == Some(id) && self.state.debug_window_shown();
         let Some(d) = self.state.session_mut(id).filter(|d| !d.ended()) else { return Effect::default() };
         let Some(run) = d.debugger.take_run() else { return Effect::default() };
+        if matches!(d.with.way, Way::Held { .. }) { self.begin_held(id, &run.args); return Effect::default() }
         let mut args = run.args.into_iter();
         let (Some((mut plan, key)), Some(program)) = (d.awaited.take().map(|a| *a), args.next()) else { return Effect::default() };
         (plan.program, plan.args) = (program, args.collect());
@@ -1212,6 +1238,30 @@ impl Session {
             if let Some(value) = value { plan.env.push((name, value)) }
         }
         self.open_tab(id, &plan, &key, front)
+    }
+
+    /// The adapter of session `id` says which `command` its program, which waits in the tab, is to be started by.
+    fn begin_held(&mut self, id: u64, command: &[std::ffi::OsString]) {
+        let folder = self.folder_of(id);
+        let Some(d) = self.state.session_mut(id) else { return };
+        // The program, and what follows it, are what the script has.
+        let launcher = command.iter().position(|a| a == "--launch-target").and_then(|at| command.get(..=at));
+        d.debugger.ran(match (folder, launcher) {
+            (Some(folder), Some(launcher)) => { held::begin(folder, launcher, d.cancel.clone()); Ok(None) }
+            _ => Err("Lenz does not know this way to start the program"),
+        });
+    }
+
+    /// The adapter of session `id` failed, as `why` says, before it had the program that waits for it in the tab: that ends.
+    fn held_in_vain(&mut self, id: u64, why: String) {
+        let Some(tab) = self.launches.program(id).filter(|p| !p.over).and_then(|p| p.terminal) else { return };
+        // Stopped, it is ending already.
+        let Some(d) = self.state.session_mut(id).filter(|d| !d.failed && !d.cancel.load(std::sync::atomic::Ordering::Relaxed)) else { return };
+        d.failed = true;
+        d.debugger.note(&why);
+        d.debugger.closed();
+        self.state.messages.push(why);
+        self.stop_terminal(tab);
     }
 
     /// The language's server opened the debugger of session `id`, or says why not: the program's tab opens.
@@ -1263,6 +1313,7 @@ impl Session {
     }
 
     pub(super) fn debug_connected(&mut self, id: u64, result: Result<Arc<Connection>, String>) -> Effect {
+        let program = self.folder_of(id).and_then(|folder| held::program(&folder));
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
         match result {
             // Stopped before that: the adapter goes with its connection.
@@ -1270,8 +1321,10 @@ impl Session {
             Ok(c) => {
                 d.connection = Some(c);
                 d.debugger.note("Connected");
+                if let Some(program) = program { d.debugger.set_launch(serde_json::json!({"program": program})) }
                 self.flush_debugger();
             }
+            Err(e) if d.held() => { let why = self.no_adapter(id, &e); self.held_in_vain(id, why) }
             Err(e) => {
                 let ended = self.launches.program(id).is_none_or(|p| p.over);
                 let why = if self.awaits_tab(id) { self.no_adapter(id, &e) } else { format!("The debugger did not connect: {e}") };
@@ -1326,6 +1379,10 @@ impl Session {
     /// Session `id` ended, its adapter's last `words` read: one without a tab to say so is over, and an adapter goes.
     fn debug_over(&mut self, id: u64, words: &str) -> Effect {
         if self.awaits_tab(id) { let why = self.no_adapter(id, words); return self.program_over(id, true, &why) }
+        if self.state.session_mut(id).is_some_and(|d| d.held()) { let why = self.no_adapter(id, words); self.held_in_vain(id, why); return Effect::default() }
+        let Some(d) = self.state.session_mut(id) else { return Effect::default() };
+        // What started the stopped program would go on with its next one, as Cargo with the documentation's tests.
+        if d.stopping && matches!(d.with.way, Way::Held { .. }) && let Some((tab, _)) = d.program { self.stop_terminal(tab) }
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
         if d.with.adapter.terminal && d.connection.take().is_some() && let (Some(why), Some((tab, _))) = (d.debugger.failure(), d.program) {
             self.state.messages.push(why.to_owned());
@@ -2058,7 +2115,7 @@ impl Session {
         // `path`'s own debugger; one that reads any other file is Ruby's.
         let with = run_config::for_file(path, None).unwrap_or(&run_config::ruby::RDBG);
         let (go, python, java) = (with.adapter.id == "go", with.adapter.id == "debugpy", std::ptr::eq(with, &run_config::java::JAVA_DEBUG));
-        let js = with.adapter.id == "js-debug";
+        let (js, rust) = (with.adapter.id == "js-debug", with.adapter.id == "lldb-dap");
         let mut d = Debugger::new(&with.adapter, &self.debug_paths(), serde_json::Value::Null);
         for source in self.state.breakpoints.sources() { d.set_breakpoints(&source, self.state.breakpoints.specs(&source)) }
         d.set_muted(self.state.breakpoints_muted);
@@ -2086,6 +2143,10 @@ impl Session {
                     {"name": "total", "value": "2", "type": "number", "evaluateName": "total", "variablesReference": 0},
                     {"name": "items", "value": "(2) ['tea', 'milk']", "type": "Array", "evaluateName": "items", "variablesReference": 8},
                     {"name": "user", "value": "{name: 'Ada'}", "type": "User", "evaluateName": "user", "variablesReference": 9}]}),
+                "variables" if rust => json!({"variables": [
+                    {"name": "cart", "value": "0x00007ffd3cfa5118 {items:size=1}", "type": "shop::Cart *", "variablesReference": 8},
+                    {"name": "stock", "value": "size=1", "type": "std::collections::hash::map::HashMap<alloc::string::String, unsigned int, std::hash::random::RandomState, alloc::alloc::Global>", "variablesReference": 9},
+                    {"name": "total", "value": "2", "type": "unsigned int", "variablesReference": 0}]}),
                 "threads" => json!({"threads": [{"id": 1, "name": "#1 main"}]}),
                 "stackTrace" => json!({"stackFrames": [{"id": 1, "name": "<main>", "line": line, "source": {"path": path}}], "totalFrames": 1}),
                 "scopes" => json!({"scopes": [{"name": "Local variables", "variablesReference": 7}]}),

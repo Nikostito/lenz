@@ -1,7 +1,7 @@
 # Running tests
 
-Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java), and
-[JavaScript's and TypeScript's](#javascript-and-typescript) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
+Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java),
+[JavaScript's and TypeScript's](#javascript-and-typescript), and [Rust's](#rust) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
 
@@ -31,7 +31,7 @@ a test file runs whole, a source file runs its test, as Go to Test finds it, and
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
 Lenz recognises (the other languages' are below: [Go](#go), [Python](#python), [Java](#java), [JavaScript and
-TypeScript](#javascript-and-typescript)):
+TypeScript](#javascript-and-typescript), [Rust](#rust)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
   `example` / `scenario` / `its` examples, with their `x` and `f` forms. `shared_examples` bodies get no control.
@@ -70,7 +70,7 @@ skipped) and passes them to one command, named `RSpec: spec/models (12 files)` i
 same files again. A folder with no tests says so, an unsaved test file in it is refused like a file's, and so is a
 folder whose paths would pass 256 KiB of arguments.
 
-Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml`, `package.json` or Java build, an engine)
+Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml`, `package.json`, `Cargo.toml` or Java build, an engine)
 cannot share a command: each group runs by its own, one after the other, the largest first, for a folder and for the
 changes commands. It is one run: every file shows as running from the start, the failures are one list, each group has
 its own tab in the Run window, and a last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that
@@ -84,7 +84,7 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, JUnit, Vitest, Jest, Node or Bun is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, JUnit, Vitest, Jest, Node, Bun or `cargo test` is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
@@ -93,7 +93,8 @@ edits is refused like a file's run.
 ## How a run starts
 
 In Ruby (below are [Go's](#how-a-go-run-starts), [Python's](#how-a-python-run-starts),
-[Java's](#how-a-java-run-starts) and [JavaScript's](#how-a-javascript-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or
+[Java's](#how-a-java-run-starts), [JavaScript's](#how-a-javascript-run-starts) and
+[Rust's](#how-a-rust-run-starts)), the run's folder is the nearest folder above the test holding a `Gemfile` or
 `gems.rb` (inside the open folder); without one, the folder holding `spec/` or `test/`. Lenz starts the program directly
 in a terminal tab named **Tests** (no shell, so nothing is quoted or expanded), and the keyboard stays in the editor.
 
@@ -297,6 +298,41 @@ so a report file they write (`junit.xml`) stays as it was. Those in the argument
 - Not run: Playwright, Cypress and Mocha, Vitest's browser mode and tests inside source files, Create React App's
   `react-scripts test`, and tests in a project with Yarn's Plug'n'Play. A script runs them, without marks.
 
+## Rust
+
+Lenz runs Rust's tests with **`cargo test`**. A `.rs` file has a control beside every function under `#[test]` or an attribute like
+it (`#[tokio::test]`, `#[rstest]`, `#[test_case]`), and beside every module that holds tests.
+
+- A test with **cases** (`#[case]`, `#[values]`, `#[test_case]`) counts as its cases, and the mark beside it is what they add up to.
+- **Show Test Difference** works for a failed `assert_eq!`, with both values as the failure prints them.
+- **A whole run** goes through every test program, also after one failed (`--no-fail-fast`).
+- A module or a file is chosen by a part of its tests' names, as Cargo does it: `cart::tests::` also runs the tests of a module
+  `old_cart`.
+- An `#[ignore]`d test shows as skipped. `--include-ignored` as Test arguments of a configuration runs it.
+- **Tests in documentation** run with the configuration "cargo test" and are in the list of results. The run of a folder
+  leaves them out.
+- A test that ends its whole program (`std::process::abort`, a stack overflow) leaves no result of its own there: the program is
+  one failed result, and the tests that had not ended are not counted as passed.
+- A build that fails is one error at the compiler's line.
+- Tests that a macro writes (inside `proptest!`) have no controls; the list of results has them.
+
+[Create Test](README.md) writes into the open file, as Rust keeps its tests there: a first `#[test]` in the module `tests`, made
+where there is none. The file is not saved, and one Undo takes the test back.
+
+### How a Rust run starts
+
+The run's folder is that of the nearest `Cargo.toml` above the test:
+
+| What runs | Command |
+| --- | --- |
+| One test | `cargo test -p store --lib --no-fail-fast -- --exact cart::tests::adds` |
+| A module or a file | the same, with `-- cart::tests::` or `-- cart::` at the end |
+| A file in `tests/` | `cargo test -p store --test orders --no-fail-fast` |
+
+Lenz reads the results from the run's own text in its tab, so nothing is added to your tests and the tab shows what
+`cargo test` prints. With `--nocapture` a test may print a line that looks like a result; Lenz then waits for each program's end and goes
+by the list of failures there. Benchmarks and cargo-nextest are not run.
+
 ## Limits
 
 - Ruby code lenses from `ruby-lsp` are not shown; controls come from Lenz's own syntax tree, so they work without
@@ -311,4 +347,5 @@ so a report file they write (`junit.xml`) stays as it was. Those in the argument
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
   to 3.14 on Linux. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
   3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. JavaScript's: Vitest 3 to 5,
-  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Other versions and native macOS are unverified.
+  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. Other versions and native macOS are
+  unverified.

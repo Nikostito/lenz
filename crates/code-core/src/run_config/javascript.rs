@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Configuration, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
+use super::{Configuration, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_run::Plan};
 
 mod create;
@@ -27,7 +27,7 @@ pub static GROUP: Group = Group {
     offers,
     open_file,
     runner: Some(tests::runner),
-    new_test: Some(&create::NEW_TESTS),
+    new_test: Some(Made::File(&create::NEW_TESTS)),
     tool: Some(Tool { program: "node", provider: PROVIDER, own: None }),
     debugger: Some(&JS_DEBUG),
 };

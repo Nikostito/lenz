@@ -34,6 +34,9 @@ mod java_tests;
 #[cfg(target_os = "linux")]
 mod js_debug;
 mod js_tests;
+#[cfg(target_os = "linux")]
+mod rust_debug;
+mod rust_tests;
 mod json;
 mod projects;
 mod yaml_erb;
