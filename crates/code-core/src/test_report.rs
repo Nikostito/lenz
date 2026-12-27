@@ -337,7 +337,8 @@ impl Reader {
         if line.iter().all(u8::is_ascii_whitespace) {
             return;
         }
-        match serde_json::from_slice(line) {
+        // A test may say what is not text.
+        match serde_json::from_str(&String::from_utf8_lossy(line)) {
             Ok(event) => events.push(event),
             Err(_) => self.malformed += 1,
         }

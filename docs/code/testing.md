@@ -494,7 +494,8 @@ Lenz runs shell scripts' tests with **[Bats](https://bats-core.readthedocs.io)**
 - **Show Test Difference** works for the two values that bats-assert prints in one line each.
 - The tests of one name in several files run together, since Bats chooses tests by their names. A name with `$`, `"`, `` ` `` or `\` in it
   may also run another that differs only there.
-- A folder's run leaves out the folders `bats`, `test_helper` and `node_modules`, where Bats' own libraries are.
+- A folder's run leaves out the folders `test_helper` and `node_modules`, where Bats' libraries are, and the tests of a Bats that is in
+  a folder `bats`.
 - Tests are not debugged.
 
 | What runs | Command |

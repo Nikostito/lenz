@@ -96,9 +96,9 @@ pub(crate) fn tests(file: &Path) -> Vec<TestItem> {
     parse_with(Language::Kotlin, text.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).map(|t| t.items).unwrap_or_default()
 }
 
-/// A target's names for a build tool: a test's or a class's, or for a whole file those of all its classes with tests.
-pub(super) fn target_names(target: &Target) -> Vec<String> {
-    let tests = tests(&target.file);
+/// A target's names for a build tool, given the `tests` of its file: a test's or a class's, or for a whole file those of all its
+/// classes with tests.
+pub(super) fn target_names(target: &Target, tests: &[TestItem]) -> Vec<String> {
     let class = |name: &str| class_name(&target.file, name);
     let method = |name: &str| {
         let (of, own) = name.rsplit_once('.')?;
@@ -223,6 +223,25 @@ pub(crate) mod tests {
         assert_eq!(last("shop.CartTest#adds two prices, both #1, shop.CartTest$When empty#pays"), ["shop.CartTest.adds two prices, both #1", "shop.CartTest$When empty.pays"]);
         assert_eq!(last("shop.CartTest#a,CartTest#b shop.PriceTest"), ["shop.CartTest.a", "CartTest.b", "shop.PriceTest"]);
         assert_eq!(last("ATest BTest,CTest"), ["ATest", "BTest", "CTest"]);
+        // Classes without their package, after a test and after a class inside another.
+        assert_eq!(last("CartTest#a,PriceTest"), ["CartTest.a", "PriceTest"]);
+        assert_eq!(last("CartTest#a PriceTest#b, OrderIT"), ["CartTest.a", "PriceTest.b", "OrderIT"]);
+        assert_eq!(last("CartTest$Inner,PriceTest"), ["CartTest$Inner", "PriceTest"]);
+        assert_eq!(last("CartTest#wrong, Really a Test, or Not"), ["CartTest.wrong, Really a Test, or Not"]);
+    }
+
+    /// Rerun Failed Tests names each test of a file by itself.
+    #[test]
+    fn many_tests_of_one_file_are_planned_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        for f in ["build.gradle.kts", "gradlew"] { put(d.path(), f, "") }
+        let body: String = (0..600).map(|i| format!("    @Test fun `adds {i} and more`() {{ assertEquals({i}, Cart(listOf({i})).total(), \"of {i}\") }}\n")).collect();
+        put(d.path(), "src/test/kotlin/CartTest.kt", &format!("package shop\n\nclass CartTest {{\n{body}}}\n"));
+        let targets: Vec<Target> = (0..600).map(|i| Target { selector: Some(Selector::Method(format!("CartTest.adds {i} and more"))), ..Target::whole(d.path().join("src/test/kotlin/CartTest.kt"), &JUNIT) }).collect();
+        let began = std::time::Instant::now();
+        let plan = (JUNIT.tests.unwrap().plan)(&targets, d.path(), &Env::default()).unwrap();
+        assert_eq!(plan.args.iter().filter(|a| a.to_string_lossy().starts_with("shop.CartTest.adds ")).count(), 600);
+        assert!(began.elapsed().as_secs() < 5, "one reading of the file, not one for each test: {:?}", began.elapsed());
     }
 
     fn proposed(root: &Path, rel: &str, text: &str) -> Option<NewTest> {

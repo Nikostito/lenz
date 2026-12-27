@@ -108,7 +108,7 @@ fn generic_names(stem: &str, ext: &str) -> (bool, Vec<String>) {
         "blood" => vec![with(&format!("{stem}_tests"), ext), with(&format!("{stem}_spec"), ext)],
         "ex" | "exs" => vec![with(&format!("{stem}_test"), "exs")],
         "java" | "kt" | "kts" | "scala" | "php" | "cs" | "swift" | "groovy" => ["Test", "Tests", "Spec"].iter().map(|s| with(&format!("{stem}{s}"), ext)).collect(),
-        "sh" | "bash" => vec![with(stem, "bats"), with(&format!("{stem}_test"), "bats"), with(&format!("test_{stem}"), "bats"), with(&format!("{stem}_test"), ext), with(&format!("test_{stem}"), ext)],
+        "sh" | "bash" => vec![with(stem, "bats"), with(&format!("{stem}_test"), "bats"), with(&format!("test_{stem}"), "bats"), with(&format!("{stem}_test"), ext), with(&format!("{stem}_spec"), ext), with(&format!("test_{stem}"), ext)],
         _ if !scripts.is_empty() => [".test", ".spec"].iter().flat_map(|s| exts.iter().map(move |e| with(&format!("{stem}{s}"), e))).collect(),
         _ => vec![with(&format!("{stem}_test"), ext), with(&format!("{stem}_spec"), ext), with(&format!("test_{stem}"), ext)],
     };
@@ -210,7 +210,8 @@ mod tests {
     #[test]
     fn a_file_without_a_counterpart_says_what_was_looked_for() {
         assert_eq!(go("lib/alone.rb"), Err("No test found for this file (looked for alone_spec.rb, alone_test.rb, test_alone.rb)".into()));
-        assert_eq!(go("bin/alone.sh"), Err("No test found for this file (looked for alone.bats, alone_test.bats, test_alone.bats, alone_test.sh, test_alone.sh)".into()));
+        assert_eq!(go("bin/alone.sh"), Err("No test found for this file (looked for alone.bats, alone_test.bats, test_alone.bats, alone_test.sh, alone_spec.sh, test_alone.sh)".into()));
+        assert_eq!(counterpart("bin/cart.sh", ["spec/cart_spec.sh"]), Ok("spec/cart_spec.sh".into()));
         assert_eq!(counterpart("test/cart.bats", ["bin/cart", "test/cart.bats"]), Ok("bin/cart".into()));
         assert_eq!(counterpart("bin/cart.sh", ["test/cart.bats", "test/tax.bats"]), Ok("test/cart.bats".into()));
         assert_eq!(go("spec/gone_spec.rb"), Err("No file found for this test (looked for gone.rb)".into()));

@@ -67,7 +67,7 @@ build*) echo 'Compiling shop'; until [ -s '{at}/built' ]; do sleep 0.02; done
   while [ \"$1\" != -o ]; do shift; done; printf '#!/bin/sh\\n' > \"$2\"; chmod +x \"$2\"; exit \"$(cat '{at}/built')\" ;;
 esac"));
     let mut s = project_with(root, &[("x.rs", "fn x() {}\n"), (".gitignore", "tools\n"), (crate::run_config::FILE, RUN), ("shop/package.blood", "Package {\n  name: \"shop\"\n  version: \"0.1.0\"\n  entry: \"shop.main\"\n}\n"),
-        ("shop/main.blood", MAIN), ("shop/src/cart.blood", CART), ("shop/README.md", "# Shop\n")], "x.rs");
+        ("shop/main.blood", MAIN), ("shop/src/cart.blood", CART), ("shop/src/torn.blood", "namespace shop.torn\n\ntest \"x {\n"), ("shop/README.md", "# Shop\n")], "x.rs");
     let path = format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default());
     provider_env(&mut s, root, "blood", json!({"PATH": path}));
     open(&mut s, &root.join("shop/src/cart.blood"));
@@ -119,6 +119,12 @@ fn the_buttons_run_blood_tests() {
     // Its debugger has nothing to hold.
     s.dispatch(Command::DebugTests(RunScope::Line(16)));
     assert!(said(&s).contains("Lenz does not debug Blood's tests"), "{:?}", s.state().messages);
+    // A folder's run names the files that hold tests, and one that may: what Blood does not know as a test it calls a failure.
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("shop".into()), top: None }));
+    let all = ran(&mut s, &root, Command::RunTests(RunScope::Explorer));
+    // Files come as the project's listing found them.
+    assert!(["shop test src/cart.blood src/torn.blood --json shop test --last", "shop test src/torn.blood src/cart.blood --json shop test --last"].contains(&&*all), "{all}");
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("blood test: shop (3 files): 1 passed, 1 failed, 1 skipped"));
     // A file without a test says so.
     open(&mut s, &root.join("shop/main.blood"));
     assert_eq!((marks(&s), s.disabled(CommandId::RunTestsInFile)), (vec![], Some("No tests in this file")));
@@ -207,7 +213,9 @@ fn the_installed_blood_runs_and_tests() {
     assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(12))), (vec![(12, '✓'), (16, '▶'), (21, '▶')], vec![]));
     assert_eq!(run(&mut s, Command::RunTests(RunScope::File)), (vec![(12, '✓'), (16, '✗'), (21, '○')], vec![wrong.clone()]));
     assert!(tab_text(&s).contains("3 != 4"), "{}", tab_text(&s));
-    assert_eq!(run(&mut s, Command::RerunTests { failed: true }).1, [wrong]);
+    assert_eq!(run(&mut s, Command::RerunTests { failed: true }).1, std::slice::from_ref(&wrong));
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("shop".into()), top: None }));
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Explorer)).1, [wrong], "neither the package's file nor an empty one");
     // What is found in the project, and a file that Blood cannot read.
     std::fs::write(root.join("shop/broken.blood"), "namespace shop.broken\n\ntest \"x\" {\n  let = 1\n}\n").unwrap();
     s.dispatch(Command::Launch { name: "blood test".into(), debug: false });

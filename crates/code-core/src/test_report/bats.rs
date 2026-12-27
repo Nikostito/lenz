@@ -18,13 +18,20 @@ const CART: &str = r#"#!/usr/bin/env bats
 "#;
 
 /// What `text`, a stream of Bats' results of the file `test/cart.bats` in `root`, becomes.
-fn read(root: &Path, text: &str) -> Vec<Event> {
+fn read(root: &Path, text: &str) -> Vec<Event> { filtered(root, text, None) }
+
+/// The same for a run of the tests that `filter` chooses.
+fn filtered(root: &Path, text: &str, filter: Option<&str>) -> Vec<Event> {
+    bytes(root, text.replace("ROOT", root.to_str().unwrap()).as_bytes(), filter)
+}
+
+fn bytes(root: &Path, text: &[u8], filter: Option<&str>) -> Vec<Event> {
     std::fs::create_dir_all(root.join("test")).unwrap();
     std::fs::write(root.join("test/cart.bats"), CART).unwrap();
     let file = root.join("report.jsonl");
     let _ = std::fs::remove_file(&file);
-    let mut bash = Command::new("bash").arg("-c").arg(BATS.1).current_dir(root).env("LENZ_TEST_REPORT", &file).env_remove("BATS_CWD").stdin(Stdio::piped()).spawn().unwrap();
-    bash.stdin.take().unwrap().write_all(text.replace("ROOT", root.to_str().unwrap()).as_bytes()).unwrap();
+    let mut bash = Command::new("bash").arg("-c").arg(BATS.1).current_dir(root).env("LENZ_TEST_REPORT", &file).env_remove("BATS_CWD").envs(filter.map(|f| ("LENZ_BATS_FILTER", f))).stdin(Stdio::piped()).spawn().unwrap();
+    bash.stdin.take().unwrap().write_all(text).unwrap();
     assert!(bash.wait().unwrap().success());
     let mut reader = Reader::new(file);
     let events = reader.poll().unwrap();
@@ -59,4 +66,31 @@ fn bats_stream_becomes_results_with_their_places() {
     let cut = read(&root, "1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\n");
     assert!(matches!(cut.as_slice(), [Event::Start { .. }, Event::Begin { .. }, Event::Finish { examples: 0, failures: 0 }]), "{cut:?}");
     assert_eq!(read(&root, "").len(), 2);
+}
+
+#[test]
+fn a_result_goes_to_the_test_that_ran() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    std::fs::write(root.join("a.bats"), "@test \"costs $5\" {\n  false\n}\n@test \"costs $6\" {\n  true\n}\n").unwrap();
+    // Bats read `$6` as Bash does.
+    let one = "1..1\nsuite ROOT/a.bats\nbegin 1 costs \nok 1 costs \n";
+    assert_eq!(examples(filtered(&root, one, Some("^costs .*6$"))).iter().map(|e| (e.name.as_str(), e.line)).collect::<Vec<_>>(), [("costs $6", 4)]);
+    assert_eq!(examples(read(&root, "1..2\nsuite ROOT/a.bats\nbegin 1 costs \nnot ok 1 costs \nbegin 2 costs \nok 2 costs \n")).iter().map(|e| (e.name.as_str(), e.status)).collect::<Vec<_>>(), [("costs $5", Status::Failed), ("costs $6", Status::Passed)]);
+}
+
+#[test]
+fn long_and_coloured_output_is_read_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let began = std::time::Instant::now();
+    let failed = |said: &str| examples(read(&root, &format!("1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n{said}"))).remove(0).message.unwrap();
+    let line = failed(&format!("# \u{1b}[1m{}\n# after\n", "é".repeat(100_000)));
+    assert!(line.starts_with("\u{1b}[1mé") && (60_000..70_000).contains(&line.chars().count()), "{}", line.len());
+    let many = failed(&"# \u{1b}[31mred\u{1b}[0m\u{7f}\u{1}\n".repeat(3_000));
+    assert!(many.starts_with("\u{1b}[31mred\u{1b}[0m\u{7f}\u{1}\n\u{1b}[31m"));
+    // Bytes that are no text do not lose a result.
+    let text = "1..1\nsuite ROOT/test/cart.bats\nbegin 1 adds two prices\nnot ok 1 adds two prices\n# caf".replace("ROOT", root.to_str().unwrap());
+    assert_eq!(examples(bytes(&root, &[text.as_bytes(), b"\xe9\n"].concat(), None)).remove(0).message.as_deref(), Some("caf\u{fffd}"));
+    assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
 }

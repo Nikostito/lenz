@@ -1,9 +1,9 @@
 //! Java's and Kotlin's frameworks: a main class, Maven's goals, Gradle's tasks and JUnit's tests, each built and run by the
 //! project's own Maven or Gradle ([`builds`]), with the user's own Java. Kotlin's part is in [`super::kotlin`].
 
-use std::{collections::{HashSet, VecDeque}, ffi::{OsStr, OsString}, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet, VecDeque}, ffi::{OsStr, OsString}, path::{Path, PathBuf}};
 
-use lenz_content::{highlight::{Language, TestStyle}, open::shell_word};
+use lenz_content::{highlight::{Language, TestItem, TestStyle}, open::shell_word};
 use serde_json::json;
 
 use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, environment::Environment, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Kind, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, kotlin::{self, KOTLIN}, quote_arg};
@@ -221,12 +221,15 @@ static TESTS: Tests = Tests {
 };
 
 /// The names in a configuration's Test field. A Kotlin test's own name may hold what stands between two of them: it goes on until
-/// the next full name of a class or a test.
+/// the next full name of a class or a test, or a word that looks like a test class.
 fn asked(test: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    let test_class = |name: &str| name.starts_with(char::is_uppercase) && name.chars().all(|c| c.is_alphanumeric() || "_$*?".contains(c))
+        && !["Test", "Tests"].contains(&name) && (name.contains("Test") || name.contains('*') || name.ends_with("IT"));
     for part in test.split_inclusive([',', ' ']) {
-        let class = part.split('#').next().unwrap_or_default();
+        let class = part.split('#').next().unwrap_or_default().trim_end_matches([',', ' ']);
         match names.last_mut() {
+            _ if test_class(class) => names.push(part.to_owned()),
             Some(last) if last.contains('#') && (class.is_empty() || !part.contains(['.', '#'])) || !last.contains('#') && last.contains('$') && !class.contains('.') => last.push_str(part),
             _ => names.push(part.to_owned()),
         }
@@ -295,8 +298,8 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
 
 /// A target's name for a build tool: `shop.CartTest$Empty#costsNothing`, and a class's without its method. A Kotlin file may have
 /// several.
-fn target_names(target: &Target) -> Vec<String> {
-    if kotlin::is(&target.file.to_string_lossy()) { return kotlin::target_names(target) }
+fn target_names(target: &Target, parsed: &mut HashMap<PathBuf, Vec<TestItem>>) -> Vec<String> {
+    if kotlin::is(&target.file.to_string_lossy()) { return kotlin::target_names(target, parsed.entry(target.file.clone()).or_insert_with(|| kotlin::tests(&target.file))) }
     let own = target.file.file_stem().unwrap_or_default().to_string_lossy();
     let (class, method) = match &target.selector {
         // A case (`positive[2]`) has no name there: its method runs.
@@ -324,9 +327,10 @@ fn package_of(file: &Path) -> Option<String> {
 /// package, since a long list of classes would not fit a command line. Nothing at all stands for every test, where it may.
 fn names(targets: &[&Target], all: bool) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
+    let mut parsed = HashMap::new();
     let mut add = |name: String| if !names.contains(&name) { names.push(name) };
     if targets.len() < 2 || targets.iter().any(|t| t.selector.is_some()) {
-        targets.iter().flat_map(|t| target_names(t)).for_each(add);
+        targets.iter().flat_map(|t| target_names(t, &mut parsed)).for_each(add);
         return names;
     }
     let asked: HashSet<&Path> = targets.iter().map(|t| &*t.file).collect();
@@ -339,7 +343,7 @@ fn names(targets: &[&Target], all: bool) -> Vec<String> {
     let packages: Vec<Option<String>> = roots.iter().map(|(root, of)| whole_package(root, of, &asked)).collect();
     if all && packages.iter().all(|p| p.as_deref() == Some("")) { return names }
     for ((_, of), package) in roots.iter().zip(packages) {
-        match package.filter(|p| !p.is_empty()) { Some(package) => add(format!("{package}.*")), None => of.iter().flat_map(|t| target_names(t)).for_each(&mut add) }
+        match package.filter(|p| !p.is_empty()) { Some(package) => add(format!("{package}.*")), None => of.iter().flat_map(|t| target_names(t, &mut parsed)).for_each(&mut add) }
     }
     names
 }

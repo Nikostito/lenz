@@ -21,28 +21,26 @@ file='' names=() lines=() examples=0 failures=0 open='' since=0
 
 # The text $1 as JSON, in `said`.
 json() {
-  local s=$1 out='' c i
+  local s=$1 c code
   s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/\\r}
   if [[ $s == *[[:cntrl:]]* ]]; then
-    for ((i = 0; i < ${#s}; i++)); do
-      c=${s:i:1}
-      [[ $c != [[:cntrl:]] ]] || printf -v c '\\u%04x' "'$c"
-      out+=$c
+    for code in 01 02 03 04 05 06 07 08 0b 0c 0e 0f 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 7f; do
+      printf -v c "\\x$code"
+      s=${s//"$c"/\\u00$code}
     done
-    s=$out
   fi
   said="\"$s\""
 }
 
-# The tests of the file, and their lines.
+# The tests of the file that this run is for, and their lines. Bats compares its filter with the names as they are written.
 load() {
   local text n=0
   names=() lines=()
   while IFS= read -r text || [ -n "$text" ]; do
     n=$((n + 1)) text=${text%$'\r'}
     if [[ $text =~ $TEST ]] || [[ $text =~ $FUNCTION ]]; then
-      text=${BASH_REMATCH[1]#[\'\"]}
-      names+=("${text%[\'\"]}") lines+=("$n")
+      text=${BASH_REMATCH[1]#[\'\"]} text=${text%[\'\"]}
+      [[ -n ${LENZ_BATS_FILTER:-} && ! $text =~ $LENZ_BATS_FILTER ]] || { names+=("$text"); lines+=("$n"); }
     fi
   done < "$file"
 }
@@ -100,7 +98,7 @@ notes=''
 while IFS= read -r text || [ -n "$text" ]; do
   case $text in
     '#'*)
-      text=${text#\#}
+      text=${text:1:$LIMIT}
       [ -z "$open" ] || [ ${#notes} -gt $LIMIT ] || notes+="${notes:+$'\n'}${text# }"
       ;;
     'suite '*)

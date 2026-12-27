@@ -220,7 +220,7 @@ fn a_javascript_project_says_nothing_of_the_others() {
     // The project's own file of another language.
     std::fs::remove_file(root.join("x.rs")).unwrap();
     s.rescan();
-    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    wait(&mut s, "the files", |s| !s.state().found.configurations.is_empty() && !s.state().found.has(&crate::run_config::rust::GROUP));
     let main = root.join("web/main.ts");
     let mut all = Said::project(&mut s, &root.join("web/README.md"), [&main, &root.join("web/src/cart.test.ts")]);
     for name in ["main", "bun"] {
@@ -313,7 +313,7 @@ fn a_blood_project_says_nothing_of_the_others() {
     // The project's own file of another language.
     std::fs::remove_file(root.join("x.rs")).unwrap();
     s.rescan();
-    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    wait(&mut s, "the files", |s| !s.state().found.configurations.is_empty() && !s.state().found.has(&crate::run_config::rust::GROUP));
     let (main, cart) = (root.join("shop/main.blood"), root.join("shop/src/cart.blood"));
     let mut all = Said::project(&mut s, &root.join("shop/README.md"), [&main, &cart]);
     let lldb = Debugpy::serve(&root);
@@ -350,7 +350,7 @@ fn a_rattle_project_says_nothing_of_the_others() {
     // The project's own file of another language.
     std::fs::remove_file(root.join("x.rs")).unwrap();
     s.rescan();
-    wait(&mut s, "the files", |s| s.state().hidden(CommandId::AttachToDebugger));
+    wait(&mut s, "the files", |s| !s.state().found.configurations.is_empty() && !s.state().found.has(&crate::run_config::rust::GROUP));
     let mut all = Said::project(&mut s, &root.join("cart/README.md"), [&root.join("cart/src/main.rt"), &root.join("cart/src/total.rt")]);
     for debug in [true, false] { for name in ["Tests", "Cart"] { s.dispatch(Command::Launch { name: name.into(), debug }); wait(&mut s, "its end", |s| !s.state().test_results().running()); all.0.push(said(&s).to_owned()); } }
     all.only(&s, "Rattle", "no debugger can stop in them");

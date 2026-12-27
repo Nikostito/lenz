@@ -145,7 +145,7 @@ pub fn tests(tool: Tool, sets: &[(String, Vec<String>)]) -> Vec<OsString> {
 /// `name` as Surefire reads it, where one of Kotlin's holds what stands for something else there: `?` is any character.
 fn surefire(name: &str) -> String {
     let (class, method) = name.split_once('#').map_or((name, None), |(c, m)| (c, Some(m)));
-    let plain = |part: &str| if !part.contains([' ', ',', '(', ')', '{', '}', '%', '!', '#']) { part.to_owned() } else {
+    let plain = |part: &str| if !part.contains([' ', ',', '(', ')', '{', '}', '%', '!', '#', '+']) { part.to_owned() } else {
         part.chars().map(|c| if c.is_alphanumeric() || " _$.*?".contains(c) { c } else { '?' }).collect()
     };
     method.map_or_else(|| plain(class), |m| format!("{}#{}", plain(class), plain(m)))
@@ -209,6 +209,11 @@ pub fn names_spring_boot(module: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn surefire_gets_a_name_without_its_own_signs() {
+        for (name, is) in [("shop.CartTest#adds", "shop.CartTest#adds"), ("CartTest#1+1", "CartTest#1?1"), ("CartTest#a, (b)", "CartTest#a? ?b?")] { assert_eq!(super::surefire(name), is) }
+    }
+
     use super::*;
     use super::super::tests::put;
 

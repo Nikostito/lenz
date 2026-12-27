@@ -26,7 +26,8 @@ fn test_args(c: &Configuration) -> Vec<String> {
 
 static TESTS: Tests = Tests {
     file: |rel| rel.ends_with(".blood"),
-    left_out: |_| false,
+    // `blood test` takes neither.
+    left_out: |rel| [PACKAGE, WORKSPACE].contains(&rel.rsplit('/').next().unwrap_or(rel)),
     home: |file, stop| {
         let own = file.parent().unwrap_or(file);
         own.ancestors().take_while(|d| stop.is_none_or(|s| d.starts_with(s))).find(|d| holds(d)).unwrap_or(own).to_path_buf()
@@ -47,6 +48,12 @@ pub(crate) fn tests_in(text: String) -> Vec<TestItem> {
     parse_with(Language::Blood, text.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).map(|t| t.items).unwrap_or_default()
 }
 
+/// Whether the Blood file `file` has a test, or a mistake that may hide one.
+fn may_hold_tests(file: &Path) -> bool {
+    let text = text(file);
+    (text.contains("test") || text.contains("prop")) && parse_with(Language::Blood, text.into(), Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests).is_some_and(|t| t.syntax_errors || !t.items.is_empty())
+}
+
 /// What Create Test adds to a file: the caret goes where the test's name is written.
 pub(super) static ITEM: Here = Here {
     refusal: |file, _| file.file_name().is_some_and(|n| n == PACKAGE || n == WORKSPACE).then_some("Tests stand in the package's sources, not in this file"),
@@ -56,10 +63,13 @@ pub(super) static ITEM: Here = Here {
 /// The command that runs `targets`, tests of the package in `home`.
 fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String> {
     let mut files: Vec<OsString> = Vec::new();
-    for t in targets {
+    // One that holds no test fails there: of several, those are left out.
+    let several = targets.len() > 1;
+    for t in targets.iter().filter(|t| !several || t.selector.is_some() || may_hold_tests(&t.file)) {
         let file = t.file.strip_prefix(home).unwrap_or(&t.file).as_os_str();
         if !files.iter().any(|f| f == file) { files.push(file.to_owned()) }
     }
+    if files.is_empty() { return Err("These files hold no tests".into()) }
     let single = |t: &Target| match &t.selector { Some(Selector::Method(name)) => Some(name.clone()), _ => None };
     let mut names: Vec<String> = targets.iter().filter_map(single).collect();
     // Beside single tests, a whole file's are named one by one.
@@ -70,6 +80,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     if !names.is_empty() { args.push("--exact".into()) }
     let what = match (targets, files.as_slice()) {
         ([t], [file]) => single(t).unwrap_or_else(|| file.to_string_lossy().into_owned()),
+        (_, [file]) if names.is_empty() => file.to_string_lossy().into_owned(),
         _ if names.is_empty() => format!("{} files", files.len()),
         _ => format!("{} tests", names.len()),
     };
@@ -111,6 +122,8 @@ mod unit {
         let root = d.path();
         put(root, "workspace.blood", "");
         put(root, "app/package.blood", "");
+        for file in ["app/a.blood", "app/b.blood"] { put(root, file, "test \"x\" {}\n") }
+        put(root, "app/none.blood", "// A test is elsewhere\nfn a() {}\n");
         put(root, "app/src/cart.blood", "namespace app.cart\n\ntest \"adds\" {}\ntest \"takes \\\"one\\\"\" {}\n");
         let env = Env { vars: vec![("PATH".into(), tools.path().to_string_lossy().into_owned())], ..Env::default() };
         let args = |targets: &[Target]| {
@@ -122,6 +135,10 @@ mod unit {
         assert_eq!(args(&[whole(root, "app/src/cart.blood")]), is("app", "test|src/cart.blood", "src/cart.blood"));
         assert_eq!(args(&[one(root, "app/src/cart.blood", "app.cart.adds")]), is("app", "test|src/cart.blood|-k|app.cart.adds|--exact", "app.cart.adds"));
         assert_eq!(args(&[whole(root, "app/a.blood"), whole(root, "app/b.blood")]), is("app", "test|a.blood|b.blood", "2 files"));
+        assert_eq!(args(&[whole(root, "app/a.blood"), whole(root, "app/none.blood")]), is("app", "test|a.blood", "a.blood"));
+        assert_eq!(args(&[whole(root, "app/none.blood")]), is("app", "test|none.blood", "none.blood"), "the one that was asked for");
+        assert_eq!(test_plan(&[whole(root, "app/none.blood"), whole(root, "app/gone.blood")], root, &env).unwrap_err(), "These files hold no tests");
+        for (path, out) in [("app/package.blood", true), ("package.blood", true), ("workspace.blood", true), ("app/a.blood", false), ("app/my_package.blood", false)] { assert_eq!((TESTS.left_out)(path), out, "{path}") }
         assert_eq!(args(&[one(root, "app/a.blood", "app.x"), whole(root, "app/src/cart.blood")]), is("app", "test|a.blood|src/cart.blood|-k|app.x|-k|app.cart.adds|-k|app.cart.takes \"one\"|--exact", "3 tests"));
         assert_eq!(args(&[whole(root, "b.blood")]), is("", "test|b.blood", "b.blood"));
     }

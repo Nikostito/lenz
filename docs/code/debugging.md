@@ -692,7 +692,7 @@ Kotlin makes of the file: `shop.MainKt` for a `fun main` in `Main.kt`, the name 
 name = "Shop"
 kind = "kotlin"
 cwd = "backend/app"
-main_class = "shop.MainKt"       # or a file: "src/main/kotlin/shop/Main.kt"
+main_class = "shop.MainKt"
 ```
 
 **Run Current File** finds that name by itself. A file outside a build and a script (`.kts`) do not run: a Command

@@ -100,8 +100,8 @@ pub static BATS: Framework = Framework {
 
 static TESTS: Tests = Tests {
     file: |rel| rel.ends_with(TEST_FILE),
-    // Those of Bats and its libraries, which projects keep beside their own.
-    left_out: |rel| ["bats/", "test_helper/", "node_modules/"].iter().any(|dir| rel.starts_with(dir) || rel.contains(&format!("/{dir}"))),
+    // Those of Bats and its libraries, which projects keep beside their own. A project's own may be in a folder `bats` too.
+    left_out: |rel| ["bats/test/", "bats/docs/", "test_helper/", "node_modules/"].iter().any(|dir| rel.starts_with(dir) || rel.contains(&format!("/{dir}"))),
     home: |file, stop| stop.or(file.parent()).unwrap_or(file).to_path_buf(),
     select: |_, test| Some(Selector::Method(test.item.name.clone())),
     named: |name| Some(Selector::Method(name.to_owned())),
@@ -162,8 +162,10 @@ fn report(plan: &mut Plan, report: &Report) -> Result<(), String> {
     let reporter = install(&report.cache, REPORTER, |_| false).and_then(|file| executable(&file).map(|()| file)).map_err(|e| e.to_string())?;
     // Bats keeps what a formatter prints in a file of this folder.
     let folder = report.file.parent().unwrap_or(&report.cache).to_path_buf();
+    let asked = plan.args.iter().position(|a| a == "--filter").and_then(|i| plan.args.get(i + 1)).filter(|_| plan.args.iter().filter(|a| *a == "--filter").count() == 1).cloned();
     plan.args.splice(..0, ["--report-formatter".into(), reporter.into(), "--output".into(), folder.into()]);
     plan.env.push(("LENZ_TEST_REPORT".into(), report.file.clone().into()));
+    plan.env.extend(asked.map(|filter| ("LENZ_BATS_FILTER".into(), filter)));
     Ok(())
 }
 
@@ -267,7 +269,7 @@ mod tests {
         assert_eq!((TESTS.covers)(&c), Some(("test".into(), true, Some("adds".into()))));
         let none = Env { vars: vec![("PATH".into(), "/none".into())], ..Env::default() };
         assert_eq!(test_plan(&[target("test/cart.bats", None)], d.path(), &none).unwrap_err(), "bats is not on PATH. Install bats-core, or add it to the project (npm install --save-dev bats)");
-        for (path, out) in [("test/bats/test/a.bats", true), ("bats/a.bats", true), ("test/test_helper/bats-assert/test/a.bats", true), ("test/cart.bats", false), ("test/combats/a.bats", false)] { assert_eq!((TESTS.left_out)(path), out, "{path}") }
+        for (path, out) in [("test/bats/test/a.bats", true), ("bats/test/a.bats", true), ("bats/docs/examples/a.bats", true), ("bats/a.bats", false), ("tests/bats/cart.bats", false), ("test/test_helper/bats-assert/test/a.bats", true), ("test/cart.bats", false), ("test/combats/a.bats", false)] { assert_eq!((TESTS.left_out)(path), out, "{path}") }
     }
 
     #[test]
@@ -289,6 +291,9 @@ mod tests {
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&reporter).unwrap().permissions()) & 0o111, 0o111);
         assert_eq!(plan.env.last().unwrap(), &("LENZ_TEST_REPORT".into(), to.file.clone().into()));
         assert_eq!(report(&mut plan, &to), Err("its arguments choose their own report".into()));
+        let mut one = test_plan(&[Target { selector: Some(Selector::Method("costs $6".into())), ..Target::whole(d.path().join("a.bats"), &BATS) }], d.path(), &env).unwrap();
+        report(&mut one, &to).unwrap();
+        assert_eq!(one.env.last().unwrap(), &("LENZ_BATS_FILTER".into(), "^costs .*6$".into()), "the formatter knows which tests can have run");
         put(d.path(), "libexec/bats-core/bats", "#!/usr/bin/env bash\nset -e\nexport BATS_VERSION='1.8.2'\n");
         assert_eq!(report(&mut test_plan(&target, d.path(), &env).unwrap(), &to), Err("live results need Bats 1.9 or newer, and this is 1.8.2".into()));
     }
