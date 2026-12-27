@@ -68,10 +68,15 @@ pub struct Plan {
     pub build: Option<Build>,
     /// How many of `args` are its interpreter's own options: the program follows them.
     pub own: usize,
+    /// How many of `args` belong to the beginning of its command, which another may take the place of
+    /// ([`crate::run_config::begin_with`]).
+    pub start: Option<usize>,
     /// How an option for the Java program it starts reaches that program.
     pub jvm: Option<Jvm>,
     /// What stands after `args` when a debugger runs it: tests that wait at a breakpoint take longer than they may.
     pub debugged: Vec<OsString>,
+    /// Folders that its Python imports from too, before those that a configuration names.
+    pub imports: Vec<PathBuf>,
     /// Its debugger, where that is another than its language's.
     pub under: Option<&'static crate::run_config::Debugger>,
 }
@@ -153,17 +158,20 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
     let mut args: Vec<OsString> = Vec::new();
     let mut program: OsString;
     let mut env: Vec<(OsString, OsString)> = ruby.iter().map(|(k, v)| (k.into(), v.into())).collect();
+    let mut start = None;
     let bundled = |args: &mut Vec<OsString>, tool: &str| -> OsString {
         if runners.gemfile { args.extend(["exec".into(), tool.into()]); "bundle".into() } else { tool.into() }
     };
     match framework {
         f if f == &RSPEC => {
             program = if runners.bin_rspec { runners.root.join("bin/rspec").into() } else { bundled(&mut args, "rspec") };
+            start = Some(args.len());
             args.extend(targets.iter().map(|t| located(t).into()));
         }
         _ if runners.bin_rails => {
             program = runners.root.join("bin/rails").into();
             args.push("test".into());
+            start = Some(1);
             args.extend(targets.iter().map(|t| if t.lines.is_empty() { located(t) } else {
                 let lines: Vec<String> = t.lines.iter().map(u32::to_string).collect();
                 format!("{}:{}", runners.relative(&t.file), lines.join(":"))
@@ -201,7 +209,13 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
         [one] => located(one),
         many => format!("{} tests", many.len()),
     };
-    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), ..Env::default() }), tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None })
+    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), ..Env::default() }), tap: None, build: None, start, own: 0, jvm: None, debugged: Vec::new(), imports: Vec::new(), under: None })
+}
+
+/// What the project in `dir` runs its specs with, as it is typed.
+pub(crate) fn rspec(dir: &Path) -> &'static str {
+    let runners = Runners::at(dir);
+    if runners.bin_rspec { "bin/rspec" } else if runners.gemfile { "bundle exec rspec" } else { "rspec" }
 }
 
 /// Requires the reporter in every Ruby process of `plan` through `RUBYOPT`, after the options the run has there already
@@ -324,7 +338,7 @@ mod tests {
         // The provider's, then the configuration's own, which holds the provider's too (see `ruby_options`).
         for (set, expected) in [(&["-W0"][..], "-W0 -r/r.rb"), (&["-W0", "-W0 -rprofile"], "-W0 -rprofile -r/r.rb")] {
             let env = set.iter().map(|o| ("RUBYOPT".into(), o.into())).collect();
-            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None };
+            let mut p = Plan { cwd: "/p".into(), program: "rspec".into(), args: vec![], env, label: "RSpec".into(), from: None, tap: None, build: None, start: None, own: 0, jvm: None, debugged: Vec::new(), imports: Vec::new(), under: None };
             super::report(&mut p, Path::new("/r.rb"), Path::new("/run/report.jsonl"));
             assert_eq!(p.env, [("RUBYOPT".into(), expected.into()), ("LENZ_TEST_REPORT".into(), "/run/report.jsonl".into())]);
         }

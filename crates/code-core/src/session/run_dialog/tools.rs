@@ -2,11 +2,13 @@
 //! Versions are looked for when that list opens, on a worker; what a row says without it is read from a few files.
 
 use super::*;
-use crate::run_config::{Found, GROUPS, Group, environment::{Environment, Installed, Look, Takes, Vars, stand_in, title}};
-use crate::semantics::{provider::{Chosen, PROVIDERS, Provider, Settings, find_executable, lookup_bound, path_in, save_tools}, python, runtime::{NEUTRAL, shown_path, version_args_in}};
+use crate::run_config::{Asked, Found, GROUPS, Group, environment::{Environment, Installed, Look, Takes, Vars, stand_in, title}};
+use crate::semantics::{provider::{self, Chosen, PROVIDERS, Provider, Settings, Tools, find_executable, lookup_bound, path_in, save_tools}, python, runtime::{NEUTRAL, shown_path, version_args_in}};
 
-/// The field of a *Tools* row: the version its programs run on.
+/// The fields of a *Tools* row: the version its programs run on, and what runs its tests. Each field after them has the id of
+/// a test framework, and is what that one's command begins with.
 pub const ENVIRONMENT: FieldId = "environment";
+pub const RUNNER: FieldId = "runner";
 
 const AUTOMATIC: &str = "Automatic";
 
@@ -27,14 +29,25 @@ pub(super) struct Tool {
     /// Whether the projects inside it show.
     open: bool,
     /// What the settings have for this folder itself, and what they get on Apply.
-    saved: Option<Chosen>,
-    now: Option<Chosen>,
+    saved: Tools,
+    now: Tools,
 }
 
 impl Tool {
     fn changed(&self) -> bool { self.now != self.saved }
 
     fn is_of(&self, group: &Group) -> bool { std::ptr::eq(self.group, group) }
+
+    /// What is wrong with what was typed into it.
+    pub(super) fn wrong(&self) -> Option<String> {
+        let why = self.now.starts_with.values().find_map(|text| run_config::split_args(text).err()).filter(|_| self.changed())?;
+        Some(format!("“{}”: {why}", self.title()))
+    }
+
+    /// How the runner with this id is called.
+    fn runner_name(&self, id: &str) -> Result<&'static str, String> {
+        self.group.runners().find(|k| k.id == id).map(|k| k.label).ok_or_else(|| id.to_owned())
+    }
 
     fn title(&self) -> String { format!("{} · {}", if self.dir.is_empty() { &self.name } else { &self.dir }, self.group.name) }
 }
@@ -54,6 +67,8 @@ pub(super) enum Pick {
     Value,
     /// Chooses this for the project; `None`: nothing of its own.
     Version(Option<Chosen>),
+    /// The same for what runs its tests, by its id.
+    Runner(Option<String>),
     /// Turns the filter into the path of a program.
     Program,
     /// Nothing: it says why a path cannot be taken.
@@ -87,7 +102,7 @@ pub(super) fn list(found: &Found, settings: &Settings, root: &Path, asked: Optio
     let mut projects: Vec<(&'static Group, String)> = found.projects().iter().map(|p| (p.group, p.dir.clone())).chain(asked).collect();
     for (folder, languages) in settings.tools.as_object().into_iter().flatten() {
         let Some(dir) = Path::new(folder).strip_prefix(&real).ok().and_then(Path::to_str) else { continue };
-        let chosen = |g: &Group| g.environment.and_then(|e| languages.get(e.key)?.get("environment")?.as_str()).is_some();
+        let chosen = |g: &Group| g.environment.is_some_and(|e| languages.get(e.key).is_some_and(|tools| ["environment", "runner", "starts_with"].iter().any(|key| tools.get(key).is_some())));
         projects.extend(GROUPS.iter().filter(|g| chosen(g)).map(|&g| (g, dir.to_owned())));
     }
     let tops: Vec<_> = projects.iter().filter_map(|(group, dir)| {
@@ -97,14 +112,13 @@ pub(super) fn list(found: &Found, settings: &Settings, root: &Path, asked: Optio
     projects.extend(tops);
     projects.sort_by_cached_key(|(group, dir)| (GROUPS.iter().position(|g| std::ptr::eq(*g, *group)), dir.split('/').map(str::to_owned).collect::<Vec<_>>()));
     projects.dedup_by(|a, b| std::ptr::eq(a.0, b.0) && a.1 == b.1);
-    let name = |folder: &Path| folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
     let mut tools: Vec<Tool> = Vec::new();
     for (group, dir) in projects {
         let Some(environment) = group.environment else { continue };
         let folder = real.join(&dir);
         let folder = std::fs::canonicalize(&folder).unwrap_or(folder);
         let outer = tools.iter().rposition(|t| t.is_of(group) && Path::new(&dir).starts_with(&t.dir));
-        let saved = settings.environment(environment.key, &folder).filter(|(of, _)| *of == folder).map(|(_, chosen)| chosen);
+        let saved = settings.own_tools(environment.key, &folder);
         let above = real.parent().filter(|_| outer.is_none()).and_then(|d| settings.environment(environment.key, d))
             .filter(|(_, chosen)| matches!(chosen, Chosen::At(_))).map(|(of, chosen)| (name(of), chosen));
         let named = if dir.is_empty() { name(root) } else { name(Path::new(&dir)) };
@@ -112,7 +126,7 @@ pub(super) fn list(found: &Found, settings: &Settings, root: &Path, asked: Optio
     }
     // A choice of its own is not folded away.
     for i in 0..tools.len() {
-        if tools.get(i).is_some_and(|t| t.saved.is_some()) { unfold(&mut tools, i) }
+        if tools.get(i).is_some_and(|t| t.saved != Tools::default()) { unfold(&mut tools, i) }
     }
     tools
 }
@@ -161,6 +175,25 @@ fn automatic(group: &Group, environment: &Environment, settings: &Settings, look
         (name, from) => (format!("{name} · {from}"), Version::Unknown),
     })
 }
+
+/// What follows the id of a runner that this Lenz does not have, and what Automatic says when it finds none.
+const UNKNOWN: &str = "unknown to this Lenz";
+const NONE: &str = "none found";
+
+/// What runs a project's tests while nothing is chosen, asked for a file that is not there: no text is read. `None` where
+/// the language leaves no choice.
+fn usual(group: &Group, settings: &Settings, look: &Look) -> Option<Result<Kind, &'static str>> {
+    let find = group.runner?;
+    Some(find(&Asked { file: &look.dir.join("x"), root: look.root, test: None, chosen: None, settings }, None))
+}
+
+/// The folder that holds the opened folder `root`.
+fn above(root: &Path) -> Option<PathBuf> {
+    Some(std::fs::canonicalize(root).ok()?.parent()?.to_owned())
+}
+
+/// What a folder is called.
+fn name(folder: &Path) -> String { folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned() }
 
 /// The version in what a program answers: `3.4.1` of `ruby 3.4.1 (2024-12-25 revision …)`.
 fn number(said: &str) -> Option<&str> {
@@ -264,8 +297,8 @@ impl RunDialog {
     /// What is chosen for row `i`, by itself or around it.
     fn chosen(&self, i: usize) -> Option<&Chosen> {
         let own = self.tools.get(i)?;
-        let around = || self.outer(i).find_map(|t| t.now.as_ref());
-        own.now.as_ref().or_else(around).or_else(|| self.tools.get(top(&self.tools, i))?.above.as_ref().map(|(_, chosen)| chosen))
+        let around = || self.outer(i).find_map(|t| t.now.environment.as_ref());
+        own.now.environment.as_ref().or_else(around).or_else(|| self.tools.get(top(&self.tools, i))?.above.as_ref().map(|(_, chosen)| chosen))
     }
 
     /// What row `i` takes its version from when it has none of its own: the project or folder around it, and what is chosen there.
@@ -274,20 +307,106 @@ impl RunDialog {
         match own.outer { Some(o) => Some((&self.tools.get(o)?.name, self.chosen(o))), None => own.above.as_ref().map(|(name, chosen)| (name.as_str(), Some(chosen))) }
     }
 
-    /// The field of the row in use.
-    pub(super) fn tool_fields(&self) -> Vec<FieldView> {
-        let Some(t) = self.tool.and_then(|i| self.tools.get(i)) else { return Vec::new() };
-        let (value, note) = self.said.clone();
-        vec![FieldView { id: ENVIRONMENT, label: t.environment.row, value, input: FieldInput::Listed, placeholder: "", error: None, part: Part::What, narrow: false, note }]
+    /// The runner that is chosen for row `i`, by itself or around it.
+    fn runner<'a>(&'a self, i: usize, settings: &'a Settings, root: &Path) -> Option<&'a str> {
+        let own = self.tools.get(i)?.now.runner.as_deref();
+        own.or_else(|| self.runner_around(i, settings, root)?.1)
     }
 
-    /// What the field of row `i` shows, and what is to know about it.
-    fn say(&self, i: usize, settings: &Settings, look: &Look) -> Option<(String, Option<String>)> {
+    /// The project or folder that row `i` takes its runner from when it has none of its own, and the one chosen there.
+    fn runner_around<'a>(&'a self, i: usize, settings: &'a Settings, root: &Path) -> Option<(String, Option<&'a str>)> {
+        let own = self.tools.get(i)?;
+        match own.outer {
+            Some(o) => Some((self.tools.get(o)?.name.clone(), self.runner(o, settings, root))),
+            None => settings.runner(own.environment.key, above(root)?.as_path()).filter(|(_, id)| *id != provider::AUTOMATIC).map(|(of, id)| (name(of), Some(id))),
+        }
+    }
+
+    /// The fields of the row in use.
+    pub(super) fn tool_fields(&self) -> Vec<FieldView> {
+        if self.tool.is_none() { return Vec::new() }
+        // What is typed is not among what was read.
+        self.said.iter().map(|f| match f.input {
+            FieldInput::Text => { let value = self.beginning(f.id); FieldView { error: run_config::split_args(value).err(), value: value.to_owned(), ..f.clone() } }
+            _ => f.clone(),
+        }).collect()
+    }
+
+    /// What the command of the framework `id` begins with in the row in use, as typed.
+    pub(super) fn beginning(&self, id: FieldId) -> &str {
+        self.tool.and_then(|i| self.tools.get(i)?.now.starts_with.get(id)).map_or("", String::as_str)
+    }
+
+    /// Has the command of the framework `id` begin with `text` in the row in use, which has a field for it.
+    pub(super) fn set_beginning(&mut self, id: FieldId, text: String) {
+        if !self.said.iter().any(|f| f.id == id && f.input == FieldInput::Text) { return }
+        let Some(t) = self.tool.and_then(|i| self.tools.get_mut(i)) else { return };
+        if text.is_empty() { t.now.starts_with.remove(id); } else { t.now.starts_with.insert(id.into(), text); }
+    }
+
+    /// What the fields of row `i` show; those that are typed without their text.
+    fn say(&self, i: usize, settings: &Settings, look: &Look) -> Option<Vec<FieldView>> {
+        let t = self.tools.get(i)?;
+        let field = |id, label, value, input, placeholder: String, note| FieldView { id, label, value, input, placeholder: placeholder.into(), error: None, part: Part::What, narrow: false, note };
+        let (version, note) = self.say_version(i, settings, look)?;
+        let mut fields = vec![field(ENVIRONMENT, t.environment.row, version, FieldInput::Listed, String::new(), note)];
+        let mut kinds: Vec<Kind> = t.group.frameworks.to_vec();
+        if let Some(usual) = usual(t.group, settings, look) {
+            let shown = |id: Option<&str>| match id.filter(|id| *id != provider::AUTOMATIC) {
+                Some(id) => t.runner_name(id).map_or_else(|id| format!("{id} · {UNKNOWN}"), str::to_owned),
+                None => format!("{AUTOMATIC} · {}", usual.map_or(NONE, |k| k.label)),
+            };
+            let value = match (&t.now.runner, self.runner_around(i, settings, look.root)) {
+                (None, Some((name, id))) => format!("As in {name} · {}", shown(id)),
+                (own, _) => shown(own.as_deref()),
+            };
+            fields.push(field(RUNNER, "Test runner", value, FieldInput::Listed, String::new(), None));
+            let id = self.runner(i, settings, look.root);
+            let known = kinds.iter().copied().find(|k| Some(k.id) == id);
+            kinds = known.or(usual.ok()).into_iter().collect();
+        }
+        for kind in kinds {
+            let Some(starts) = kind.tests.and_then(|t| t.starts.as_ref()) else { continue };
+            let usual = (starts.shown)(look.dir, look.root);
+            if usual.is_none() && !t.now.starts_with.contains_key(kind.id) { continue }
+            let around = self.outer(i).find_map(|t| t.now.starts_with.get(kind.id).cloned())
+                .or_else(|| settings.starts_with(t.environment.key, kind.id, above(look.root)?.as_path()).map(|(_, text)| text.to_owned()));
+            fields.push(field(kind.id, starts.row, String::new(), FieldInput::Text, around.or(usual).unwrap_or_default(), None));
+        }
+        Some(fields)
+    }
+
+    /// The list of row `i`'s runners: what is around it, Automatic with the one that takes, and those that run here.
+    fn runners(&self, i: usize, settings: &Settings, look: &Look) -> Vec<FieldOption> {
+        let Some(t) = self.tools.get(i) else { return Vec::new() };
+        // They are found by what they are called.
+        let option = |label: String, note: String, id| FieldOption { value: label.clone(), label, note, pick: Pick::Runner(id), ..FieldOption::default() };
+        let around = self.runner_around(i, settings, look.root);
+        let mut list = Vec::new();
+        if let Some((name, id)) = &around {
+            let what = id.filter(|id| *id != provider::AUTOMATIC).map_or_else(|| AUTOMATIC.into(), |id| t.runner_name(id).map_or_else(|id| id, str::to_owned));
+            list.push(option(format!("As in {name}"), what, None));
+        }
+        let usual = usual(t.group, settings, look).and_then(Result::ok).map_or(NONE, |k| k.label);
+        list.push(option(AUTOMATIC.into(), usual.into(), around.map(|_| provider::AUTOMATIC.into())));
+        if let Some(id) = t.now.runner.as_deref().filter(|id| *id != provider::AUTOMATIC && t.runner_name(id).is_err()) { list.push(option(id.into(), UNKNOWN.into(), Some(id.into()))) }
+        let here = t.group.runners().filter(|k| k.tests.and_then(|t| t.starts.as_ref()).is_some_and(|starts| (starts.shown)(look.dir, look.root).is_some()));
+        list.extend(here.map(|k| option(k.label.into(), String::new(), Some(k.id.into()))));
+        list
+    }
+
+    /// Has `runner` run the tests of the project of the row in use.
+    pub(super) fn choose_runner(&mut self, runner: Option<String>) {
+        if let Some(t) = self.tool.and_then(|i| self.tools.get_mut(i)) { t.now.runner = runner }
+    }
+
+    /// What the first field of row `i` shows, and what is to know about it.
+    fn say_version(&self, i: usize, settings: &Settings, look: &Look) -> Option<(String, Option<String>)> {
         let t = self.tools.get(i)?;
         let joined = |v: Installed| if v.from.is_empty() { v.name } else { format!("{} · {}", v.name, v.from) };
         let found = Some(self.chosen(i)).filter(|c| !matches!(c, Some(Chosen::At(_)))).map(|_| automatic(t.group, t.environment, settings, look));
         let (found, why) = match found { Some(Ok((what, _))) => (format!("{AUTOMATIC} · {what}"), None), Some(Err(why)) => (AUTOMATIC.into(), Some(why)), None => Default::default() };
-        let value = match (&t.now, self.follows(i)) {
+        let value = match (&t.now.environment, self.follows(i)) {
             (Some(Chosen::At(path)), _) => joined(t.environment.entry(path, look)),
             (Some(Chosen::Automatic), _) | (None, None) => found,
             (None, Some((name, Some(Chosen::At(path))))) => format!("As in {name} · {}", t.environment.entry(path, look).name),
@@ -316,7 +435,7 @@ impl RunDialog {
         if matches!(t.environment.server.as_ref()?.takes, Takes::Setting(_)) && let Some(file) = python::names_environment(&top, look.root) {
             return Some(format!("{} keeps the environment that {} names", provider.name, file.file_name()?.to_string_lossy()));
         }
-        let of = std::iter::once(t).chain(self.outer(i)).find(|t| t.now.is_some()).unwrap_or(t);
+        let of = std::iter::once(t).chain(self.outer(i)).find(|t| t.now.environment.is_some()).unwrap_or(t);
         if settings.withholds(t.environment, &of.folder, &mine?, &home, &real, look.home) {
             return Some(format!("{} gets it only in a folder you trust: Trust Project Tools in This Folder", provider.name));
         }
@@ -336,7 +455,7 @@ impl RunDialog {
             list.push(option(format!("As in {name}"), what, Pick::Version(None)));
         }
         list.push(option(AUTOMATIC.into(), automatic, Pick::Version(follows.map(|_| Chosen::Automatic))));
-        if let Some(Chosen::At(path)) = &t.now && !installed.iter().flatten().any(|v| v.path == *path) { list.push(version(t.environment.entry(path, look))) }
+        if let Some(Chosen::At(path)) = &t.now.environment && !installed.iter().flatten().any(|v| v.path == *path) { list.push(version(t.environment.entry(path, look))) }
         let done = installed.is_some();
         list.extend(installed.into_iter().flatten().map(version));
         if done { list.push(option("Choose a program…".into(), String::new(), Pick::Program)) }
@@ -345,7 +464,7 @@ impl RunDialog {
 
     /// Chooses `version` for the project of the row in use.
     pub(super) fn choose_version(&mut self, version: Option<Chosen>) {
-        if let Some(t) = self.tool.and_then(|i| self.tools.get_mut(i)) { t.now = version }
+        if let Some(t) = self.tool.and_then(|i| self.tools.get_mut(i)) { t.now.environment = version }
     }
 }
 
@@ -375,7 +494,7 @@ impl Session {
         let (settings, home) = (self.state.semantics.settings().clone(), self.home.clone().unwrap_or_default());
         let here = place(root, &dir, &home);
         let options = d.versions(i, &here, automatic(group, environment, &settings, &here).map(|(what, _)| what).unwrap_or_default(), None);
-        let at = options.iter().position(|o| o.pick == Pick::Version(t.now.clone())).unwrap_or(0);
+        let at = options.iter().position(|o| o.pick == Pick::Version(t.now.environment.clone())).unwrap_or(0);
         self.tools_request += 1;
         d.picker = Some(Picker { at, versions: Some(environment), waiting: true, ..Picker::of(ENVIRONMENT, options) });
         let (request, tx, root) = (self.tools_request, self.tx.clone(), root.to_owned());
@@ -383,6 +502,16 @@ impl Session {
             let seen = look(group, environment, &settings, &place(&root, &dir, &home));
             let _ = tx.send_blocking(Completion::ToolsSeen { request, seen });
         });
+    }
+
+    /// Opens the list of what can run the tests of the row in use.
+    pub(super) fn open_runners(&mut self, root: &Path) {
+        let Some(d) = self.state.run_dialog.as_mut() else { return };
+        let Some((i, t)) = d.tool.and_then(|i| Some((i, d.tools.get(i)?))) else { return };
+        let dir = root.join(&t.dir);
+        let options = d.runners(i, self.state.semantics.settings(), &place(root, &dir, self.home.as_deref().unwrap_or(Path::new(""))));
+        let at = options.iter().position(|o| o.pick == Pick::Runner(t.now.runner.clone())).unwrap_or(0);
+        d.picker = Some(Picker { at, ..Picker::of(RUNNER, options) });
     }
 
     /// The versions for list `request` were found: they go into it if it is still the open one.
@@ -402,9 +531,14 @@ impl Session {
 
     /// Writes what is chosen for the projects, and has their servers use it. What was done, if something was.
     pub(super) fn apply_tools(&mut self) -> Result<Option<String>, String> {
-        let Some(d) = self.state.run_dialog.as_mut().filter(|d| d.tools_changed()) else { return Ok(None) };
+        let Some(d) = self.state.run_dialog.as_mut() else { return Ok(None) };
+        for t in &mut d.tools {
+            let typed = std::mem::take(&mut t.now.starts_with).into_iter();
+            t.now.starts_with = typed.map(|(id, text)| (id, text.trim().to_owned())).filter(|(_, text)| !text.is_empty()).collect();
+        }
+        if !d.tools_changed() { return Ok(None) }
         if self.state.runtime_saving.is_some() || self.state.provider_saves > 0 { return Err("Language server settings are being saved. Try again in a moment".into()) }
-        let edits: Vec<_> = d.tools.iter().filter(|t| t.changed()).map(|t| (t.folder.clone(), t.environment.key, t.now.clone())).collect();
+        let edits: Vec<_> = d.tools.iter().filter(|t| t.changed()).map(|t| (t.folder.clone(), t.environment.key, t.saved.clone(), t.now.clone())).collect();
         save_tools(self.state.semantics.settings_file(), &edits)?;
         let mut names: Vec<String> = Vec::new();
         for t in d.tools.iter_mut().filter(|t| t.changed()) {
@@ -416,6 +550,7 @@ impl Session {
         self.state.asking = None;
         self.cancel_semantic_analysis();
         self.synced = 0;
+        self.find_run_configurations();
         let said = format!("Saved the tools of {}", names.join(", "));
         self.state.messages.push(said.clone());
         Ok(Some(said))

@@ -86,7 +86,9 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   watches, evaluation, and values on hover and beside the lines, for Ruby also when attaching to a server started
   elsewhere (`bin/dev`), in both the desktop and the terminal editor. For each project you can
   [choose the installed version](docs/code/debugging.md#choosing-the-tools) of its language (mise, asdf, rbenv, nvm, fnm, Volta, SDKMAN, rustup, conda,
-  Poetry and more); runs, tests, Debug and the language server then use it.
+  Poetry and more); runs, tests, Debug and the language server then use it. You can also
+  [choose what runs its tests](docs/code/testing.md#choosing-the-runner) (pytest, unittest or Django; Vitest, Jest, Node or Bun)
+  and what that command starts with (`uv run pytest`).
 - **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.
   **Rename Symbol…** uses the language server and the same preview before applying changes. See the
   [replacement and rename guide](docs/code/README.md#project-replacement-and-symbol-rename) and

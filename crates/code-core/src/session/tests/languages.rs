@@ -59,7 +59,7 @@ impl Said {
             said.0.push(c.label());
             s.dispatch(Command::RunDialog(DialogCommand::Add { kind: c.kind, folder: c.folder }));
             for f in s.state().run_dialog().unwrap().fields() {
-                said.0.extend([f.label, f.placeholder, f.error.unwrap_or_default()].map(str::to_owned));
+                said.0.extend([f.label, &*f.placeholder, f.error.unwrap_or_default()].map(str::to_owned));
                 s.dispatch(Command::RunDialog(DialogCommand::OpenPicker(f.id)));
                 said.0.extend(s.state().run_dialog().unwrap().picker.iter().flat_map(|p| p.shown()).map(|o| o.label));
             }

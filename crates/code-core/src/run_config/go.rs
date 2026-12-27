@@ -6,9 +6,9 @@ use std::{
     time::Duration,
 };
 
-use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, environment::{Environment, Server, Takes}, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
-use crate::{semantics::provider::{find_executable, path_in}, test_report::{GoTap, Tap}, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
-use lenz_content::highlight::{Language, go_test_prefix};
+use super::{Starts, Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, environment::{Environment, Server, Takes}, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
+use crate::{semantics::provider::{Settings, find_executable, path_in}, test_report::{GoTap, Tap}, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
+use lenz_content::highlight::{Language, TestStyle, go_test_prefix};
 use serde_json::json;
 
 pub static GROUP: Group = Group {
@@ -19,6 +19,7 @@ pub static GROUP: Group = Group {
     test_path: |path| path.ends_with(TEST_FILE),
     offers,
     open_file,
+    test: |style, _| (style == TestStyle::Go).then_some(&GO_TEST),
     runner: None,
     new_test: Some(Made::File(&NEW_TESTS)),
     tool: Some(Tool { program: "go", provider: "gopls", own: None }),
@@ -90,6 +91,7 @@ pub static DLV: Debugger = Debugger {
     exceptions: Err("Go always stops at a panic that ends the program"),
     always: &["unrecovered-panic", "runtime-fatal-throw"],
     scripts: false,
+    any_command: false,
     names: |line| plain_names(line, "//", "\"'`"),
     asked: |_| false,
     fence: "go",
@@ -203,7 +205,7 @@ pub static GO_TEST: Framework = Framework {
         // What follows goes to the tests, not to `go`.
         if !c.args.is_empty() { args.push("-args".into()) }
         build.args.extend(c.args.iter().map(OsString::from));
-        Ok(placed(Plan { build: Some(build), ..place.starts(c, go(c, place)?.into(), args) }))
+        Ok(placed(Plan { build: Some(build), start: Some(1), ..place.starts(c, go(c, place)?.into(), args) }))
     },
     tests: Some(&GO_TESTS),
 };
@@ -238,6 +240,7 @@ static GO_TESTS: Tests = Tests {
         plan.tap = Some(Tap::Go(tap(plan, report)));
         Ok(())
     },
+    starts: Some(Starts { row: "go test starts with", shown: |_, _| Some("go test".to_owned()), beside: false }),
 };
 
 /// How the text of `plan`'s run becomes its report.
@@ -297,7 +300,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     }
     args.extend(packages.into_iter().map(OsString::from));
     let label = format!("{}: {what}", first.framework.label);
-    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), own: 0, jvm: None, debugged: Vec::new(), under: None }))
+    Ok(placed(Plan { cwd: home.to_path_buf(), program: on_path(path_in(&env.vars))?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: Some(build), start: Some(1), own: 0, jvm: None, debugged: Vec::new(), imports: Vec::new(), under: None }))
 }
 
 /// Whether Go builds the file at `path` on this machine, by the system and the processor its name ends with
@@ -351,7 +354,7 @@ fn on_path(path: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
 }
 
 /// What a module offers: the program beside its `go.mod`, those in its `cmd` folder, and all its tests.
-fn offers(dir: &Path, _: &Path) -> Vec<Configuration> {
+fn offers(dir: &Path, _: &Path, _: &Settings) -> Vec<Configuration> {
     if !dir.join("go.mod").is_file() { return Vec::new() }
     let found = |name: &str, kind, package: &str| Configuration { origin: Origin::Detected, ..Configuration::new(name, kind).with("package", Value::Text(package.to_owned())) };
     let mut list = Vec::new();
@@ -452,7 +455,7 @@ mod tests {
     }
 
     fn found(root: &Path, files: &[&str]) -> Vec<(String, Option<String>, Option<String>)> {
-        find(root, files.iter().copied()).configurations.iter().map(|c| (c.name.clone(), c.cwd.clone(), c.text("package").map(str::to_owned))).collect()
+        find(root, files.iter().copied(), &Settings::default()).configurations.iter().map(|c| (c.name.clone(), c.cwd.clone(), c.text("package").map(str::to_owned))).collect()
     }
 
     fn shown(list: &[(&str, Option<&str>, &str)]) -> Vec<(String, Option<String>, Option<String>)> {
@@ -465,7 +468,7 @@ mod tests {
         let root = d.path().join("shop");
         for (file, text) in [("go.mod", "module example.com/shop\n"), ("main.go", "package main\n"), ("cmd/worker/main.go", "package main\n"), ("cmd/api/main.go", "package main\n"), ("cmd/lib/lib.go", "package lib\n")] { put(&root, file, text) }
         assert_eq!(found(&root, &["go.mod", "main.go"]), shown(&[("shop", None, "."), ("api", None, "./cmd/api"), ("worker", None, "./cmd/worker"), ("go test", None, "./...")]));
-        assert_eq!(find(&root, []).configurations.iter().map(|c| c.kind.id).collect::<Vec<_>>(), ["go", "go", "go", "go-test"]);
+        assert_eq!(find(&root, [], &Settings::default()).configurations.iter().map(|c| c.kind.id).collect::<Vec<_>>(), ["go", "go", "go", "go-test"]);
         // Without a program there are its tests; without a module, nothing.
         put(d.path(), "lib/go.mod", "module x\n");
         assert_eq!(found(&d.path().join("lib"), &[]), shown(&[("go test", None, "./...")]));
@@ -624,7 +627,7 @@ mod tests {
 
     fn made(root: &Path, rel: &str, text: &str, files: &[&str]) -> Option<NewTest> {
         let files: Vec<Arc<str>> = files.iter().map(|f| (*f).into()).collect();
-        (NEW_TESTS.propose)(&Source { root, rel, text, files: &files })
+        (NEW_TESTS.propose)(&Source { root, rel, text, files: &files, settings: &Settings::default() })
     }
 
     #[test]

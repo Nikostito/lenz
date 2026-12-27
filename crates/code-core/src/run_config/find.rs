@@ -4,6 +4,7 @@
 use std::{collections::BTreeSet, path::Path};
 
 use super::{Configuration, GROUPS, Group};
+use crate::semantics::provider::Settings;
 
 /// The most subprojects of one language that are offered, nearest the root first.
 pub const SUBPROJECTS: usize = 20;
@@ -38,8 +39,8 @@ impl Found {
 }
 
 /// What the opened folder `root` holds, `files` being its file list (relative to it). The root itself is looked at on
-/// disk, so it can be asked about before its files are listed.
-pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found {
+/// disk, so it can be asked about before its files are listed. Tests are offered with the framework that the `settings` choose.
+pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>, settings: &Settings) -> Found {
     let mut seen: Vec<_> = GROUPS.iter()
         .map(|&g| (g, g.manifests.iter().any(|m| root.join(m).is_file()), BTreeSet::new())).collect();
     for file in files {
@@ -60,9 +61,10 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found 
             dirs.sort_unstable_by_key(|dir| dir.split('/').collect::<Vec<_>>());
             found.projects.extend(dirs.into_iter().map(|dir| Project { group, dir: dir.to_owned() }));
         }
-        list.extend((group.offers)(root, root).into_iter().map(|c| (group.name, c)));
+        let offers = |dir: &Path| (group.offers)(dir, root, settings);
+        list.extend(offers(root).into_iter().map(|c| (group.name, c)));
         // Some offer nothing by themselves: the packages of a Cargo workspace.
-        let offers = folders.into_iter().take(10 * SUBPROJECTS).map(|(_, dir)| (dir, (group.offers)(&root.join(dir), root))).filter(|(_, all)| !all.is_empty());
+        let offers = folders.into_iter().take(10 * SUBPROJECTS).map(|(_, dir)| (dir, offers(&root.join(dir)))).filter(|(_, all)| !all.is_empty());
         for (dir, all) in offers.take(SUBPROJECTS) {
             for c in all {
                 // A program called what its folder is called: once is enough, unless that name is taken.
@@ -106,16 +108,16 @@ mod tests {
         app(d.path(), "apps/admin", true);
         app(d.path(), "api", false);
         let files = ["apps/admin/Gemfile", "apps/admin/bin/rails", "backend/Gemfile", "backend/bin/rails", "api/bin/rails", "web/package.json"];
-        let found = find(d.path(), files);
+        let found = find(d.path(), files, &Settings::default());
         assert_eq!(found.configurations.iter().map(|c| (&*c.name, c.cwd.as_deref())).collect::<Vec<_>>(), [
             ("backend: Rails server", Some("backend")), ("backend: Rails console", Some("backend")),
             ("apps/admin: Rails server", Some("apps/admin")), ("apps/admin: Rails console", Some("apps/admin"))]);
         assert!(found.has(&ruby::GROUP));
-        assert!(!find(d.path(), ["main.go", "go.mod"]).has(&ruby::GROUP));
-        assert!(find(d.path(), ["main.go", "lib/a.rb"]).has(&ruby::GROUP), "one Ruby file is enough");
+        assert!(!find(d.path(), ["main.go", "go.mod"], &Settings::default()).has(&ruby::GROUP));
+        assert!(find(d.path(), ["main.go", "lib/a.rb"], &Settings::default()).has(&ruby::GROUP), "one Ruby file is enough");
         // The root is looked at on disk, before any file list.
         app(d.path(), "", true);
-        let root = find(d.path(), []);
+        let root = find(d.path(), [], &Settings::default());
         assert_eq!(root.configurations.iter().map(|c| (&*c.name, c.cwd.as_deref())).collect::<Vec<_>>(), [("Rails server", None), ("Rails console", None)]);
         assert!(root.has(&ruby::GROUP));
     }
@@ -126,7 +128,7 @@ mod tests {
         let dirs: Vec<String> = (0..30).map(|i| if i % 2 == 0 { format!("p{i:02}") } else { format!("deep/p{i:02}") }).collect();
         for dir in &dirs { app(d.path(), dir, true) }
         let files: Vec<String> = dirs.iter().flat_map(|dir| [format!("{dir}/Gemfile"), format!("{dir}/bin/rails")]).collect();
-        let found = find(d.path(), files.iter().map(String::as_str));
+        let found = find(d.path(), files.iter().map(String::as_str), &Settings::default());
         let shown: Vec<&str> = found.configurations.iter().step_by(2).filter_map(|c| c.cwd.as_deref()).collect();
         assert_eq!(shown.len(), SUBPROJECTS);
         assert!(shown.iter().take(15).all(|dir| !dir.contains('/')) && shown.iter().skip(15).all(|dir| dir.starts_with("deep/")), "{shown:?}");
@@ -148,7 +150,7 @@ mod tests {
     fn each_language_of_each_project_is_found_once() {
         let d = tempfile::tempdir().unwrap();
         for name in ["Gemfile", "package.json"] { std::fs::write(d.path().join(name), "").unwrap() }
-        let projects = |root: &Path, files: &[&str]| find(root, files.iter().copied()).projects().iter().map(|p| (p.group.name, p.dir.clone())).collect::<Vec<_>>();
+        let projects = |root: &Path, files: &[&str]| find(root, files.iter().copied(), &Settings::default()).projects().iter().map(|p| (p.group.name, p.dir.clone())).collect::<Vec<_>>();
         const JS: &str = "JavaScript, TypeScript";
         let files = ["Gemfile", "package.json", "web/packages/a/package.json", "web/package.json", "web/src/a.ts", "web/node_modules/x/package.json", "app/a.rb", "api/go.mod", "api/main.go", "api/testdata/m/go.mod"];
         assert_eq!(projects(d.path(), &files), [("Ruby", "".into()), ("Go", "api".into()), (JS, "".into()), (JS, "web".into()), (JS, "web/packages/a".into())]);

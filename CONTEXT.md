@@ -188,9 +188,14 @@ it becomes.
 _Avoid_: kind (that is the file's key), type, runner
 
 **Tools**:
-What a project's programs, tests and language server run with: for each language the version the user chose, or
-**Automatic**, what Lenz finds by itself. A choice is the user's and is not kept in the project.
+What a project's programs, tests and language server run with: for each language the version and the **Test Runner** the user
+chose, or **Automatic**, what Lenz finds by itself. A choice is the user's and is not kept in the project.
 _Avoid_: SDK, interpreter, environment (that is a process's variables)
+
+**Test Runner**:
+The **Framework** that runs a project's tests (pytest, Vitest) where its language has several. What its command **starts
+with** can be the user's own.
+_Avoid_: test framework, test command
 
 **Debugger**:
 The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem, Go's is Delve,

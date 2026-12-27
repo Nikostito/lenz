@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use crate::run_config::{self, environment::Environment, CWD, Configuration, ENV, Field, Input, Kind, NAME, Origin, Part, Place, Value};
 
 mod tools;
-pub use tools::{ENVIRONMENT, Seen};
+pub use tools::{ENVIRONMENT, RUNNER, Seen};
 use tools::{Pick, Tool};
 
 /// A field of a configuration in the dialog, by its key in the project's file.
@@ -97,7 +97,7 @@ pub struct FieldView {
     pub value: String,
     pub input: FieldInput,
     /// Shown greyed in an empty field.
-    pub placeholder: &'static str,
+    pub placeholder: std::borrow::Cow<'static, str>,
     pub error: Option<&'static str>,
     /// The part of the form it is in.
     pub part: Part,
@@ -257,7 +257,7 @@ pub struct RunDialog {
     /// What the projects run on, the one in use in place of a configuration, and what its field shows.
     tools: Vec<Tool>,
     tool: Option<usize>,
-    said: (String, Option<String>),
+    said: Vec<FieldView>,
     /// Why the last Apply wrote nothing.
     pub error: Option<String>,
     /// What the last Apply or Import did.
@@ -501,7 +501,7 @@ impl RunDialog {
             label: f.label,
             value: e.text(f.key).to_owned(),
             input: match f.input { Input::Choice { usual, .. } => FieldInput::Choice(usual), Input::Folder => FieldInput::Folder, Input::Members => FieldInput::Members, _ => FieldInput::Text },
-            placeholder: f.placeholder,
+            placeholder: f.placeholder.into(),
             error: e.error(f),
             part: f.part,
             narrow: matches!(f.input, Input::Port),
@@ -509,9 +509,9 @@ impl RunDialog {
         }).collect()
     }
 
-    /// The selected configuration's field `id` as typed.
+    /// Field `id` as typed: of the selected configuration, or of the *Tools* row in use.
     pub fn value(&self, id: FieldId) -> &str {
-        self.selected().map_or("", |i| self.entries[i].text(id))
+        self.selected().map_or_else(|| self.beginning(id), |i| self.entries[i].text(id))
     }
 
     /// What the selected configuration runs, as it is typed now.
@@ -538,7 +538,7 @@ impl RunDialog {
             if seen.contains(&name) { return Some(format!("Two configurations are named “{name}”")) }
             seen.push(name);
         }
-        None
+        self.tools.iter().find_map(Tool::wrong)
     }
 
     /// Why the selected configuration cannot be debugged: a compound by the others as they are here.
@@ -592,8 +592,8 @@ impl Session {
         // Anything else done in the dialog closes a field's open list.
         if !matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_) | DialogCommand::PickerChoose(_) | DialogCommand::ClosePicker) { d.picker = None }
         d.notice = None;
-        // What the row in use shows is read from the disk: not again while its list is only looked through.
-        let listing = matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_) | DialogCommand::ClosePicker);
+        // What the row in use shows is read from the disk: not again while its list is only looked through, or at each letter.
+        let listing = matches!(command, DialogCommand::SetField(..) | DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_) | DialogCommand::ClosePicker);
         match command {
             DialogCommand::Open(_) | DialogCommand::OpenTools => {}
             DialogCommand::Select(i) => if i < d.entries.len() { d.choose(Some(i), None) },
@@ -637,12 +637,14 @@ impl Session {
                 d.insert(i + 1, e);
                 d.selected = Some(i + 1);
             },
+            DialogCommand::SetField(id, text) if d.tool.is_some() => d.set_beginning(id, text),
             DialogCommand::SetField(id, text) => if let Some(i) = d.selected().filter(|_| id != MEMBERS) {
                 d.entries[i].set(id, text);
                 if id == NAME.key { d.name_members() }
             },
             DialogCommand::ToggleMember(n) => d.toggle_member(n),
-            DialogCommand::OpenPicker(_) if d.tool.is_some() => self.open_versions(&root),
+            DialogCommand::OpenPicker(ENVIRONMENT) if d.tool.is_some() => self.open_versions(&root),
+            DialogCommand::OpenPicker(RUNNER) if d.tool.is_some() => self.open_runners(&root),
             DialogCommand::OpenPicker(id) => if let Some(i) = d.selected() {
                 let e = &d.entries[i];
                 let current = e.text(id).trim().to_owned();
@@ -688,13 +690,14 @@ impl Session {
                     Some(Pick::Version(version)) => { d.picker = None; d.choose_version(version) }
                     Some(Pick::Program) => (p.filter, p.typed, p.at) = ("/".into(), tools::typed(environment, "/", None), 0),
                     // It stays open, for the versions to come or a corrected path.
-                    Some(Pick::Refused | Pick::Value) | None => {}
+                    Some(Pick::Refused | Pick::Value | Pick::Runner(_)) | None => {}
                 }
             }
             DialogCommand::PickerChoose(n) => if let Some(p) = d.picker.take() {
-                let shown = p.shown();
-                if let (Some(o), Some(i)) = (shown.get(n.unwrap_or(p.at)), d.selected()) {
-                    d.entries[i].set(p.field, o.value.clone());
+                match (p.shown().into_iter().nth(n.unwrap_or(p.at)), d.selected()) {
+                    (Some(o), Some(i)) => d.entries[i].set(p.field, o.value),
+                    (Some(FieldOption { pick: Pick::Runner(id), .. }), None) => d.choose_runner(id),
+                    _ => {}
                 }
             },
             DialogCommand::ClosePicker => d.picker = None,
@@ -771,8 +774,9 @@ impl Session {
                 if let Some(d) = self.state.run_dialog.as_mut() { d.error = Some(e) }
                 return repaint;
             }
-            // The top bar's list and choice follow what was written.
+            // The top bar's list and choice follow what was written, and Automatic what the project runs on now.
             self.reread_runs();
+            self.say_tool(root);
         }
         match button {
             DialogButton::Apply => repaint,

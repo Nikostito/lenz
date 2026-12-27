@@ -28,13 +28,15 @@ pub mod python;
 pub mod ruby;
 pub mod rubymine;
 pub mod rust;
+mod starts;
 
 pub use debuggers::{Aid, Begin, Debugger, Way, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
 pub use find::{Found, Project, SUBPROJECTS, find};
-pub(crate) use frameworks::same_group;
-pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, Made, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
+pub(crate) use frameworks::{group_of, same_group};
+pub use frameworks::{Asked, COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, Made, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
 pub(crate) use frameworks::{Here, made, new_tests};
 pub use ruby::{Debuggable, debuggable};
+pub use starts::{Starts, begin_with, beginning};
 
 /// The project file of hand-written configurations.
 pub const FILE: &str = ".lenz/run.toml";
@@ -185,11 +187,16 @@ const NOT_RUN: &str = "Lenz cannot run this kind of file yet";
 /// that of the first one the project has. The user's choices for that folder are laid over it, except where the variables
 /// `given` by a configuration choose; `Err`: a chosen version is gone.
 pub(crate) fn env(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings, root: &Path, dir: &Path, given: &[(String, String)]) -> Result<Env, String> {
+    env_for(kind, found, settings, root, (dir, dir), given)
+}
+
+/// The same with the choices for another folder, `of`: tests may run from a folder above their project's.
+pub(crate) fn env_for(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings, root: &Path, (dir, of): (&Path, &Path), given: &[(String, String)]) -> Result<Env, String> {
     let own = frameworks::group_of(kind).filter(|g| !g.manifests.is_empty()).or_else(|| GROUPS.iter().copied().find(|g| found.has(g)));
     let mut env = own.map(|g| g.env(settings, root, dir)).unwrap_or_default();
     if !settings.tools.is_null() {
         let home = lenz_content::dirs::home().map(PathBuf::from).unwrap_or_default();
-        environment::choose(&mut env, own, settings, given, &environment::Look::here(root, dir, &home))?;
+        environment::choose(&mut env, own, settings, given, &environment::Look::here(root, of, &home))?;
     }
     Ok(env)
 }
@@ -529,6 +536,7 @@ pub fn plan(c: &Configuration, root: &Path, env: &Env, cache: &Path) -> Result<P
     if !cwd.is_dir() { return Err(format!("“{}”: its folder {} does not exist", c.name, cwd.display())) }
     let mut plan = (c.kind.plan)(c, &Place { root: root.to_path_buf(), cwd, env: env.clone(), cache: cache.to_path_buf() })?;
     plan.env.extend(c.env.iter().map(|(k, v)| (k.into(), v.into())));
+    python::import_from(&mut plan.env, std::mem::take(&mut plan.imports))?;
     // The provider's own program, unless the configuration's own `PATH` finds the programs.
     let own = frameworks::group_of(c.kind).filter(|g| g.tool.is_some());
     plan.from = if env.said.is_some() { env.said.clone() } else if plan.from.is_some() { plan.from } else if c.env.iter().any(|(k, _)| k == "PATH") { None } else { own.map_or_else(|| GROUPS.iter().find_map(|g| g.from(env)), |g| g.from(env)) };
@@ -584,13 +592,14 @@ impl Place {
     /// `program` with `args`, then `c`'s own, started here.
     fn starts(&self, c: &Configuration, program: OsString, mut args: Vec<OsString>) -> Plan {
         args.extend(c.args.iter().map(OsString::from));
-        Plan { cwd: self.cwd.clone(), program, args, env: self.env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None }
+        Plan { cwd: self.cwd.clone(), program, args, env: self.env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: c.name.clone(), from: None, tap: None, build: None, start: None, own: 0, jvm: None, debugged: Vec::new(), imports: Vec::new(), under: None }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::semantics::provider::Settings;
 
     fn rails_app() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
@@ -616,7 +625,7 @@ mod tests {
 
     #[test]
     fn every_framework_has_the_common_fields_and_reads_back_all_of_its_own() {
-        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "command", "compound", "undebugged"]);
+        assert_eq!(frameworks().map(|k| k.id).collect::<Vec<_>>(), ["rails-server", "rails-console", "rake", "ruby", "rspec", "minitest", "go", "go-test", "python", "django", "pytest", "unittest", "django-test", "java", "maven", "gradle", "junit", "package-script", "node", "vitest", "jest", "node-test", "bun", "bun-test", "cargo", "cargo-test", "command", "compound", "undebugged"]);
         for kind in frameworks().filter(|k| *k != &COMPOUND) {
             for common in ["name", "args", "env", "cwd"] { assert!(kind.fields.iter().any(|f| f.key == common), "{} {common}", kind.id) }
             let mut c = Configuration::new(format!("All of {}", kind.id), kind);
@@ -664,9 +673,9 @@ mod tests {
     #[test]
     fn a_rails_app_offers_its_server_and_console() {
         let app = rails_app();
-        let names: Vec<String> = all(app.path(), &find(app.path(), [])).0.configurations.into_iter().map(|c| c.name).collect();
+        let names: Vec<String> = all(app.path(), &find(app.path(), [], &Settings::default())).0.configurations.into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["Rails server", "Rails console"]);
-        assert!(find(tempfile::tempdir().unwrap().path(), []).configurations.is_empty());
+        assert!(find(tempfile::tempdir().unwrap().path(), [], &Settings::default()).configurations.is_empty());
     }
 
     #[test]
@@ -675,7 +684,7 @@ mod tests {
         std::fs::create_dir_all(app.path().join(".lenz")).unwrap();
         std::fs::write(app.path().join(FILE), "[[configuration]]\nname = \"Rails server\"\nkind = \"rails-server\"\nargs = [\"-p\", \"4000\"]\n\n\
             [[configuration]]\nname = \"Seed\"\nkind = \"rake\"\ntask = \"db:seed\"\nenv = { VERBOSE = \"1\" }\n").unwrap();
-        let (Contents { configurations: list, .. }, error) = all(app.path(), &find(app.path(), []));
+        let (Contents { configurations: list, .. }, error) = all(app.path(), &find(app.path(), [], &Settings::default()));
         assert_eq!(error, None);
         let shown: Vec<(&str, Origin)> = list.iter().map(|c| (c.name.as_str(), c.origin)).collect();
         assert_eq!(shown, [("Rails server", Origin::File), ("Seed", Origin::File), ("Rails console", Origin::Detected)]);
@@ -694,7 +703,7 @@ mod tests {
             ("[[configuration]]\nname = \"a\"\nkind = \"rails-server\"\n[[configuration]]\nname = \"a\"\nkind = \"go\"\n", "two configurations are named “a”"),
         ] {
             std::fs::write(app.path().join(FILE), text).unwrap();
-            let (list, error) = all(app.path(), &find(app.path(), []));
+            let (list, error) = all(app.path(), &find(app.path(), [], &Settings::default()));
             assert!(error.as_deref().is_some_and(|e| e.contains(says)), "{text}: {error:?}");
             assert_eq!((list.configurations.len(), list.broken.len()), (2, 0));
         }
@@ -737,7 +746,7 @@ mod tests {
         let app = rails_app();
         let root = app.path();
         let ruby = Env { vars: vec![("PATH".to_owned(), "/rubies/3.3/bin".to_owned())], ..Env::default() };
-        let server = plan(&find(root, []).configurations[0], root, &ruby, Path::new("")).unwrap();
+        let server = plan(&find(root, [], &Settings::default()).configurations[0], root, &ruby, Path::new("")).unwrap();
         assert_eq!((PathBuf::from(&server.program), strings(&server.args)), (root.join("bin/rails"), vec!["server".to_owned()]));
         assert!(server.env.contains(&("DISABLE_SPRING".into(), "1".into())));
         assert_eq!(server.env[0], ("PATH".into(), "/rubies/3.3/bin".into()));
@@ -749,11 +758,11 @@ mod tests {
         let script = plan(&open_file(root, &root.join("script.rb"), "").unwrap(), root, &Env::default(), Path::new("")).unwrap();
         assert_eq!(strings(&script.args), ["exec", "ruby", &root.join("script.rb").to_string_lossy()]);
         assert!(plan(&open_file(root, &root.join("gone.rb"), "").unwrap(), root, &Env::default(), Path::new("")).unwrap_err().contains("does not exist"));
-        let mut elsewhere = find(root, []).configurations[0].clone();
+        let mut elsewhere = find(root, [], &Settings::default()).configurations[0].clone();
         elsewhere.cwd = Some("missing".into());
         assert!(plan(&elsewhere, root, &Env::default(), Path::new("")).is_err());
         let not_rails = tempfile::tempdir().unwrap();
-        assert!(plan(&find(root, []).configurations[1], not_rails.path(), &Env::default(), Path::new("")).unwrap_err().contains("bin/rails"));
+        assert!(plan(&find(root, [], &Settings::default()).configurations[1], not_rails.path(), &Env::default(), Path::new("")).unwrap_err().contains("bin/rails"));
     }
 
     #[test]
@@ -863,7 +872,7 @@ mod tests {
     fn debug_wraps_the_command_in_the_bundles_rdbg_and_needs_the_gem() {
         let app = rails_app();
         let root = app.path();
-        let server = plan(&find(root, []).configurations[0], root, &Env::default(), Path::new("")).unwrap();
+        let server = plan(&find(root, [], &Settings::default()).configurations[0], root, &Env::default(), Path::new("")).unwrap();
         let d = debuggers::under_server(&ruby::RDBG, server, root, Path::new("/run/lenz/dap.sock")).unwrap();
         assert_eq!(d.program, OsString::from("bundle"));
         assert_eq!(strings(&d.args), ["exec", "rdbg", "--open", "--sock-path=/run/lenz/dap.sock", "-c", "--", &root.join("bin/rails").to_string_lossy(), "server"]);
@@ -1092,7 +1101,7 @@ mod tests {
     fn the_template_parses_says_what_the_project_can_use_and_lists_what_was_found() {
         let app = rails_app();
         put(app.path(), "backend/bin/rails", true);
-        let text = template(&find(app.path(), ["backend/bin/rails"]));
+        let text = template(&find(app.path(), ["backend/bin/rails"], &Settings::default()));
         let parsed = parse(&text).unwrap().configurations;
         assert_eq!(parsed.iter().map(|c| (c.kind, c.cwd.as_deref())).collect::<Vec<_>>(), [(&ruby::RAILS_SERVER, None), (&ruby::RAILS_CONSOLE, None), (&ruby::RAILS_SERVER, Some("backend")), (&ruby::RAILS_CONSOLE, Some("backend"))]);
         assert!(text.contains("rake (task, environment, ruby_args)") && text.contains("command (program)"), "{text}");

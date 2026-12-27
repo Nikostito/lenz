@@ -510,3 +510,58 @@ fn the_installed_debugpy_stops_at_no_exception_that_is_no_error() {
     wait(&mut s, "its end", |s| over(s) && !s.state().test_results().running());
     assert!(s.state().messages.iter().any(|m| m == "Debug pytest: test_ends.py: 1 passed, 1 failed, 3 skipped"), "{:?}", s.state().messages);
 }
+
+/// With the installed debugpy, and Django where there is one.
+#[test]
+fn the_installed_debugpy_debugs_unittest_and_django() {
+    let Some(python) = std::env::var_os("LENZ_PYTHON_TESTS") else { return };
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    std::os::unix::fs::symlink(Path::new(&python).ancestors().nth(2).unwrap(), root.join(".venv")).unwrap();
+    let test = |first: &str, base: &str| format!("{first}\n\nclass CartTest({base}):\n    def test_total(self):\n        total = 1\n        self.assertEqual(total, 1)\n\n    def test_wrong(self):\n        self.assertEqual(1, 2)\n");
+    let (plain, django) = (test("import unittest", "unittest.TestCase"), test("from django.test import SimpleTestCase", "SimpleTestCase"));
+    // Of two functions with the same text debugpy takes one for the other.
+    let other = django.replace("total", "sum");
+    let run = "[[configuration]]\nname = \"web\"\nkind = \"django-test\"\ncwd = \"web\"\nargs = [\"--parallel\", \"2\"]\n";
+    let files = [(crate::run_config::FILE, run), (".gitignore", ".venv\n"), ("pyproject.toml", ""), ("tests/test_cart.py", &*plain),
+        ("web/manage.py", super::python_tests::MANAGE), ("web/settings.py", "SECRET_KEY = 'x'\nINSTALLED_APPS = []\nDATABASES = {}\n"), ("web/shop/__init__.py", ""), ("web/shop/tests.py", &*other), ("web/shop/test_more.py", &*django)];
+    let mut s = project_with(&root, &files, "tests/test_cart.py");
+    super::python_tests::choose_runner(&mut s, &root, "unittest");
+    let stops = |s: &mut Session, file: &str| wait(s, "the stop", |s| at(s, &root.join(file), 6) && s.state().debug().is_some_and(|d| d.debugger.variable_rows().iter().any(|r| r.name == "total" && r.value == "1")));
+    let ends = |s: &mut Session, said: &str| {
+        s.dispatch(Command::Debug(DebugCommand::Resume));
+        wait(s, "its end", |s| over(s) && !s.state().test_results().running());
+        assert!(s.state().messages.iter().any(|m| m == said), "{:?}", s.state().messages);
+    };
+    s.dispatch(Command::ToggleBreakpoint { line: Some(5) });
+    s.dispatch(Command::DebugTests(RunScope::File));
+    stops(&mut s, "tests/test_cart.py");
+    ends(&mut s, "Debug unittest: tests/test_cart.py: 1 passed, 1 failed");
+    if !Path::new(&python).with_file_name("django-admin").is_file() { return }
+    // Without a process of its own for each file, where nothing would stop.
+    open(&mut s, &root.join("web/shop/test_more.py"));
+    s.dispatch(Command::ToggleBreakpoint { line: Some(5) });
+    s.dispatch(Command::Launch { name: "web".into(), debug: true });
+    stops(&mut s, "web/shop/test_more.py");
+    ends(&mut s, "Debug web: 2 passed, 2 failed");
+}
+
+#[test]
+fn a_debugger_that_starts_the_tests_itself_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = debug_project(&root, &[]);
+    // Not even one that is not there is in its way.
+    super::run_tools::begins(&mut s, &root, "python", "pytest", "uvx pytest");
+    let debugpy = Debugpy::serve(&root);
+    s.dispatch(Command::DebugTests(RunScope::Line(6)));
+    running(&mut s);
+    wait(&mut s, "its arguments", |_| lines(&root.join("tab")).len() == 6);
+    assert_eq!(lines(&root.join("tab"))[2..], ["--", "-m", "pytest", "tests/shop/test_cart.py::TestCart"]);
+    assert!(s.state().messages.iter().any(|m| m == "Debugging starts pytest itself, without “uvx pytest”"), "{:?}", s.state().messages);
+    debugpy.exits(0);
+    wait(&mut s, "its end", over);
+    all_go(&mut s, &root);
+    let own: Vec<&str> = crate::run_config::frameworks().filter(|k| k.tests.is_some_and(|t| t.starts.is_some())).filter(|k| crate::run_config::for_kind(k, &s.state.found).is_ok_and(|d| !d.any_command)).map(|k| k.id).collect();
+    assert_eq!(own, ["rspec", "minitest", "go-test", "pytest", "unittest", "django-test"]);
+}

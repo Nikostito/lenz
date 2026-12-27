@@ -119,7 +119,7 @@ fn gui_a_go_project_says_nothing_of_ruby(cx: &mut TestAppContext) {
     draw(&mut v);
     let l = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap());
     assert!(l.links.iter().all(|(_, link)| *link != crate::run_dialog::Link::Import));
-    said.extend(l.fields.iter().flat_map(|s| [s.view.label, s.view.placeholder]).map(str::to_owned));
+    said.extend(l.fields.iter().flat_map(|s| [s.view.label, &*s.view.placeholder]).map(str::to_owned));
     f.view.update(&mut v, |r, cx| { r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Press(code_core::session::DialogButton::Cancel)), cx); r.dispatch(Command::Debug(code_core::session::DebugCommand::Show), cx) });
     draw(&mut v);
     said.extend(f.view.update(&mut v, |r, _| r.panel_contents(30, 0).0.into_iter().map(|r| r.label).collect::<Vec<_>>()));

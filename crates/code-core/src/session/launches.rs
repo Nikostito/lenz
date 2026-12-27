@@ -434,9 +434,9 @@ impl Session {
         let Some(p) = &self.state.project else { return };
         self.launches.asked += 1;
         let (root, files, asked) = (p.root().to_path_buf(), p.entries(), self.launches.asked);
-        let (tx, generation) = (self.tx.clone(), self.project_generation.load(Ordering::Relaxed));
+        let (tx, generation, settings) = (self.tx.clone(), self.project_generation.load(Ordering::Relaxed), self.state.semantics.settings().clone());
         self.jobs.submit(Priority::Background, move || {
-            let found = run_config::find(&root, files.iter().flat_map(|batch| batch.iter()).map(|e| &*e.path));
+            let found = run_config::find(&root, files.iter().flat_map(|batch| batch.iter()).map(|e| &*e.path), &settings);
             let runs = run_config::all(&root, &found).0;
             let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, asked, found, runs });
         });

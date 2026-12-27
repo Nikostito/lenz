@@ -1,10 +1,10 @@
-//! Test results: the reporters Lenz loads into a run of RSpec, Minitest or pytest, and the reader for what they write.
+//! Test results: the reporters Lenz loads into a run of RSpec, Minitest, pytest or unittest, and the reader for what they write.
 //!
 //! A run gets `RUBYOPT="<existing> -r<installed reporter>"` and `LENZ_TEST_REPORT=<private file>`. The reporter
 //! appends one JSON object per line to that file: a start event, one event per example (where it is defined, its
 //! status and, when two values differed, both of them ready to diff) and a finish event. It is inert without
 //! `LENZ_TEST_REPORT`, requires no gem, and never changes the run's output or exit status; see the reporter itself.
-//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`; Vitest, Jest and Node's own runner are given theirs by an option.
+//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`, unittest and Django through a `sitecustomize`; Vitest, Jest and Node's own runner are given theirs by an option.
 //! These also say when a test begins.
 
 use std::fs::File;
@@ -23,6 +23,8 @@ pub(crate) mod java;
 mod javascript;
 #[cfg(test)]
 mod pytest;
+#[cfg(test)]
+mod unittest;
 
 pub use bun::BunTap;
 pub use java::{JavaResults, JavaTap};
@@ -95,9 +97,12 @@ pub struct CargoTap {
     pub captured: bool,
 }
 
-/// Ruby's reporter and pytest's: the name each is loaded by, and its text.
+/// Ruby's reporter: the name it is loaded by, and its text.
 pub(crate) const RUBY: (&str, &str) = ("lenz_test_reporter.rb", include_str!("test_report/lenz_test_reporter.rb"));
-pub(crate) const PYTEST: (&str, &str) = ("lenz_pytest.py", include_str!("test_report/lenz_pytest.py"));
+/// pytest's and unittest's, each after what both of them use, and what loads the latter.
+pub(crate) const PYTEST: (&str, &str) = ("lenz_pytest.py", concat!(include_str!("test_report/lenz_python.py"), include_str!("test_report/lenz_pytest.py")));
+pub(crate) const UNITTEST: (&str, &str) = ("lenz_unittest.py", concat!(include_str!("test_report/lenz_python.py"), include_str!("test_report/lenz_unittest.py")));
+pub(crate) const SITE: (&str, &str) = ("sitecustomize.py", include_str!("test_report/sitecustomize.py"));
 /// Those of Vitest, Jest and Node's own runner, each after what all of them use.
 pub(crate) const VITEST: (&str, &str) = ("lenz_vitest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_vitest.cjs")));
 pub(crate) const JEST: (&str, &str) = ("lenz_jest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_jest.cjs")));

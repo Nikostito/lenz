@@ -7,7 +7,8 @@ use std::{
 };
 
 use super::{Configuration, Origin, Value, environment::Environment, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
-use crate::{semantics::provider::{find_executable, path_in}, test_run::Plan};
+use crate::{semantics::provider::{Settings, find_executable, path_in}, test_run::Plan};
+use lenz_content::highlight::TestStyle;
 
 mod create;
 mod debug;
@@ -26,6 +27,7 @@ pub static GROUP: Group = Group {
     test_path: tests::test_path,
     offers,
     open_file,
+    test: |style, _| (style == TestStyle::Script).then_some(&VITEST),
     runner: Some(tests::runner),
     new_test: Some(Made::File(&create::NEW_TESTS)),
     tool: Some(Tool { program: "node", provider: PROVIDER, own: None }),
@@ -164,11 +166,13 @@ pub(super) fn program_on(program: &str, path: Option<&OsStr>) -> Result<PathBuf,
 }
 
 /// A package's scripts that start its server, then its tests.
-fn offers(dir: &Path, _: &Path) -> Vec<Configuration> {
+fn offers(dir: &Path, _: &Path, settings: &Settings) -> Vec<Configuration> {
     let Some(package) = Package::read(dir) else { return Vec::new() };
     let found = |c: Configuration| Configuration { origin: Origin::Detected, ..c };
     let scripts = ["dev", "start", "serve"].into_iter().filter(|name| package.script(name).is_some()).map(|name| Configuration::new(name, &SCRIPT).with("script", Value::Text(name.to_owned())));
-    scripts.chain(package.runners.iter().map(|kind| Configuration::new(kind.label, kind))).map(found).collect()
+    let chosen = GROUP.chosen_runner(settings, dir);
+    let runners = match &chosen { Some(kind) if !package.runners.is_empty() => std::slice::from_ref(kind), _ => &package.runners };
+    scripts.chain(runners.iter().map(|kind| Configuration::new(kind.label, kind))).map(found).collect()
 }
 
 /// A file runs with Bun where the project or its first line says so, else with Node.
@@ -212,7 +216,7 @@ mod unit {
     /// The names, folders and kinds that a project with these files offers.
     fn found(root: &Path, files: &[(&str, &str)]) -> Vec<(String, Option<String>, &'static str)> {
         for (file, text) in files { put(root, file, text) }
-        find(root, files.iter().map(|(file, _)| *file)).configurations.into_iter().map(|c| (c.name, c.cwd, c.kind.id)).collect()
+        find(root, files.iter().map(|(file, _)| *file), &Settings::default()).configurations.into_iter().map(|c| (c.name, c.cwd, c.kind.id)).collect()
     }
 
     #[test]

@@ -548,3 +548,34 @@ fn the_installed_bun_stops_at_what_runs_first() {
     s.clear_breakpoints();
     all_gone(&mut s, &root);
 }
+
+#[test]
+fn vitest_is_debugged_behind_its_beginning() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    super::js_tests::tool(&root, "tools/pnpm");
+    let mut s = debug_project(&root);
+    super::run_tools::begins(&mut s, &root, "javascript", "vitest", "pnpm exec vitest");
+    open(&mut s, &root.join("web/src/cart.test.ts"));
+    let adapter = Debugpy::serve(&root);
+    s.dispatch(Command::DebugTests(RunScope::File));
+    wait(&mut s, "the tab", |s| run_tabs(s).iter().any(|t| t.2));
+    let launch = adapter.asked("launch").remove(0);
+    let args: Vec<&str> = launch["runtimeArgs"].as_array().unwrap().iter().filter_map(|a| a.as_str()).filter(|a| !a.contains("eporter")).collect();
+    assert_eq!((launch["runtimeExecutable"].clone(), args), (json!(root.join("tools/pnpm")), vec!["exec", "vitest", "run", "src/cart.test.ts", "--includeTaskLocation", "--testTimeout=0", "--hookTimeout=0"]));
+    s.dispatch(Command::StopLaunch(On::Focus));
+    wait(&mut s, "its end", over);
+    all_go(&mut s, &root);
+}
+
+/// Behind another program, which starts Vitest.
+#[test]
+fn the_installed_js_debug_stops_behind_npx() {
+    let d = tempfile::tempdir().unwrap();
+    let test = a_test("vitest", "one");
+    let files = [("package.json", "{\"type\": \"module\", \"devDependencies\": {\"vitest\": \"5\"}}"), ("one.test.ts", &*test)];
+    let Some((mut s, root)) = installed(d.path(), &files, "one.test.ts", true) else { return };
+    super::run_tools::begins(&mut s, &root, "javascript", "vitest", "npx vitest");
+    debugs_tests(&mut s, &root, "one.test.ts", "Vitest", 0);
+    assert!(s.state().messages.iter().any(|m| m == "Running Debug Vitest: one.test.ts (npx vitest)" || m == "Running Vitest: one.test.ts (npx vitest)"), "{:?}", s.state().messages);
+}

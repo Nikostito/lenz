@@ -79,7 +79,7 @@ pub use launches::{On, RunWidget, Running};
 pub mod debug_text;
 mod run_dialog;
 pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, SessionRow, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RunDialog, TreeRow, first_row, menu_rows};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RUNNER, RunDialog, TreeRow, first_row, menu_rows};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
@@ -8065,6 +8065,7 @@ impl Session {
         self.state.asking = None;
         self.cancel_semantic_analysis();
         self.synced = 0;
+        self.find_run_configurations();
         true
     }
 
@@ -11319,6 +11320,7 @@ impl Session {
         let (seq, saves) = (self.recent_seq, self.recent_saves.clone());
         let places_dir = self.places_dir.clone();
         let saved = self.places_saver.flush();
+        let settings = self.state.semantics.settings().clone();
         // Nothing of the folder before stays on offer.
         (self.state.found, self.state.runs, self.state.run_selected) = Default::default();
         self.launches.last = None;
@@ -11342,7 +11344,7 @@ impl Session {
             let result = crate::breakpoints::Breakpoints::read(&breakpoints, &root);
             let _ = tx.send_blocking(Completion::BreakpointsRead { generation, file: breakpoints, result });
             // The root alone, until its files are listed.
-            let found = crate::run_config::find(&root, []);
+            let found = crate::run_config::find(&root, [], &settings);
             let runs = crate::run_config::all(&root, &found).0;
             let _ = tx.send_blocking(Completion::RunConfigurationsRead { generation, asked, found, runs });
             project::scan(&root, generation, &latest, |batch| {

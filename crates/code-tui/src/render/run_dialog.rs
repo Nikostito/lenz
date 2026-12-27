@@ -135,13 +135,23 @@ impl App {
                 g.tools.push((Rect::new(fields_area.x, y, end.saturating_sub(fields_area.x), 1), Tool::File));
             }
         }
-        let rows_area = Rect::new(fields_area.x, fields_area.y.saturating_add(2), fields_area.width, fields_area.height.saturating_sub(2));
+        // A row stays free under the heading, where there are enough of them.
+        let above = if fields_area.height < 4 { 1 } else { 2 };
+        let rows_area = Rect::new(fields_area.x, fields_area.y.saturating_add(above), fields_area.width, fields_area.height.saturating_sub(above));
         let fields = d.fields();
         let label_w = (fields.iter().map(|f| f.label.chars().count()).max().unwrap_or(0) as u16 + 2).min(rows_area.width / 2);
         let focused = fields.iter().position(|f| focus == RunFocus::of(f)).unwrap_or(0);
-        let first = focused.saturating_sub((rows_area.height as usize).saturating_sub(1));
-        for (i, f) in fields.iter().enumerate().skip(first).take(rows_area.height as usize) {
-            let y = rows_area.y + (i - first) as u16;
+        // What to know about a field stands on rows of its own, below it.
+        let note_w = usize::from(rows_area.width.saturating_sub(label_w + 3)).max(1);
+        let notes: Vec<Vec<&str>> = fields.iter().map(|f| f.note.iter().flat_map(|n| wrap_rows(n, note_w)).map(|(_, text)| text).collect()).collect();
+        // Those above the one in use give way to it, and its own note does.
+        let mut first = 0;
+        while first < focused && focused - first + 1 + notes.iter().take(focused).skip(first).map(Vec::len).sum::<usize>() > usize::from(rows_area.height) { first += 1 }
+        let mut next = rows_area.y;
+        for (f, notes) in fields.iter().zip(&notes).skip(first) {
+            if next >= rows_area.bottom() { break }
+            let y = next;
+            next += 1 + notes.len() as u16;
             let is_focused = focus == RunFocus::of(f);
             let label_st = style(if f.error.is_some() { p.readable_on(p.error, ground) } else if is_focused { p.fg } else { p.dim }, ground);
             line(frame.buffer_mut(), Rect::new(rows_area.x, y, label_w, 1), f.label, label_st);
@@ -176,7 +186,7 @@ impl App {
             if f.input == FieldInput::Listed {
                 line(frame.buffer_mut(), text_area, &f.value, input);
             } else if f.value.is_empty() && !is_focused {
-                line(frame.buffer_mut(), text_area, f.placeholder, style(p.dim, p.bg));
+                line(frame.buffer_mut(), text_area, &f.placeholder, style(p.dim, p.bg));
             } else {
                 let cursor = if is_focused { cursor.unwrap_or_else(|| Cursor::at(None, false, &f.value)) } else { Cursor::at(Some(0), false, &f.value) };
                 lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &f.value, cursor, area: text_area, active: is_focused }, input, input.bg(lenz_terminal_ui::frame::color(p.sel_bg)));
@@ -186,12 +196,7 @@ impl App {
             // ▾ opens a choice's list, … the project's folders.
             if let Some(c) = choice_rect { line(frame.buffer_mut(), c, if matches!(f.input, FieldInput::Folder) { " …" } else { " ▾" }, style(p.fg, p.bg)) }
             g.fields.push((field, f.id, choice_rect));
-            // What to know about it, on the rows below; it is the form's only field.
-            if let Some(note) = &f.note {
-                for ((_, text), y) in wrap_rows(note, text_area.width.max(1) as usize).zip(y + 1..rows_area.bottom()) {
-                    line(frame.buffer_mut(), Rect::new(text_area.x, y, text_area.width, 1), text, dim);
-                }
-            }
+            for (text, y) in notes.iter().zip(y + 1..rows_area.bottom()) { line(frame.buffer_mut(), Rect::new(text_area.x, y, text_area.width, 1), text, dim); }
         }
         // What it runs, under the fields: a dim label, then the command.
         if let Some(cmd) = d.command_line() && !low {

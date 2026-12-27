@@ -313,7 +313,11 @@ under `tools`: by the project's folder (its real path, links resolved), then by 
   "tools": {
     "/absolute/path/to/shop": {
       "ruby": { "environment": "/home/you/.local/share/mise/installs/ruby/3.4.13" },
-      "javascript": { "environment": "/home/you/.nvm/versions/node/v24.2.0" }
+      "javascript": {
+        "environment": "/home/you/.nvm/versions/node/v24.2.0",
+        "runner": "vitest",
+        "starts_with": { "vitest": "pnpm vitest" }
+      }
     },
     "/absolute/path/to/shop/admin": { "javascript": { "environment": "automatic" } }
   }
@@ -322,10 +326,14 @@ under `tools`: by the project's folder (its real path, links resolved), then by 
 
 The languages are `ruby`, `go`, `python`, `java`, `javascript` and `rust`. `environment` is a version's folder, a program
 (`/opt/node/bin/node`), or `automatic`, which undoes the choice of a folder above. The nearest folder that has the
-language decides. In that project the choice comes before `providers.*.env`, for runs and for the language server.
+language decides, for each of these settings by itself. In that project the choice comes before `providers.*.env`, for runs and for the language server.
 A `pythonPath` in Pyright's settings gives way to it, but Pyright keeps an environment that `pyrightconfig.json` or
 `[tool.pyright]` names; runs and the Python formatters take the choice there too. A chosen Ruby starts its own
 `ruby-lsp`, whatever `executable` says.
+
+`runner` and `starts_with` are for [the project's tests](testing.md#choosing-the-runner). `runner` is the `kind` of a test
+framework (`pytest`, `unittest`, `django-test`, `vitest`, `jest`, `node-test`, `bun-test`), or `automatic`. `starts_with` has the
+beginning of the command for each of them, and also for `rspec`, `minitest` (Rails' tests), `go-test` and `cargo-test`.
 
 A change restarts the servers it concerns, also when another window or your own editor saves the file. Lenz reads `tools`
 from this file only, never from a project. An entry that it does not understand counts as no choice and stays in the

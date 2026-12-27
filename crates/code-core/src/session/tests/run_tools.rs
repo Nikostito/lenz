@@ -2,7 +2,7 @@
 
 use super::*;
 use super::run_debug::{choose_tool, dialog, fake_node, field};
-use crate::session::{DialogButton, DialogCommand, ENVIRONMENT, Picker};
+use crate::session::{DialogButton, DialogCommand, ENVIRONMENT, FieldInput, Picker, RUNNER};
 use serde_json::{Value, json};
 use std::os::unix::fs::PermissionsExt;
 
@@ -485,4 +485,266 @@ fn an_environment_that_the_project_names_and_does_not_have_is_said_below() {
     assert!(note(&s).is_some_and(|n| n.starts_with(&why)), "{:?}", note(&s));
     look(&mut s);
     assert_eq!(rows(&s)[..2], [row("As in shop", "Automatic"), row("Automatic", "")]);
+}
+
+/// Has the tests of the framework `id` in `folder` begin with `text`.
+pub(super) fn begins(s: &mut Session, folder: &Path, key: &str, id: &str, text: &str) {
+    super::run_debug::choose_tools(s, folder, key, |tools| { tools.starts_with.insert(id.into(), text.into()); });
+}
+
+/// The Python project of `python_tests`, with a stand-in for `uv` on the `PATH` that notes its folder, its name and its
+/// arguments.
+fn uv_project(root: &Path, run: &str) -> Session {
+    super::js_tests::tool(root, "tools/uv");
+    let mut s = super::python_tests::python_project(root, &[(crate::run_config::FILE, run)]);
+    super::test_runs::provider_env(&mut s, root, "pyright", json!({"PATH": format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default())}));
+    s
+}
+
+const TAX: &str = "[[configuration]]\nname = \"tax\"\nkind = \"pytest\"\npath = \"tests/test_tax.py\"\ncwd = \"api\"\npython_args = [\"-X\", \"dev\"]\n";
+
+fn said(s: &Session) -> Vec<String> { s.state().messages.iter().map(|m| m.to_string()).collect() }
+
+#[test]
+fn every_run_of_tests_begins_as_the_user_says() {
+    use super::python_tests::{explorer, ran};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = uv_project(&root, TAX);
+    begins(&mut s, &root, "python", "pytest", "uv run pytest");
+    let uv = |args: &[&str]| ["api", "uv", "run", "pytest"].iter().chain(args).map(|a| (*a).to_owned()).collect::<Vec<_>>();
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Line(6))), uv(&["tests/shop/test_cart.py::TestCart"]));
+    assert!(said(&s).contains(&"Running pytest: TestCart (uv run pytest)".to_owned()), "{:?}", said(&s));
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::File)), uv(&["tests/shop/test_cart.py"]));
+    explorer(&mut s, "api/tests");
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Explorer)), uv(&["tests/test_tax.py", "tests/shop/test_cart.py"]));
+    assert_eq!(ran(&mut s, &root, Command::Launch { name: "tax".into(), debug: false }), uv(&["tests/test_tax.py"]));
+    assert_eq!(ran(&mut s, &root, Command::RerunTests { failed: false }), uv(&["tests/test_tax.py"]));
+    assert!(said(&s).contains(&"Running tax (uv run pytest)".to_owned()), "{:?}", said(&s));
+    // Another runner begins as ever.
+    begins(&mut s, &root, "python", "pytest", "");
+    begins(&mut s, &root, "python", "unittest", "uv run python -m unittest");
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Explorer))[..3], ["api", "-m", "pytest"]);
+}
+
+#[test]
+fn python_arguments_are_left_out_with_a_word() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = uv_project(&root, TAX);
+    const LEFT_OUT: &str = "“uv run pytest” takes the place of Python and its arguments: -X dev is left out";
+    let ran = super::python_tests::ran;
+    assert_eq!(ran(&mut s, &root, Command::Launch { name: "tax".into(), debug: false }), ["api", "-X", "dev", "-m", "pytest", "tests/test_tax.py"]);
+    begins(&mut s, &root, "python", "pytest", "uv run pytest");
+    assert_eq!(ran(&mut s, &root, Command::Launch { name: "tax".into(), debug: false }), ["api", "uv", "run", "pytest", "tests/test_tax.py"]);
+    assert_eq!(said(&s).iter().filter(|m| *m == LEFT_OUT).count(), 1, "{:?}", said(&s));
+    // A button gives none.
+    ran(&mut s, &root, Command::RunTests(RunScope::File));
+    assert_eq!(said(&s).iter().filter(|m| *m == LEFT_OUT).count(), 1);
+}
+
+#[test]
+fn a_beginning_that_cannot_run_opens_no_tab() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = uv_project(&root, TAX);
+    std::fs::write(root.join("out"), "{\"event\":\"example\",\"file\":\"tests/shop/test_cart.py\",\"line\":8,\"name\":\"TestCart::test_total\",\"status\":\"passed\"}\n").unwrap();
+    super::python_tests::ran(&mut s, &root, Command::RunTests(RunScope::File));
+    let marks = super::python_tests::marks(&s);
+    assert!(marks.contains(&(7, '✓')), "{marks:?}");
+    begins(&mut s, &root, "python", "pytest", "no-such-uv pytest");
+    for command in [Command::RunTests(RunScope::File), Command::Launch { name: "tax".into(), debug: false }] {
+        s.dispatch(command);
+        assert_eq!(s.state().messages.last().unwrap(), "Run Tests: Starts with: there is no no-such-uv on the PATH");
+        assert!(!s.state().test_results().running());
+        assert_eq!(super::python_tests::marks(&s), marks);
+    }
+    assert_eq!(s.state().terminal().view(crate::terminal::Panel::Run).tabs().count(), 1);
+}
+
+#[test]
+fn an_inner_project_runs_the_outer_ones_bin_test() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    super::js_tests::tool(&root, "bin/test");
+    let mut s = uv_project(&root, TAX);
+    begins(&mut s, &root, "python", "pytest", "bin/test --fast");
+    assert_eq!(super::python_tests::ran(&mut s, &root, Command::RunTests(RunScope::File)), ["api", "test", "--fast", "tests/shop/test_cart.py"]);
+}
+
+fn labels(s: &mut Session, row: &str) -> Vec<&'static str> {
+    select(s, row);
+    dialog(s).fields().iter().map(|f| f.label).collect()
+}
+
+/// The runner in the row in use, and the grey text of the field for what `id`'s command begins with.
+fn runner(s: &Session) -> String { field(s, RUNNER).value }
+
+fn grey(s: &Session, id: &'static str) -> String { field(s, id).placeholder.into_owned() }
+
+fn begin(s: &mut Session, id: &'static str, text: &str) { press(s, DialogCommand::SetField(id, text.into())); }
+
+fn list_runners(s: &mut Session) -> Vec<(String, String)> {
+    press(s, DialogCommand::OpenPicker(RUNNER));
+    rows(s)
+}
+
+fn choose_runner(s: &mut Session, label: &str) {
+    let at = list_runners(s).iter().position(|(l, _)| l == label).unwrap_or_else(|| panic!("no {label}: {:?}", rows(s)));
+    press(s, DialogCommand::PickerChoose(Some(at)));
+    assert!(dialog(s).picker.is_none());
+}
+
+const VITEST: &str = "{\"devDependencies\": {\"vitest\": \"5\"}}";
+const WEB_ROW: &str = "web · JavaScript, TypeScript";
+
+#[test]
+fn a_row_shows_its_runner_and_how_it_starts() {
+    let shop = Shop::new();
+    program(&shop.root.join("bin/rails"), "");
+    let files = [("Gemfile", ""), ("spec/a_spec.rb", ""), ("test/a_test.rb", ""), ("web/package.json", VITEST), ("web/a.js", ""), ("empty/package.json", "{}"), ("backend/pyproject.toml", ""), ("backend/a.py", ""),
+        ("tool/go.mod", "module tool\n"), ("app/pom.xml", "<project/>"), ("crate/Cargo.toml", "[package]\nname = \"crate\"\n"), ("gem/Gemfile", "")];
+    let mut s = shop.open(&files, "web/a.js");
+    settle(&mut s, |s| s.state.found.projects().len() == 8);
+    open_tools(&mut s);
+    assert_eq!(labels(&mut s, WEB_ROW), ["Node", "Test runner", "Vitest starts with"]);
+    assert_eq!((runner(&s).as_str(), grey(&s, "vitest").as_str(), field(&s, "vitest").value.as_str()), ("Automatic · Vitest", "vitest", ""));
+    assert_eq!((field(&s, RUNNER).input, field(&s, "vitest").input), (FieldInput::Listed, FieldInput::Text));
+    assert_eq!(labels(&mut s, "empty · JavaScript, TypeScript"), ["Node", "Test runner"]);
+    assert_eq!(runner(&s), "Automatic · none found");
+    assert_eq!(labels(&mut s, "backend · Python"), ["Python", "Test runner", "pytest starts with"]);
+    assert_eq!(labels(&mut s, "shop · Ruby"), ["Ruby", "RSpec starts with", "Rails tests start with"]);
+    assert_eq!((grey(&s, "rspec"), grey(&s, "minitest")), ("bundle exec rspec".into(), "bin/rails test".into()));
+    unfolded(&mut s, "shop · Ruby");
+    assert_eq!(labels(&mut s, "gem"), ["Ruby"]);
+    assert_eq!(labels(&mut s, "tool · Go"), ["Go", "go test starts with"]);
+    assert_eq!(labels(&mut s, "app · Java"), ["JDK"]);
+    assert_eq!(labels(&mut s, "crate · Rust")[1..], ["cargo test starts with"]);
+}
+
+fn unfolded(s: &mut Session, label: &str) {
+    let row = dialog(s).tree().into_iter().find(|r| r.label == label).and_then(|r| r.tool).unwrap();
+    press(s, DialogCommand::Fold(row, true));
+}
+
+#[test]
+fn the_runners_list_has_those_that_run_here() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("pyproject.toml", ""), ("a.py", ""), ("web/manage.py", "import django\n"), ("web/b.py", "")], "a.py");
+    settle(&mut s, |s| s.state.found.projects().len() == 2);
+    open_tools(&mut s);
+    assert_eq!(list_runners(&mut s), [row("Automatic", "pytest"), row("pytest", ""), row("unittest", "")]);
+    assert_eq!((picker(&s).at, picker(&s).waiting), (0, false));
+    // A path is no runner.
+    press(&mut s, DialogCommand::PickerFilter("/usr".into()));
+    assert_eq!(rows(&s), []);
+    press(&mut s, DialogCommand::PickerFilter("unit".into()));
+    press(&mut s, DialogCommand::PickerChoose(None));
+    assert_eq!((runner(&s).as_str(), labels(&mut s, "shop · Python")[2]), ("unittest", "unittest starts with"));
+    unfolded(&mut s, "shop · Python");
+    select(&mut s, "web");
+    assert_eq!(runner(&s), "As in shop · unittest");
+    assert_eq!(list_runners(&mut s), [row("As in shop", "unittest"), row("Automatic", "pytest"), row("pytest", ""), row("unittest", ""), row("Django tests", "")]);
+    press(&mut s, DialogCommand::PickerChoose(Some(1)));
+    assert_eq!(runner(&s), "Automatic · pytest");
+    choose_runner(&mut s, "Django tests");
+    assert_eq!((runner(&s).as_str(), grey(&s, "django-test").as_str()), ("Django tests", "python manage.py test"));
+    list_runners(&mut s);
+    assert_eq!(picker(&s).at, 4, "the one in use");
+    // The version's list is still the version's.
+    look(&mut s);
+    assert_eq!(rows(&s)[0].0, "As in shop");
+    assert!(rows(&s).iter().any(|r| r.0 == "Choose a program…"));
+}
+
+#[test]
+fn another_runner_brings_its_own_beginning() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("package.json", VITEST), ("a.js", "")], "a.js");
+    open_tools(&mut s);
+    begin(&mut s, "vitest", "pnpm vitest ");
+    assert_eq!((field(&s, "vitest").value.as_str(), marked(&s)), ("pnpm vitest ", vec![JS.to_owned()]), "as it is typed");
+    assert_eq!((dialog(&s).value("vitest"), dialog(&s).value(RUNNER)), ("pnpm vitest ", ""), "what the keys edit");
+    choose_runner(&mut s, "Jest");
+    assert_eq!((labels(&mut s, JS)[2], field(&s, "jest").value.as_str()), ("Jest starts with", ""));
+    // The field that is not there takes nothing.
+    begin(&mut s, "vitest", "x");
+    choose_runner(&mut s, "Automatic");
+    assert_eq!((runner(&s).as_str(), field(&s, "vitest").value.as_str()), ("Automatic · Vitest", "pnpm vitest "));
+    begin(&mut s, "vitest", "");
+    assert_eq!(marked(&s), Vec::<String>::new());
+}
+
+#[test]
+fn an_inner_project_shows_the_outer_beginning_greyed() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("package.json", VITEST), ("web/package.json", VITEST), ("web/a.js", "")], "web/a.js");
+    settle(&mut s, |s| s.state.found.projects().len() == 2);
+    open_tools(&mut s);
+    select(&mut s, JS);
+    begin(&mut s, "vitest", "pnpm vitest");
+    select(&mut s, "web");
+    assert_eq!((grey(&s, "vitest").as_str(), field(&s, "vitest").value.as_str()), ("pnpm vitest", ""));
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    assert_eq!(saved(&s), json!({ shop.root.to_str().unwrap(): { "javascript": { "starts_with": { "vitest": "pnpm vitest" } } } }));
+    // The inner folder opened by itself.
+    let mut s = shop.open_in(&shop.root.join("web"), &[("package.json", VITEST), ("a.js", "")], "a.js");
+    super::run_debug::choose_tools(&mut s, &shop.root, "javascript", |tools| { tools.runner = Some("jest".into()); tools.starts_with.insert("jest".into(), "pnpm jest".into()); });
+    open_tools(&mut s);
+    assert_eq!((runner(&s).as_str(), grey(&s, "jest").as_str()), ("As in shop · Jest", "pnpm jest"));
+}
+
+#[test]
+fn apply_writes_runner_and_beginning_and_the_offers_follow() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("package.json", "{\"devDependencies\": {\"vitest\": \"5\", \"jest\": \"30\"}}"), ("a.js", "")], "a.js");
+    let offered = |s: &Session| s.state.found.configurations.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+    settle(&mut s, |s| offered(s) == ["Vitest", "Jest"]);
+    open_tools(&mut s);
+    choose_runner(&mut s, "Jest");
+    begin(&mut s, "jest", "  pnpm jest ");
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    let root = shop.root.to_str().unwrap();
+    assert_eq!(saved(&s), json!({ root: { "javascript": { "runner": "jest", "starts_with": { "jest": "pnpm jest" } } } }));
+    assert_eq!((field(&s, "jest").value.as_str(), marked(&s).len(), dialog(&s).notice.as_deref()), ("pnpm jest", 0, Some("Saved the tools of shop")));
+    settle(&mut s, |s| offered(s) == ["Jest"]);
+    // Emptied again, the entry is gone; blanks are nothing.
+    choose_runner(&mut s, "Automatic");
+    begin(&mut s, "jest", "x");
+    choose_runner(&mut s, "Jest");
+    begin(&mut s, "jest", "  ");
+    choose_runner(&mut s, "Automatic");
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    assert_eq!(saved(&s), Value::Null);
+    begin(&mut s, "vitest", " ");
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    assert_eq!((saved(&s), marked(&s).len(), dialog(&s).error.as_deref()), (Value::Null, 0, None));
+}
+
+#[test]
+fn an_open_quote_keeps_apply_from_saving() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("package.json", VITEST), ("a.js", "")], "a.js");
+    open_tools(&mut s);
+    begin(&mut s, "vitest", "pnpm 'vitest");
+    assert_eq!(field(&s, "vitest").error, Some("A quote is not closed"));
+    press(&mut s, DialogCommand::Press(DialogButton::Ok));
+    assert_eq!((dialog(&s).error.as_deref(), saved(&s)), (Some("“shop · JavaScript, TypeScript”: A quote is not closed"), Value::Null));
+    begin(&mut s, "vitest", "pnpm 'vitest'");
+    press(&mut s, DialogCommand::Press(DialogButton::Ok));
+    assert!(s.state().run_dialog().is_none() && !saved(&s).is_null());
+}
+
+#[test]
+fn a_runner_of_a_newer_lenz_is_shown_and_kept() {
+    let shop = Shop::new();
+    let mut s = shop.open(&[("package.json", VITEST), ("a.js", "")], "a.js");
+    super::run_debug::choose_tools(&mut s, &shop.root, "javascript", |tools| tools.runner = Some("nextest".into()));
+    open_tools(&mut s);
+    assert_eq!((runner(&s).as_str(), labels(&mut s, JS)[2]), ("nextest · unknown to this Lenz", "Vitest starts with"));
+    assert_eq!(list_runners(&mut s)[..2], [row("Automatic", "Vitest"), row("nextest", "unknown to this Lenz")]);
+    assert_eq!(picker(&s).at, 1);
+    begin(&mut s, "vitest", "pnpm vitest");
+    press(&mut s, DialogCommand::Press(DialogButton::Apply));
+    assert_eq!(saved(&s)[shop.root.to_str().unwrap()]["javascript"]["runner"], "nextest");
 }

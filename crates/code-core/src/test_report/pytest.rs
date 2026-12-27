@@ -3,7 +3,7 @@
 use super::*;
 
 /// The results in a report, each as a line.
-fn results(events: &[Event]) -> Vec<String> {
+pub(super) fn results(events: &[Event]) -> Vec<String> {
     events.iter().filter_map(|e| if let Event::Example(e) = e { Some(e) } else { None }).map(|e| {
         let place = e.backtrace.iter().map(|f| format!(" @{}:{} {}", f.file.display(), f.line, f.label)).collect::<String>();
         let values = e.expected.as_ref().map_or_else(String::new, |x| format!(" {x:?} not {:?}", e.actual.as_deref().unwrap_or_default()));
@@ -12,7 +12,7 @@ fn results(events: &[Event]) -> Vec<String> {
     }).collect()
 }
 
-fn read(path: &Path) -> Vec<Event> {
+pub(super) fn read(path: &Path) -> Vec<Event> {
     let mut reader = Reader::new(path.to_path_buf());
     let events = reader.poll().unwrap();
     assert_eq!((reader.malformed(), reader.oversized(), reader.capped()), (0, 0, false));
@@ -58,15 +58,15 @@ fn pytest_results_are_read() {
 }
 
 /// A project with these test files, whose results the installed pytest reports.
-struct Project {
+pub(super) struct Project {
     _dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(super) root: PathBuf,
     python: std::ffi::OsString,
 }
 
 impl Project {
     /// `LENZ_PYTHON_TESTS` names a Python with pytest, pytest-xdist and pytest-cov.
-    fn new(files: &[(&str, &str)]) -> Option<Self> {
+    pub(super) fn new(files: &[(&str, &str)]) -> Option<Self> {
         let python = std::env::var_os("LENZ_PYTHON_TESTS")?;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("project");
@@ -80,24 +80,31 @@ impl Project {
 
     /// The text and the exit code of a run, and with a `report` the events it wrote there.
     fn run(&self, args: &[&str], folder: &str, report: Option<&Path>, env: &[(&str, &str)]) -> (String, Option<i32>, Vec<Event>) {
-        let mut command = std::process::Command::new(&self.python);
-        command.args(["-m", "pytest", "-p", "no:cacheprovider"]).args(args).current_dir(self.root.join(folder)).envs(env.iter().copied()).env("PYTHONDONTWRITEBYTECODE", "1");
-        if let Some(report) = report {
-            let _ = std::fs::remove_file(report);
-            let plugin = install(&self.root.with_file_name("cache"), PYTEST, |_| false).unwrap();
-            command.env("PYTHONPATH", plugin.parent().unwrap()).env("PYTEST_PLUGINS", "lenz_pytest").env("LENZ_TEST_REPORT", report);
-        }
-        let out = command.output().unwrap();
+        let args = [&["-m", "pytest", "-p", "no:cacheprovider"], args].concat();
+        let Some(report) = report else { return self.python(&args, folder, None, env) };
+        let folders = self.installed(PYTEST);
+        self.python(&args, folder, Some(report), &[&[("PYTHONPATH", &*folders), ("PYTEST_PLUGINS", "lenz_pytest"), ("LENZ_TEST_REPORT", report.to_str().unwrap())], env].concat())
+    }
+
+    /// The same for any program of Python's, whose environment has to ask for the report.
+    pub(super) fn python(&self, args: &[&str], folder: &str, report: Option<&Path>, env: &[(&str, &str)]) -> (String, Option<i32>, Vec<Event>) {
+        if let Some(report) = report { let _ = std::fs::remove_file(report); }
+        let out = std::process::Command::new(&self.python).args(args).current_dir(self.root.join(folder)).envs(env.iter().copied()).env("PYTHONDONTWRITEBYTECODE", "1").output().unwrap();
         (format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)), out.status.code(), report.map(read).unwrap_or_default())
     }
 
-    fn report(&self) -> PathBuf {
+    /// The folder that holds this part of Lenz's.
+    pub(super) fn installed(&self, part: (&str, &str)) -> String {
+        install(&self.root.with_file_name("cache"), part, |_| false).unwrap().parent().unwrap().to_str().unwrap().to_owned()
+    }
+
+    pub(super) fn report(&self) -> PathBuf {
         self.root.with_file_name("run.jsonl")
     }
 }
 
 /// `text` without the times and the addresses in it, which differ between any two runs.
-fn stable(text: &str) -> String {
+pub(super) fn stable(text: &str) -> String {
     let mut out = String::new();
     for (i, part) in text.split("0x").enumerate() {
         if i > 0 { out.push_str("0x7f0000000000") }

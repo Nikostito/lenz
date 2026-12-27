@@ -169,7 +169,7 @@ impl Session {
         }
         let tests = run_config::new_tests(&rel).ok_or("no test can be proposed for this file")?;
         let text = self.state.active().map(|t| self.state.head(t)).unwrap_or_default();
-        let source = run_config::Source { root: self.state.project.as_ref().map_or(Path::new(""), |p| p.root()), rel: &rel, text: &text, files: &paths };
+        let source = run_config::Source { root: self.state.project.as_ref().map_or(Path::new(""), |p| p.root()), rel: &rel, text: &text, files: &paths, settings: self.state.semantics.settings() };
         (tests.propose)(&source).ok_or_else(|| "no test can be proposed for this file".into())
     }
 

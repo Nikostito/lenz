@@ -150,7 +150,13 @@ fn project_with_fake_rdbg_and(root: &Path, script: &str) -> Session {
     }
     let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
     std::fs::write(root.join(crate::run_config::FILE), format!("[[configuration]]\nname = \"App\"\nkind = \"command\"\nprogram = \"bin/app\"\nenv = {{ PATH = \"{path}\" }}\n")).unwrap();
-    project_with(root, &[("app/x.rb", script)], "app/x.rb")
+    known(project_with(root, &[("app/x.rb", script)], "app/x.rb"))
+}
+
+/// Once the project's languages are found, which is done in the background: a command is debugged in one of them.
+fn known(mut s: Session) -> Session {
+    settle(&mut s, |s| crate::run_config::GROUPS.iter().any(|g| s.state.found.has(g)));
+    s
 }
 
 #[cfg(target_os = "linux")]
@@ -1159,7 +1165,7 @@ fn the_add_menu_offers_this_projects_frameworks_first_then_each_languages() {
     let shown = |s: &Session| dialog(s).choices().iter().map(|c| (c.heading, c.label())).collect::<Vec<_>>();
     let ruby = ["Rails server", "Rails console", "Rake task", "Ruby script", "RSpec", "Minitest"];
     let mut expected = vec![(Some("In this project"), "Rails server · backend".to_owned()), (None, "Rails console · backend".to_owned())];
-    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Go"), "Go program".to_owned()), (None, "go test".to_owned()), (Some("Python"), "Python script or module".to_owned()), (None, "Django server".to_owned()), (None, "pytest".to_owned()), (Some("Java"), "Java application".to_owned()), (None, "Maven".to_owned()), (None, "Gradle".to_owned()), (None, "JUnit".to_owned()),
+    let all: Vec<_> = ruby.iter().enumerate().map(|(i, l)| ((i == 0).then_some("Ruby"), (*l).to_owned())).chain([(Some("Go"), "Go program".to_owned()), (None, "go test".to_owned()), (Some("Python"), "Python script or module".to_owned()), (None, "Django server".to_owned()), (None, "pytest".to_owned()), (None, "unittest".to_owned()), (None, "Django tests".to_owned()), (Some("Java"), "Java application".to_owned()), (None, "Maven".to_owned()), (None, "Gradle".to_owned()), (None, "JUnit".to_owned()),
         (Some("JavaScript, TypeScript"), "Package script".to_owned()), (None, "Node file".to_owned()), (None, "Vitest".to_owned()), (None, "Jest".to_owned()), (None, "Node tests".to_owned()), (None, "Bun file".to_owned()), (None, "Bun tests".to_owned()), (Some("Rust"), "Cargo".to_owned()), (None, "cargo test".to_owned()), (Some("Other"), "Command".to_owned()), (None, "Compound".to_owned()), (Some("Undebugged"), "Undebugged".to_owned())]).collect();
     expected.extend(all.iter().cloned());
     assert_eq!(shown(&s), expected);
@@ -1383,7 +1389,7 @@ fn nothing_of_ruby_shows_in_a_project_without_it() {
 #[test]
 fn rubymine_configurations_are_imported_once_and_the_rest_are_explained() {
     let d = tempfile::tempdir().unwrap();
-    let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
+    let mut s = known(project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb"));
     s.dispatch(Command::ImportRunConfigurations);
     assert!(s.state().messages.iter().any(|m| m == "No RubyMine run configurations in .run or .idea"), "{:?}", s.state().messages);
     std::fs::create_dir_all(d.path().join(".run")).unwrap();
@@ -1702,7 +1708,7 @@ fn a_variables_expression_reads_it_from_its_parents_and_its_menu_copies_watches_
 pub(super) fn project_debugging(root: &Path) -> Session {
     std::fs::create_dir_all(root.join("lib")).unwrap();
     std::fs::write(root.join("lib/y.rb"), SCRIPT).unwrap();
-    let s = project_running(root, &["rdbg", "A", "B", "C"].map(|name| (name, "exec sleep 30")));
+    let s = known(project_running(root, &["rdbg", "A", "B", "C"].map(|name| (name, "exec sleep 30"))));
     let env = format!("env = {{ PATH = \"{}:{}\" }}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
     configure(root, &[("A", &env), ("B", &env), ("C", "")]);
     s
@@ -2289,8 +2295,16 @@ fn apply_goes_on_after_a_save_that_was_refused() {
 
 /// Chooses `version` for the language `key` in `folder`, as the Tools rows of the dialog do.
 pub(super) fn choose_tool(s: &mut Session, folder: &Path, key: &str, version: &Path) {
+    choose_tools(s, folder, key, |tools| tools.environment = Some(crate::semantics::provider::Chosen::At(version.to_owned())));
+}
+
+/// Changes what is chosen for the language `key` in `folder`.
+pub(super) fn choose_tools(s: &mut Session, folder: &Path, key: &str, change: impl FnOnce(&mut crate::semantics::provider::Tools)) {
     let file = s.state.semantics.settings_file().to_owned();
-    crate::semantics::provider::save_tools(&file, &[(folder.to_owned(), key, Some(crate::semantics::provider::Chosen::At(version.to_owned())))]).unwrap();
+    let was = s.state.semantics.settings().own_tools(key, folder);
+    let mut now = was.clone();
+    change(&mut now);
+    crate::semantics::provider::save_tools(&file, &[(folder.to_owned(), key, was, now)]).unwrap();
     s.state.semantics.tools_changed();
 }
 

@@ -313,7 +313,7 @@ function own(odd) { const e = new Error('mine'); e.expected = odd; e.actual = 1;
         // How long each took differs, so does Jest's order of what it prints, and Vitest and Node now know their tests' lines.
         let stable = |text: &str| {
             let mut lines: Vec<String> = text.lines().filter(|l| !["duration", "Duration", "Time:", "Start at", "Ran "].iter().any(|w| l.contains(w)))
-                .map(|l| l.chars().filter(|c| !c.is_ascii_digit() && !matches!(c, '.' | ':' | ' ')).collect::<String>().replace("(ms)", "")).collect();
+                .map(|l| l.chars().filter(|c| !c.is_ascii_digit() && !matches!(c, '.' | ':' | ' ')).collect::<String>().replace("(ms)", "").replace("[ms]", "")).collect();
             lines.sort();
             lines
         };

@@ -6,7 +6,7 @@
 //! Alt+I imports from RubyMine and Alt+O opens the file.
 use crate::app::{App, Modal, Prompt};
 use code_core::run_config::NAME;
-use code_core::session::{Choice, Command, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldView};
+use code_core::session::{Choice, Command, DialogButton, DialogCommand, FieldId, FieldInput, FieldView};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lenz_content::field_edit::{Command as FieldCommand, Cursor};
 use ratatui::layout::Rect;
@@ -69,7 +69,7 @@ impl App {
         if open && !shown && self.modal.is_none() {
             let focus = match self.session.state().run_dialog() {
                 Some(d) if d.kind().is_some() => RunFocus::Field(NAME.key),
-                Some(d) if d.tool().is_some() => RunFocus::Field(ENVIRONMENT),
+                Some(d) if d.tool().is_some() => d.fields().first().map_or(RunFocus::Tree, RunFocus::of),
                 _ => RunFocus::Tree,
             };
             self.opening_run_dialog = true;
@@ -138,9 +138,9 @@ impl App {
         self.run_focus(RunFocus::Field(NAME.key));
     }
 
-    /// Whether `focus` is on a field whose value comes from its list alone.
-    fn run_listed(&self, focus: RunFocus) -> bool {
-        self.session.state().run_dialog().is_some_and(|d| d.fields().iter().any(|f| f.input == FieldInput::Listed && RunFocus::of(f) == focus))
+    /// The field that `focus` is on, where its value comes from its list alone.
+    fn run_listed(&self, focus: RunFocus) -> Option<FieldId> {
+        self.session.state().run_dialog()?.fields().iter().find(|f| f.input == FieldInput::Listed && RunFocus::of(f) == focus).map(|f| f.id)
     }
 
     fn run_order(&self) -> Vec<RunFocus> {
@@ -158,7 +158,7 @@ impl App {
             if cursor.execute(&mut filter, command.first_line()).changed { self.dialog_command(DialogCommand::PickerFilter(filter)) }
             return true;
         }
-        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { focus, .. }) if self.run_listed(*focus)) { return true }
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { focus, .. }) if self.run_listed(*focus).is_some()) { return true }
         let Some(Modal { kind: Prompt::RunDialog { focus: RunFocus::Field(id), adding: None, .. }, editors, .. }) = self.modal.as_mut() else { return false };
         let id = *id;
         let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
@@ -203,7 +203,7 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => { self.dialog_command(DialogCommand::Press(DialogButton::Cancel)); return true }
-            KeyCode::Enter | KeyCode::Char(' ') if self.run_listed(focus) => { self.dialog_command(DialogCommand::OpenPicker(ENVIRONMENT)); return true }
+            KeyCode::Enter | KeyCode::Char(' ') if let Some(id) = self.run_listed(focus) => { self.dialog_command(DialogCommand::OpenPicker(id)); return true }
             KeyCode::Enter => { self.dialog_command(DialogCommand::Press(DialogButton::Ok)); return true }
             KeyCode::Tab | KeyCode::BackTab => {
                 let order = self.run_order();
@@ -296,7 +296,7 @@ impl App {
             if g.picker.is_some_and(|r| r.contains(at)) { return true }
             self.dialog_command(DialogCommand::ClosePicker);
             // The field that opened it closes it.
-            let listed = self.run_listed(RunFocus::Field(open));
+            let listed = self.run_listed(RunFocus::Field(open)).is_some();
             if self.layout.run_dialog.fields.iter().any(|(r, id, c)| *id == open && (c.is_some_and(|c| c.contains(at)) || listed && r.contains(at))) { return true }
         }
         let g = &self.layout.run_dialog;
@@ -330,7 +330,7 @@ impl App {
         }
         if let Some((field, id, choice)) = g.fields.iter().find(|(r, _, c)| r.contains(at) || c.is_some_and(|c| c.contains(at))).cloned() {
             self.run_focus(RunFocus::Field(id));
-            if choice.is_some_and(|c| c.contains(at)) || self.run_listed(RunFocus::Field(id)) { self.dialog_command(DialogCommand::OpenPicker(id)); return true }
+            if choice.is_some_and(|c| c.contains(at)) || self.run_listed(RunFocus::Field(id)).is_some() { self.dialog_command(DialogCommand::OpenPicker(id)); return true }
             let text = self.run_value(id);
             let column = (x.saturating_sub(field.x)) as usize;
             let caret = lenz_content::line_edit::boundaries(&text).take_while(|b| unicode_width::UnicodeWidthStr::width(text.get(..*b).unwrap_or_default()) <= column).last().unwrap_or(0);

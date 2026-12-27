@@ -14,7 +14,7 @@ test('empty', () => {});
 
 /// Stand-ins for the tools: each notes its folder, its name and its arguments in `ran`, without Lenz's own, and writes what
 /// the file `out` holds as the run's report.
-fn tool(root: &Path, path: &str) {
+pub(super) fn tool(root: &Path, path: &str) {
     use std::os::unix::fs::PermissionsExt;
     let file = root.join(path);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -138,4 +138,72 @@ fn results_in_a_linked_project_are_its_files_own() {
     assert_eq!(marks(&s), [(2, '▶'), (3, '▶'), (4, '▶'), (6, '✗')]);
     let entry = s.state().test_results().entries(&root.join("web/src/cart.test.ts"))[0].clone();
     assert_eq!(entry.frames[0].file, root.join("web/src/cart.test.ts"));
+}
+
+/// One `vitest.config.ts` for several packages: they run from its folder, but a package's choices are its own.
+#[test]
+fn a_package_that_runs_from_the_folder_above_keeps_its_choices() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().canonicalize().unwrap();
+    let (root, node) = (home.join("shop"), run_debug::fake_node(&home, "v24.2.0"));
+    for path in ["node_modules/.bin/vitest", "tools/pnpm"] { tool(&root, path) }
+    let (package, test) = ("{\"devDependencies\": {\"vitest\": \"5\"}}", "import { test } from 'vitest';\ntest('adds', () => {});\n");
+    let files = [("x.rs", "fn x() {}\n"), (".gitignore", "node_modules\ntools\n"), ("package.json", package), ("vitest.config.ts", "export default {}\n"),
+        ("packages/a/package.json", package), ("packages/a/a.test.ts", test), ("packages/b/package.json", package), ("packages/b/b.test.ts", test),
+        (crate::run_config::FILE, "[[configuration]]\nname = \"a\"\nkind = \"vitest\"\npath = \"packages/a/a.test.ts\"\n")];
+    let mut s = project_with(&root, &files, "x.rs");
+    test_runs::provider_env(&mut s, &root, "typescript-language-server", serde_json::json!({"PATH": format!("{}:{}", root.join("tools").display(), std::env::var("PATH").unwrap_or_default())}));
+    // The command, and whether the first message names the version.
+    let run = |s: &mut Session, file: &str, command: Command| {
+        open(s, &root.join(file));
+        s.state.messages.clear();
+        (ran(s, &root, command).get(1).cloned().unwrap_or_default(), s.state().messages.iter().any(|m| m.ends_with("(Node: 24.2.0 (nvm))")))
+    };
+    let all = || [Command::RunTests(RunScope::File), Command::RunTests(RunScope::Directory), Command::Launch { name: "a".into(), debug: false }];
+    run_debug::choose_tools(&mut s, &root.join("packages/a"), "javascript", |tools| tools.environment = Some(crate::semantics::provider::Chosen::At(node)));
+    for command in all() { assert_eq!(run(&mut s, "packages/a/a.test.ts", command.clone()), ("vitest".into(), true), "{command:?} {:?}", s.state().messages) }
+    run_debug::choose_tools(&mut s, &root.join("packages/a"), "javascript", |tools| { tools.starts_with.insert("vitest".into(), "pnpm vitest".into()); });
+    for command in all() { assert_eq!(run(&mut s, "packages/a/a.test.ts", command.clone()).0, "pnpm", "{command:?}") }
+    assert_eq!(run(&mut s, "packages/b/b.test.ts", Command::RunTests(RunScope::File)), ("vitest".into(), false));
+    // Both at once go by what is said for the folder that holds them.
+    super::python_tests::explorer(&mut s, "packages");
+    s.state.messages.clear();
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Explorer)).get(1).map(String::as_str), Some("vitest"));
+}
+
+/// A runner for `root` and what is in it.
+fn choose_runner(s: &mut Session, folder: &Path, id: &str) {
+    run_debug::choose_tools(s, folder, "javascript", |tools| tools.runner = Some(id.into()));
+}
+
+#[test]
+fn the_chosen_runner_runs_what_several_can() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = js_project(&root);
+    tool(&root, "web/node_modules/.bin/jest");
+    choose_runner(&mut s, &root.join("web"), "jest");
+    // `cart.test.ts` imports Vitest, `tax.test.ts` nothing.
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Line(6)))[..2], ["web", "vitest"]);
+    open(&mut s, &root.join("web/src/tax.test.ts"));
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Line(0))), ["web", "jest", "--runTestsByPath", "src/tax.test.ts", "-t", "^ ?rate$"]);
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::File)), ["web", "jest", "--runTestsByPath", "src/tax.test.ts"]);
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("web".into()), top: None }));
+    let lines = ran(&mut s, &root, Command::RunTests(RunScope::Explorer));
+    assert_eq!(lines, ["web", "vitest", "run", "src/cart.test.ts", "web", "jest", "--runTestsByPath", "src/tax.test.ts"]);
+    // One whose package is gone is named: no other takes its place.
+    std::fs::remove_file(root.join("web/node_modules/.bin/jest")).unwrap();
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::File)), Vec::<String>::new());
+    assert!(s.state().messages.last().unwrap().ends_with("Jest is not in node_modules. Install the project's packages first (npm install)"), "{:?}", s.state().messages);
+}
+
+#[test]
+fn a_saved_configuration_keeps_its_framework() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join(".lenz")).unwrap();
+    std::fs::write(root.join(crate::run_config::FILE), "[[configuration]]\nname = \"Web\"\nkind = \"vitest\"\ncwd = \"web\"\npath = \"src/tax.test.ts\"\n").unwrap();
+    let mut s = js_project(&root);
+    choose_runner(&mut s, &root, "jest");
+    assert_eq!(ran(&mut s, &root, Command::Launch { name: "Web".into(), debug: false }), ["web", "vitest", "run", "src/tax.test.ts"]);
 }

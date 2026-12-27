@@ -3,7 +3,8 @@
 use std::{ffi::OsString, path::{Path, PathBuf}};
 
 use super::{Configuration, Origin, Value, environment::{Environment, Home, Look, Server, Takes, set_var, stand_in}, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
-use crate::semantics::provider::{Launch, find_executable, path_in};
+use crate::semantics::provider::{Launch, Settings, find_executable, path_in};
+use lenz_content::highlight::TestStyle;
 use manifest::{MANIFEST, Package, Program, ProgramKind, Workspace, workspace};
 
 pub mod debug;
@@ -21,6 +22,7 @@ pub static GROUP: Group = Group {
     test_path: |path| path.ends_with(".rs"),
     offers,
     open_file,
+    test: |style, _| (style == TestStyle::Rust).then_some(&CARGO_TEST),
     runner: None,
     new_test: Some(Made::Here(&tests::MODULE)),
     tool: Some(Tool { program: "cargo", provider: "rust-analyzer", own: None }),
@@ -124,7 +126,7 @@ fn programs(place: &Place, kind: ProgramKind) -> Vec<String> {
 }
 
 /// What a workspace offers: its packages' binaries, and all its tests. A package of one above it offers nothing by itself.
-fn offers(dir: &Path, root: &Path) -> Vec<Configuration> {
+fn offers(dir: &Path, root: &Path, _: &Settings) -> Vec<Configuration> {
     if !dir.join(MANIFEST).is_file() || manifest::member(dir, root) { return Vec::new() }
     let Some(ws) = workspace(dir, root).filter(|ws| !ws.packages.is_empty()) else { return Vec::new() };
     let binaries: Vec<(&Package, &Program)> = ws.packages.iter().flat_map(|p| p.of_kind(ProgramKind::Bin).map(move |b| (p, b))).collect();
@@ -180,7 +182,7 @@ mod unit {
 
     /// Each found configuration: its name, folder, and command.
     fn found(root: &Path, files: &[&str]) -> Vec<(String, Option<String>, String)> {
-        find(root, files.iter().copied()).configurations.iter().map(|c| (c.name.clone(), c.cwd.clone(), c.detail())).collect()
+        find(root, files.iter().copied(), &Settings::default()).configurations.iter().map(|c| (c.name.clone(), c.cwd.clone(), c.detail())).collect()
     }
 
     fn shown(list: &[(&str, Option<&str>, &str)]) -> Vec<(String, Option<String>, String)> {
@@ -318,7 +320,7 @@ mod unit {
             assert!(out.status.success(), "{plan:?}\n{}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
-        let offered = find(d.path(), ["Cargo.toml", "crates/shop/Cargo.toml"]).configurations;
+        let offered = find(d.path(), ["Cargo.toml", "crates/shop/Cargo.toml"], &Settings::default()).configurations;
         assert_eq!(offered.len(), 3);
         for c in offered {
             let tests = c.kind == &CARGO_TEST;

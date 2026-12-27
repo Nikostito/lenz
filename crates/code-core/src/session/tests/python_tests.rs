@@ -11,7 +11,7 @@ pub(super) fn venv(root: &Path, dir: &str) {
     use std::os::unix::fs::PermissionsExt;
     let bin = root.join(dir).join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    std::fs::create_dir_all(root.join(dir).join("lib/python3.14/site-packages")).unwrap();
+    std::fs::create_dir_all(root.join(dir).join("lib/python3.14/site-packages/pytest")).unwrap();
     std::fs::write(root.join(dir).join("pyvenv.cfg"), "version = 3.14.0\n").unwrap();
     std::fs::write(bin.join("python"), format!("#!/bin/sh\necho \"${{PWD##*/}}\" >> '{0}/ran'\nfor a in \"$@\"; do echo \"$a\" >> '{0}/ran'; done\n[ ! -e '{0}/out' ] || cat '{0}/out' > \"$LENZ_TEST_REPORT\"\necho .\n[ ! -e '{0}/wait' ] || sleep 60\n", root.display())).unwrap();
     std::fs::set_permissions(bin.join("python"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -78,13 +78,13 @@ pub(super) fn python_project(root: &Path, more: &[(&str, &str)]) -> Session {
     s
 }
 
-fn open(s: &mut Session, path: &Path) {
+pub(super) fn open(s: &mut Session, path: &Path) {
     s.dispatch(Command::Open(path.to_owned()));
     settle(s, |s| s.state().current_source().is_some_and(|d| d.source() == path) && s.state.active().is_some_and(|t| t.highlights.is_some()));
 }
 
 /// The folder and arguments of what `command` started.
-fn ran(s: &mut Session, root: &Path, command: Command) -> Vec<String> {
+pub(super) fn ran(s: &mut Session, root: &Path, command: Command) -> Vec<String> {
     let _ = std::fs::remove_file(root.join("ran"));
     s.dispatch(command);
     settle(s, |s| !s.state().test_results().running());
@@ -95,7 +95,7 @@ fn pytest(args: &[&str]) -> Vec<String> {
     ["api", "-m", "pytest"].iter().chain(args).map(|a| (*a).to_owned()).collect()
 }
 
-fn explorer(s: &mut Session, path: &str) {
+pub(super) fn explorer(s: &mut Session, path: &str) {
     s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some(path.into()), top: None }));
 }
 
@@ -173,7 +173,7 @@ fn three_languages_run_their_tests_in_turn() {
     assert_eq!(shown, ["RSpec: . (1 file)", "go test: go (1 file)", "pytest: api (2 files)"]);
 }
 
-fn marks(s: &Session) -> Vec<(usize, char)> {
+pub(super) fn marks(s: &Session) -> Vec<(usize, char)> {
     let tab = s.state().active().unwrap().id();
     s.state().test_controls(tab, 0..100).iter().map(|c| (c.line, c.mark.glyph())).collect()
 }
@@ -261,4 +261,135 @@ fn create_test_makes_a_python_test_and_opens_it() {
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join("shop/cart.py")) && s.state().project().unwrap().paths().iter().any(|p| **p == *"tests/test_cart.py"));
     s.dispatch(Command::CreateTest);
     assert!(s.state().notices().iter().any(|m| m.contains("already has a test, tests/test_cart.py")), "{:?}", s.state().notices());
+}
+
+const CASES: &str = "import unittest
+
+class CartTest(unittest.TestCase):
+    def test_total(self):
+        pass
+
+    def test_tax(self):
+        pass
+
+def test_plain():
+    pass
+";
+
+pub(super) const MANAGE: &str = "import os, sys\nos.environ['DJANGO_SETTINGS_MODULE'] = 'settings'\nfrom django.core.management import execute_from_command_line\nif __name__ == '__main__':\n    execute_from_command_line(sys.argv)\n";
+
+pub(super) fn choose_runner(s: &mut Session, folder: &Path, id: &str) {
+    super::run_debug::choose_tools(s, folder, "python", |tools| tools.runner = Some(id.into()));
+}
+
+#[test]
+fn a_chosen_runner_runs_python_tests_by_their_modules() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = python_project(&root, &[("api/tests/test_cases.py", CASES)]);
+    open(&mut s, &root.join("api/tests/test_cases.py"));
+    let run = |s: &mut Session, command| ran(s, &root, command);
+    let unittest = |args: &str| ["api", "-m", "unittest"].into_iter().chain(args.split(' ')).map(str::to_owned).collect::<Vec<_>>();
+    // Nothing chosen: as ever.
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(3))), pytest(&["tests/test_cases.py::CartTest::test_total"]));
+    choose_runner(&mut s, &root.join("api"), "unittest");
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(3))), unittest("test_cases.CartTest.test_total"));
+    assert_eq!(labels(&s), ["unittest: CartTest::test_total"]);
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(2))), unittest("test_cases.CartTest"));
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::File)), unittest("test_cases"));
+    // A function is pytest's, whatever is chosen; in a folder each file goes to its runner.
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(9))), pytest(&["tests/test_cases.py::test_plain"]));
+    explorer(&mut s, "api/tests");
+    let lines = run(&mut s, Command::RunTests(RunScope::Explorer));
+    assert_eq!(lines, [pytest(&["tests/test_tax.py", "tests/shop/test_cart.py"]), unittest("test_cases")].concat());
+}
+
+#[test]
+fn a_test_only_pytest_runs_says_when_pytest_is_not_there() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = python_project(&root, &[("api/tests/test_cases.py", CASES)]);
+    std::fs::remove_dir(root.join("api/.venv/lib/python3.14/site-packages/pytest")).unwrap();
+    open(&mut s, &root.join("api/tests/test_cases.py"));
+    s.dispatch(Command::RunTests(RunScope::Line(9)));
+    assert_eq!(s.state().messages.last().unwrap(), "Run Tests: Only pytest runs these tests, and the project's Python environment does not have it");
+    assert!(labels(&s).is_empty());
+    assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::Line(3)))[..3], ["api", "-m", "unittest"]);
+}
+
+#[test]
+fn a_unittest_configuration_marks_what_it_covers() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let entry = |name: &str, more: &str| format!("[[configuration]]\nname = \"{name}\"\nkind = \"unittest\"\n{more}cwd = \"api\"\n");
+    let text = [entry("all", ""), entry("one", "path = \"tests/test_cases.py\"\ntest = \"CartTest.test_total\"\n")].concat();
+    // Its own framework says what it covers, though pytest is the project's runner.
+    let mut s = python_project(&root, &[(crate::run_config::FILE, &text), ("api/tests/test_cases.py", CASES)]);
+    for (name, running) in [("all", [2, 3, 6, 9].as_slice()), ("one", &[2, 3])] {
+        for (file, lines) in [("api/tests/test_cases.py", running), ("api/tests/test_tax.py", &[])] {
+            open(&mut s, &root.join(file));
+            s.dispatch(Command::Launch { name: name.into(), debug: false });
+            assert_eq!(marks(&s).into_iter().filter(|(_, m)| *m == '●').map(|(l, _)| l).collect::<Vec<_>>(), lines, "{name} {file} {:?}", s.state().messages);
+            settle(&mut s, |s| !s.state().test_results().running());
+        }
+    }
+}
+
+#[test]
+fn a_failed_import_or_set_up_runs_again_as_that_file_or_class() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let mut s = python_project(&root, &[("api/tests/test_cases.py", CASES)]);
+    choose_runner(&mut s, &root, "unittest");
+    open(&mut s, &root.join("api/tests/test_cases.py"));
+    let failed = |name: &str, more: &str| format!("{{\"event\":\"example\",\"file\":\"tests/test_cases.py\",\"line\":3,\"name\":\"{name}\",\"status\":\"error\"{more}}}\n");
+    for (written, again) in [(failed("CartTest", ""), "test_cases.CartTest"), (failed("tests/test_cases.py: cannot be imported", ",\"extent\":\"package\""), "test_cases"), (failed("tests/test_cases.py: setUpModule", ",\"extent\":\"package\""), "test_cases")] {
+        std::fs::write(root.join("out"), written).unwrap();
+        ran(&mut s, &root, Command::RunTests(RunScope::File));
+        assert_eq!(ran(&mut s, &root, Command::RerunTests { failed: true }), ["api", "-m", "unittest", again], "{:?}", s.state().messages);
+    }
+}
+
+/// With the installed Python and Django, in a real terminal.
+#[test]
+fn the_installed_python_runs_tests_with_unittest_and_django() {
+    let Some(python) = std::env::var_os("LENZ_PYTHON_TESTS") else { return };
+    let d = tempfile::tempdir().unwrap();
+    // Opened by a link, for Python knows its files by their real paths.
+    let (real, root) = (d.path().canonicalize().unwrap().join("real"), d.path().canonicalize().unwrap().join("link"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &root).unwrap();
+    std::os::unix::fs::symlink(Path::new(&python).ancestors().nth(2).unwrap(), root.join(".venv")).unwrap();
+    // A helper beside the tests, whose folder is no package.
+    let test = "import unittest\nimport helper\nfrom shop import cart\n\nclass CartTest(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(cart.total(), helper.TOTAL)\n\n    def test_wrong(self):\n        self.assertEqual(cart.total(), 4)\n";
+    let django = "from django.test import SimpleTestCase\n\nclass WebTest(SimpleTestCase):\n    def test_web(self):\n        self.assertIn('x', 'xyz')\n";
+    let files = [(".gitignore", ".venv\n"), ("pyproject.toml", "[project]\nname = \"shop\"\n"), ("shop/__init__.py", ""), ("shop/cart.py", "def total():\n    return 3\n"), ("tests/helper.py", "TOTAL = 3\n"), ("tests/test_cart.py", test),
+        ("web/manage.py", MANAGE), ("web/settings.py", "SECRET_KEY = 'x'\nINSTALLED_APPS = ['apps.shop']\nDATABASES = {}\n"), ("web/page/__init__.py", ""), ("web/page/tests.py", django),
+        ("web/apps/shop/__init__.py", ""), ("web/apps/shop/models.py", "from django.db import models\n\nclass Cart(models.Model):\n    total = models.IntegerField()\n"),
+        ("web/apps/shop/tests.py", "from django.test import SimpleTestCase\nfrom .models import Cart\n\nclass CartTest(SimpleTestCase):\n    def test_cart(self):\n        self.assertEqual(Cart(total=3).total, 3)\n"),
+        ("web/page/test_bad.py", "LIMIT = undefined_name\n")];
+    let mut s = project_with(&root, &files, "tests/test_cart.py");
+    choose_runner(&mut s, &root, "unittest");
+    let run = |s: &mut Session, command| { s.dispatch(command); wait(s, "the tests", |s| !s.state().test_results().running()); s.state().messages.last().unwrap().clone() };
+    settle(&mut s, |s| s.state().tests().is_some());
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(5))), "unittest: CartTest::test_total: 1 passed, 0 failed");
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::File)), "unittest: tests/test_cart.py: 1 passed, 1 failed");
+    assert_eq!(marks(&s), [(4, '✗'), (5, '✓'), (8, '✗')]);
+    s.dispatch(Command::StepTestFailure { forward: true });
+    assert_eq!(s.caret_line(s.state().active().unwrap()), Some(9));
+    assert_eq!(s.disabled(CommandId::ShowTestDifference), None);
+    assert_eq!(run(&mut s, Command::RerunTests { failed: true }), "unittest: CartTest::test_wrong: 0 passed, 1 failed");
+    explorer(&mut s, "tests");
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Explorer)), "unittest: tests (1 file): 1 passed, 1 failed");
+    if !Path::new(&python).with_file_name("django-admin").is_file() { return }
+    choose_runner(&mut s, &root.join("web"), "django-test");
+    open(&mut s, &root.join("web/page/tests.py"));
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Line(3))), "Django tests: WebTest::test_web: 1 passed, 0 failed");
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::File)), "Django tests: page/tests.py: 1 passed, 0 failed");
+    assert_eq!(marks(&s), [(2, '✓'), (3, '✓')]);
+    // An app in a folder that is no package, and a file that cannot be read beside one that can.
+    open(&mut s, &root.join("web/apps/shop/tests.py"));
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::File)), "Django tests: apps/shop/tests.py: 1 passed, 0 failed");
+    explorer(&mut s, "web/page");
+    assert_eq!(run(&mut s, Command::RunTests(RunScope::Explorer)), "Django tests: web/page (2 files): 1 passed, 1 failed");
 }

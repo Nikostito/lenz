@@ -3,11 +3,11 @@
 
 use std::{collections::{HashSet, VecDeque}, ffi::{OsStr, OsString}, path::{Path, PathBuf}};
 
-use lenz_content::{highlight::Language, open::shell_word};
+use lenz_content::{highlight::{Language, TestStyle}, open::shell_word};
 use serde_json::json;
 
 use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, environment::Environment, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, quote_arg};
-use crate::{semantics::provider::{find_executable, path_in}, test_scaffold::NewTest, test_report::{JavaResults, JavaTap, Tap}, test_run::{Jvm, Plan, Selector, Target}};
+use crate::{semantics::provider::{Settings, find_executable, path_in}, test_scaffold::NewTest, test_report::{JavaResults, JavaTap, Tap}, test_run::{Jvm, Plan, Selector, Target}};
 use builds::{Build, Tool};
 
 pub mod builds;
@@ -26,6 +26,7 @@ pub static GROUP: Group = Group {
     })),
     offers,
     open_file,
+    test: |style, _| (style == TestStyle::Java).then_some(&JUNIT),
     runner: None,
     // Its programs run with the user's own Java, which may be older than the one its language server needs.
     tool: None,
@@ -76,6 +77,7 @@ pub static JAVA_DEBUG: Debugger = Debugger {
     exceptions: Ok(&["uncaught"]),
     always: &[],
     scripts: false,
+    any_command: false,
     names: |line| plain_names(line, "//", "\"'"),
     asked: |_| false,
     fence: "java",
@@ -213,6 +215,7 @@ static TESTS: Tests = Tests {
         }
         Ok(())
     },
+    starts: None,
 };
 
 /// Where the results of `build`'s tests will be; which run's, its report says.
@@ -268,7 +271,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
         _ => format!("{} tests", targets.len()),
     };
     let label = format!("{}: {what}", first.framework.label);
-    Ok(Plan { cwd: home.to_path_buf(), program, args: words, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: None, tap: Some(results(build)), build: None, own: 0, jvm: Some(build.tool.into()), debugged: Vec::new(), under: None })
+    Ok(Plan { cwd: home.to_path_buf(), program, args: words, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: None, tap: Some(results(build)), build: None, start: None, own: 0, jvm: Some(build.tool.into()), debugged: Vec::new(), imports: Vec::new(), under: None })
 }
 
 /// A target's name for a build tool: `shop.CartTest$Empty#costsNothing`, and a class's without its method.
@@ -501,7 +504,7 @@ fn open_file(file: &OpenFile) -> Option<Result<Configuration, &'static str>> {
 }
 
 /// What the build file in `dir` offers: a Spring Boot application of its module, and all the build's tests at its top.
-fn offers(dir: &Path, root: &Path) -> Vec<Configuration> {
+fn offers(dir: &Path, root: &Path, _: &Settings) -> Vec<Configuration> {
     let Some(build) = builds::of(dir, root).filter(|b| b.module == dir) else { return Vec::new() };
     let found = |name: &str, kind| Configuration { origin: Origin::Detected, ..Configuration::new(name, kind) };
     let spring = builds::names_spring_boot(dir).then(|| spring_application(dir)).flatten().map(|class| {
@@ -544,7 +547,7 @@ pub(crate) mod tests {
     }
 
     fn found(root: &Path, files: &[&str]) -> Vec<(String, Option<String>, String)> {
-        find(root, files.iter().copied()).configurations.iter().map(|c| (c.name.clone(), c.cwd.clone(), c.detail())).collect()
+        find(root, files.iter().copied(), &Settings::default()).configurations.iter().map(|c| (c.name.clone(), c.cwd.clone(), c.detail())).collect()
     }
 
     fn strings(v: &[OsString]) -> Vec<String> { v.iter().map(|a| a.to_string_lossy().into_owned()).collect() }
@@ -707,7 +710,7 @@ pub(crate) mod tests {
         let settings = Settings { providers: [("jdtls".to_owned(), ProviderSettings { env: [("PATH".to_owned(), at("server"))].into(), ..Default::default() })].into(), ..Default::default() };
         let run = |vars: &[(&str, &str)]| {
             let c = Configuration { env: vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Configuration::new("x", &JAVA).with("main_class", Value::Text("Hello.java".into())) };
-            let env = super::super::env(c.kind, &find(d.path(), ["Hello.java"]), &settings, d.path(), d.path(), &c.env).unwrap();
+            let env = super::super::env(c.kind, &find(d.path(), ["Hello.java"], &Settings::default()), &settings, d.path(), d.path(), &c.env).unwrap();
             assert_eq!(env, Env::default(), "the language server's settings are not the program's");
             let p = plan(&c, d.path(), &env, d.path()).unwrap();
             assert_eq!(p.from, Some(format!("Java: {}", p.program.to_string_lossy())));
@@ -841,7 +844,7 @@ pub(crate) mod tests {
     }
 
     fn proposed(root: &Path, rel: &str, text: &str) -> Option<(String, String)> {
-        let new = (GROUP.new_test?.file()?.propose)(&Source { root, rel, text, files: &[] })?;
+        let new = (GROUP.new_test?.file()?.propose)(&Source { root, rel, text, files: &[], settings: &Settings::default() })?;
         assert_eq!(&new.text[new.caret..], "\n    }\n}\n");
         Some((new.path, new.text[..new.caret].to_owned()))
     }
@@ -882,7 +885,7 @@ pub(crate) mod tests {
         for tool in ["m", "g"] {
             let rel = format!("{tool}/core/src/main/java/shop/Cart.java");
             let text = std::fs::read_to_string(root.join(&rel)).unwrap();
-            let new = (GROUP.new_test.unwrap().file().unwrap().propose)(&Source { root, rel: &rel, text: &text, files: &[] }).unwrap();
+            let new = (GROUP.new_test.unwrap().file().unwrap().propose)(&Source { root, rel: &rel, text: &text, files: &[], settings: &Settings::default() }).unwrap();
             put(root, &new.path, &new.text);
             let p = test_plan(&[Target::whole(root.join(&new.path), &JUNIT)], &root.join(tool), &Env::default()).unwrap();
             let out = std::process::Command::new(&p.program).args(&p.args).current_dir(&p.cwd).output().unwrap();

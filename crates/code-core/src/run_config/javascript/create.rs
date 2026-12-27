@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::{ending, package::MANIFEST, tests::{self, test_file}};
-use crate::{run_config::{NewTests, Source, head}, test_scaffold::NewTest};
+use crate::{run_config::{NewTests, Source, head, runner}, test_scaffold::NewTest};
 
 pub(super) static NEW_TESTS: NewTests = NewTests { named: test_file, refusal: "A test's name ends in .test.ts, .spec.js or the like, or it is in __tests__", propose: new_test, placed: Some(placed) };
 
@@ -59,7 +59,7 @@ fn new_test(source: &Source) -> Option<NewTest> {
     let path = format!("{project}{dir}{name}.{}.{end}", if spec > 0 { "spec" } else { "test" });
 
     // Node's runner needs nothing installed.
-    let kind = tests::runner(&source.root.join(&path), source.root, None).unwrap_or(&tests::NODE_TEST);
+    let kind = runner(&tests::NODE_TEST, &source.root.join(&path), Some(source.root), None, source.settings).unwrap_or(&tests::NODE_TEST);
     let texts = || others().take(8).filter_map(|f| head(&source.root.join(format!("{project}{f}")), 16 << 10));
     // Vitest cannot be required, and reads a file that requires as one that imports.
     let required = (exports.required || end == "cjs") && kind.id != "vitest";
@@ -244,6 +244,7 @@ fn identifier(word: &str) -> String {
 #[cfg(test)]
 mod unit {
     use super::*;
+    use crate::semantics::provider::Settings;
     use super::super::fixture::put;
 
     /// The test proposed for the first of `files`, whose texts are on disk.
@@ -252,7 +253,17 @@ mod unit {
         for (file, text) in files { put(d.path(), file, text) }
         let all: Vec<std::sync::Arc<str>> = files.iter().map(|(f, _)| (*f).into()).collect();
         let (rel, text) = files[0];
-        new_test(&Source { root: d.path(), rel, text, files: &all })
+        new_test(&Source { root: d.path(), rel, text, files: &all, settings: &Settings::default() })
+    }
+
+    #[test]
+    fn a_javascript_test_is_written_for_the_chosen_runner() {
+        let d = tempfile::tempdir().unwrap();
+        for (file, text) in [VITEST, ("src/cart.ts", CART)] { put(d.path(), file, text) }
+        let mut settings = Settings::default();
+        settings.tools[std::fs::canonicalize(d.path()).unwrap().to_str().unwrap()]["javascript"]["runner"] = "node-test".into();
+        let new = new_test(&Source { root: d.path(), rel: "src/cart.ts", text: CART, files: &["src/cart.ts".into()], settings: &settings }).unwrap();
+        assert!(new.text.starts_with("import { describe, test } from 'node:test';\nimport assert from 'node:assert/strict';\n"), "{}", new.text);
     }
 
     const VITEST: (&str, &str) = ("package.json", r#"{"devDependencies": {"vitest": "5"}}"#);
@@ -351,10 +362,10 @@ mod unit {
                 put(&root, rel, &text);
                 put(&root, "package.json", package);
                 std::os::unix::fs::symlink(&modules, root.join("node_modules")).unwrap();
-                let new = new_test(&Source { root: &root, rel, text: &text, files: &[rel.into(), "package.json".into()] }).unwrap();
+                let new = new_test(&Source { root: &root, rel, text: &text, files: &[rel.into(), "package.json".into()], settings: &Settings::default() }).unwrap();
                 put(&root, &new.path, &new.text);
                 let file = root.join(&new.path);
-                let kind = tests::runner(&file, &root, None).unwrap();
+                let kind = runner(&tests::VITEST, &file, Some(&root), None, &Settings::default()).unwrap();
                 let env = crate::run_config::Env { vars: vec![("PATH".into(), std::env::var("PATH").unwrap())], own: None, ..Default::default() };
                 let plan = (kind.tests.unwrap().plan)(&[crate::test_run::Target::whole(file, kind)], &root, &env).unwrap();
                 let out = std::process::Command::new(&plan.program).args(&plan.args).current_dir(&root).env("NO_COLOR", "1").stdin(std::process::Stdio::null()).output().unwrap();

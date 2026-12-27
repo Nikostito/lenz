@@ -7,10 +7,10 @@ use std::{
     time::Duration,
 };
 
-use lenz_content::highlight::Language;
+use lenz_content::highlight::{Language, TestStyle};
 use serde_json::json;
 
-use super::{Configuration, Debugger, Origin, Value, Way, environment::{Environment, Home, Look, Server, Takes, Vars, set_var, title}, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use super::{Starts, Configuration, Debugger, Kind, Origin, Value, Way, environment::{Environment, Home, Look, Server, Takes, Vars, set_var, title}, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
 use crate::{semantics::provider::Launch, session::{PaneRow, VarSource}, test_items::ruby_test_file, test_scaffold::{self, NewTest}, test_run::{self, Plan, Selector}};
 
 pub static GROUP: Group = Group {
@@ -21,16 +21,29 @@ pub static GROUP: Group = Group {
     test_path: |path| path.ends_with(".rb") && test_scaffold::is_test_path(path),
     new_test: Some(Made::File(&NewTests { named: |path| path.ends_with(".rb"), refusal: "A Ruby test's name ends with .rb", propose: new_test, placed: None })),
     // A Rails app's server and console.
-    offers: |dir, _| {
+    offers: |dir, _, _| {
         if !crate::preferences::runnable(&dir.join("bin/rails")) { return Vec::new() }
         [&RAILS_SERVER, &RAILS_CONSOLE].map(|kind| Configuration { origin: Origin::Detected, ..Configuration::new(kind.label, kind) }).into()
     },
     open_file: |file| file.path.ends_with(".rb").then(|| Ok(Configuration::new("", &RUBY).with("script", Value::Text(file.path.to_owned())))),
+    test: |style, rel| match style {
+        TestStyle::Unit => Some(&MINITEST),
+        TestStyle::Spec => Some(spec(rel)),
+        _ => None,
+    },
     runner: None,
     tool: Some(Tool { program: "ruby", provider: "ruby-lsp", own: None }),
     environment: Some(&ENVIRONMENT),
     debugger: Some(&RDBG),
 };
+
+/// The framework of `describe` and `it` blocks in the file at `rel`: RSpec, unless it sits in a `test` folder or is named
+/// `_test.rb` (Minitest's spec syntax).
+fn spec(rel: &str) -> Kind {
+    let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
+    let minitest = file.ends_with("_test.rb") || file.starts_with("test_") || dirs.split('/').any(|d| d == "test");
+    if minitest && !dirs.split('/').any(|d| d == "spec") { &MINITEST } else { &RSPEC }
+}
 
 pub static ENVIRONMENT: Environment = Environment {
     row: "Ruby",
@@ -122,6 +135,7 @@ pub static RDBG: Debugger = Debugger {
     exceptions: Ok(&["any"]),
     always: &[],
     scripts: true,
+    any_command: false,
     names,
     asked: |name| name.starts_with(['@', '$']) || name == "self",
     fence: "ruby",
@@ -217,11 +231,13 @@ pub(crate) static RSPEC_TESTS: Tests = Tests {
         test_run::report(plan, &reporter, &report.file);
         Ok(())
     },
+    starts: Some(Starts { row: "RSpec starts with", shown: |dir, _| dir.join("spec").is_dir().then(|| test_run::rspec(dir).to_owned()), beside: false }),
 };
 static MINITEST_TESTS: Tests = Tests {
     file: |rel| ruby_test_file(rel) == Some(&MINITEST),
     select: crate::test_items::minitest_selector,
     named: |name| name.rsplit_once('#').map(|(_, method)| Selector::Method(method.to_owned())),
+    starts: Some(Starts { row: "Rails tests start with", shown: |dir, _| (dir.join("test").is_dir() && crate::preferences::runnable(&dir.join("bin/rails"))).then(|| "bin/rails test".to_owned()), beside: false }),
     ..RSPEC_TESTS
 };
 
@@ -235,7 +251,8 @@ pub static RSPEC: Framework = Framework {
     plan: |c, place| {
         let mut args: Vec<OsString> = c.text("path").map(Into::into).into_iter().collect();
         if let Some(x) = c.text("test") { args.extend(["-e".into(), x.into()]) }
-        Ok(tool(c, place, "rspec", args))
+        let plan = tool(c, place, "rspec", args);
+        Ok(Plan { start: Some(if plan.program == "bundle" { 2 } else { 0 }), ..plan })
     },
     tests: Some(&RSPEC_TESTS),
 };
@@ -254,7 +271,7 @@ pub static MINITEST: Framework = Framework {
         if let Some(rails) = binstub(place, "rails") {
             // `bin/rails test` takes files, folders and `-n`; without a path it runs them all.
             args.insert(0, "test".into());
-            return Ok(with_ruby(c, place, place.starts(c, rails.into(), args)));
+            return Ok(Plan { start: Some(1), ..with_ruby(c, place, place.starts(c, rails.into(), args)) });
         }
         if !path.is_some_and(|p| place.file(p).is_file()) { return Err(format!("“{}”: outside a Rails app, a Minitest configuration runs one test file", c.name)) }
         args.insert(0, "-Itest".into());

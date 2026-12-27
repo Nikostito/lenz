@@ -5,7 +5,7 @@ use std::{collections::HashSet, ffi::OsString, path::Path};
 use lenz_content::highlight::{Language, Want, parse_with};
 
 use super::{CARGO_ARGS, GROUP, NO_MANIFEST, PACKAGE, cargo, cargo_in, manifest::{self, MANIFEST, Program, ProgramKind, Workspace, workspace}, words};
-use crate::{run_config::{Configuration, Env, Here, Tests, nearest, frameworks::{CWD, ENV, Field, Framework, Icon, Input, NAME, Part, args}}, test_report::{CargoTap, Tap, cargo::documented}, test_run::{Plan, Report, Selector, Target}};
+use crate::{run_config::{Starts, Configuration, Env, Here, Tests, nearest, frameworks::{CWD, ENV, Field, Framework, Icon, Input, NAME, Part, args}}, test_report::{CargoTap, Tap, cargo::documented}, test_run::{Plan, Report, Selector, Target}};
 
 pub static CARGO_TEST: Framework = Framework {
     id: "cargo-test",
@@ -32,7 +32,7 @@ pub static CARGO_TEST: Framework = Framework {
         // What follows goes to the tests, not to Cargo.
         if c.text("test").is_some() || !c.args.is_empty() { args.push("--".into()) }
         args.extend(c.text("test").map(OsString::from));
-        Ok(place.starts(c, cargo(c, place)?.into(), args))
+        Ok(Plan { start: Some(1), ..place.starts(c, cargo(c, place)?.into(), args) })
     },
     tests: Some(&TESTS),
 };
@@ -55,13 +55,14 @@ static TESTS: Tests = Tests {
         plan.tap = Some(Tap::Cargo(Box::new(tap(plan, report).ok_or(NO_MANIFEST)?)));
         Ok(())
     },
+    starts: Some(Starts { row: "cargo test starts with", shown: |_, _| Some("cargo test".to_owned()), beside: false }),
 };
 
 /// Programs of a workspace, by package and program.
 type Programs = Vec<(usize, usize)>;
 
 /// The programs that `cargo test` runs for `plan`, and whether its options name them.
-pub(super) fn tested(plan: &Plan) -> Option<(Workspace, Programs, bool)> {
+pub(in crate::run_config) fn tested(plan: &Plan) -> Option<(Workspace, Programs, bool)> {
     let args: Vec<_> = plan.args.iter().map(|a| a.to_string_lossy()).take_while(|a| a != "--").collect();
     let after = |options: &[&str]| args.iter().zip(args.iter().skip(1)).filter(|(o, _)| options.iter().any(|own| o == own)).map(|(_, name)| &**name).collect::<Vec<_>>();
     let packages = after(&["-p", "--package"]);
@@ -133,7 +134,7 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
         _ => format!("{} tests", targets.len()),
     };
     let label = format!("{}: {what}", CARGO_TEST.label);
-    Ok(Plan { cwd: home.to_path_buf(), program: cargo_in(&env.vars)?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None })
+    Ok(Plan { cwd: home.to_path_buf(), program: cargo_in(&env.vars)?.into(), args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: GROUP.from(env), tap: None, build: None, start: Some(1), own: 0, jvm: None, debugged: Vec::new(), imports: Vec::new(), under: None })
 }
 
 /// How Cargo is told to test `program`.

@@ -47,6 +47,7 @@ pub static JS_DEBUG: Debugger = Debugger {
     exceptions: Ok(&["uncaught"]),
     always: &[],
     scripts: false,
+    any_command: true,
     names: NAMES,
     asked: |_| false,
     fence: "typescript",
@@ -79,6 +80,7 @@ pub static BUN_DEBUG: Debugger = Debugger {
     // Bun passes a `debugger;` by without it.
     always: &["debugger"],
     scripts: false,
+    any_command: true,
     names: NAMES,
     asked: |_| false,
     fence: "typescript",

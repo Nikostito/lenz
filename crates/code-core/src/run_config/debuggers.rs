@@ -23,6 +23,8 @@ pub struct Debugger {
     pub always: &'static [&'static str],
     /// Runs scripts: a Command's program, and files whose name says no language (`bin/worker`).
     pub scripts: bool,
+    /// Runs a command as it is, whatever it begins with: tests too that another beginning starts.
+    pub any_command: bool,
     pub names: Names,
     /// Of those, the ones no scope lists: they are asked for one by one.
     pub asked: fn(&str) -> bool,
@@ -246,10 +248,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let why = "Lenz cannot tell what language a command runs, so it cannot debug it here";
         assert_eq!(for_kind(&COMMAND, &Found::default()).map(|d| d.adapter.id), Err(why));
-        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["lib/a.rb"])).map(|d| d.adapter.id), Ok("rdbg"));
+        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["lib/a.rb"], &Settings::default())).map(|d| d.adapter.id), Ok("rdbg"));
         std::fs::write(d.path().join("go.mod"), "module x\n").unwrap();
-        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go"])).map(|d| d.adapter.id), Err(why), "Go runs none");
-        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go", "lib/a.rb"])).map(|d| d.adapter.id), Ok("rdbg"));
+        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go"], &Settings::default())).map(|d| d.adapter.id), Err(why), "Go runs none");
+        assert_eq!(for_kind(&COMMAND, &find(d.path(), ["go.mod", "main.go", "lib/a.rb"], &Settings::default())).map(|d| d.adapter.id), Ok("rdbg"));
         assert_eq!(for_kind(&go::GO, &Found::default()).map(|d| d.adapter.id), Ok("go"));
         assert_eq!(for_kind(&ruby::RSPEC, &Found::default()).map(|d| d.adapter.id), Ok("rdbg"));
         assert_eq!(for_kind(&python::PYTEST, &Found::default()).map(|d| d.adapter.id), Ok("debugpy"));

@@ -52,6 +52,7 @@ pub static LLDB: Debugger = Debugger {
     exceptions: Ok(&["panic"]),
     always: &[],
     scripts: false,
+    any_command: true,
     names: |line| plain_names(line, "//", "\""),
     asked: |_| false,
     fence: "rust",
@@ -98,8 +99,9 @@ fn quoted(path: &Path) -> String {
 }
 
 /// Refuses tests of several programs: LLDB holds one.
-fn one_program(plan: &Plan) -> Result<(), String> {
-    if plan.args.first().is_none_or(|a| a != "test") { return Ok(()) }
+pub(in crate::run_config) fn one_program(plan: &Plan) -> Result<(), String> {
+    // Only a command of tests has a beginning.
+    if plan.start.is_none() { return Ok(()) }
     if plan.args.iter().take_while(|a| *a != "--").any(|a| a == "--doc") { return Err("Lenz does not debug the tests in documentation".into()) }
     match tested(plan) {
         Some((_, programs, named)) if programs.len() > 1 => Err(if named { "Debug runs one test program: choose tests of one" } else { "Several test programs would run: choose one as Target to debug it" }.into()),

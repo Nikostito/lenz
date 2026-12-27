@@ -6,7 +6,7 @@ pub use lenz_content::highlight::JS_APART as APART;
 
 use super::{package::{MANIFEST, Manager, installed, json, runners, settings, version}, ending, program_on, translated, typescript};
 use crate::{
-    run_config::{Configuration, Kind, frameworks::{CWD, ENV, Env, Field, Folders, Framework, Icon, Input, NAME, Part, Place, Tests, args}, head, quote_arg},
+    run_config::{Starts, Configuration, Kind, frameworks::{Asked, CWD, ENV, Env, Field, Folders, Framework, Icon, Input, NAME, Part, Place, Tests, args}, head, quote_arg},
     semantics::{lsp::file_uri, provider::path_in}, test_report::{self, BunTap, Tap}, test_run::{Plan, Report, Selector, Target},
 };
 
@@ -58,7 +58,7 @@ pub static BUN_TEST: Framework = Framework {
 };
 
 /// What the four say of their tests alike: a file's path does not tell which of them runs it.
-const fn tests(home: fn(&Path, Option<&Path>) -> PathBuf, report: fn(&mut Plan, &Report) -> Result<(), String>) -> Tests {
+const fn tests(home: fn(&Path, Option<&Path>) -> PathBuf, starts: Starts, report: fn(&mut Plan, &Report) -> Result<(), String>) -> Tests {
     Tests {
         file: test_file,
         // What is installed has its own.
@@ -72,10 +72,12 @@ const fn tests(home: fn(&Path, Option<&Path>) -> PathBuf, report: fn(&mut Plan, 
         within,
         exact: true,
         report,
+        starts: Some(starts),
     }
 }
 
-static VITEST_TESTS: Tests = tests(|file, stop| home(file, stop, |d| settings(d, "vitest") || settings(d, "vite")), |plan, report| {
+static VITEST_TESTS: Tests = tests(|file, stop| home(file, stop, |d| settings(d, "vitest") || settings(d, "vite")),
+    Starts { row: "Vitest starts with", shown: |_, _| Some("vitest".to_owned()), beside: true }, |plan, report| {
     known(plan, "vitest", "Vitest", 3)?;
     // The option replaces the project's own.
     if !plan.args.iter().any(|a| a.to_string_lossy().starts_with("--reporter")) { plan.args.push("--reporter=default".into()) }
@@ -84,7 +86,8 @@ static VITEST_TESTS: Tests = tests(|file, stop| home(file, stop, |d| settings(d,
     Ok(())
 });
 
-static JEST_TESTS: Tests = tests(|file, stop| home(file, stop, |d| settings(d, "jest") || json(d).is_some_and(|p| p.get("jest").is_some())), |plan, report| {
+static JEST_TESTS: Tests = tests(|file, stop| home(file, stop, |d| settings(d, "jest") || json(d).is_some_and(|p| p.get("jest").is_some())),
+    Starts { row: "Jest starts with", shown: |_, _| Some("jest".to_owned()), beside: true }, |plan, report| {
     known(plan, "jest", "Jest", 27)?;
     if !plan.args.iter().any(|a| a.to_string_lossy().starts_with("--reporters")) { plan.args.push("--reporters=default".into()) }
     let reporter = with("--reporters=", &added(plan, report, test_report::JEST)?);
@@ -92,7 +95,8 @@ static JEST_TESTS: Tests = tests(|file, stop| home(file, stop, |d| settings(d, "
     Ok(())
 });
 
-static NODE_TESTS: Tests = tests(|file, stop| home(file, stop, |_| false), |plan, report| {
+static NODE_TESTS: Tests = tests(|file, stop| home(file, stop, |_| false),
+    Starts { row: "Node tests start with", shown: |_, _| Some("node --test".to_owned()), beside: false }, |plan, report| {
     if plan.args.iter().any(|a| a.to_string_lossy().starts_with("--test-reporter")) { return Err(OWN_REPORTER.into()) }
     let reporter = file_uri(&added(plan, report, test_report::NODE)?);
     let mut options: Vec<OsString> = vec!["--test-reporter=spec".into(), "--test-reporter-destination=stdout".into(), with("--test-reporter=", Path::new(&reporter)), "--test-reporter-destination=stderr".into()];
@@ -104,7 +108,8 @@ static NODE_TESTS: Tests = tests(|file, stop| home(file, stop, |_| false), |plan
     Ok(())
 });
 
-static BUN_TESTS: Tests = tests(|file, stop| home(file, stop, |d| d.join("bunfig.toml").is_file()), |plan, report| {
+static BUN_TESTS: Tests = tests(|file, stop| home(file, stop, |d| d.join("bunfig.toml").is_file()),
+    Starts { row: "Bun tests start with", shown: |_, _| Some("bun test".to_owned()), beside: false }, |plan, report| {
     if plan.args.iter().any(|a| a.to_string_lossy().starts_with("--reporter")) { return Err(OWN_REPORTER.into()) }
     let mut xml = report.file.clone().into_os_string();
     xml.push(".xml");
@@ -125,25 +130,25 @@ fn home(file: &Path, stop: Option<&Path>, set: fn(&Path) -> bool) -> PathBuf {
     up(&set).or_else(|| up(&|d| d.join(MANIFEST).is_file())).or(stop).unwrap_or(own).to_path_buf()
 }
 
-/// The runner of `file`'s tests: the one its text imports, else the first its package has. Of many files, a text is read only
-/// when their package leaves it open.
-pub(super) fn runner(file: &Path, root: &Path, folders: Option<&mut Folders>) -> Result<Kind, &'static str> {
+/// The runner of a file's tests: the one its text imports, else the chosen one, else the first its package has. Of many files,
+/// a text is read only when their package or the choice leaves it open.
+pub(super) fn runner(&Asked { file, root, chosen, .. }: &Asked, folders: Option<&mut Folders>) -> Result<Kind, &'static str> {
     let dir = file.parent().unwrap_or(file);
     let (has, open) = match folders {
         Some(folders) => folders.entry(dir.to_path_buf()).or_insert_with(|| runners(dir, root)).clone(),
         None => (runners(dir, root).0, true),
     };
-    let text = if open { head(file, 64 << 10) } else { None };
+    let text = if open || chosen.is_some_and(|c| has != [c]) { head(file, 64 << 10) } else { None };
     if let Some(text) = text {
         if imports(&text, "@playwright/test") { return Err("Lenz cannot run Playwright's tests yet") }
         let own: [(&str, Kind); 4] = [("vitest", &VITEST), ("@jest/globals", &JEST), ("node:test", &NODE_TEST), ("bun:test", &BUN_TEST)];
         if let Some((_, kind)) = own.into_iter().find(|(module, _)| imports(&text, module)) {
             // Bun takes the names of the other two for its own.
-            let bun = !has.contains(&kind) && has.contains(&(&BUN_TEST as Kind)) && kind != &NODE_TEST;
+            let bun = kind != &NODE_TEST && chosen != Some(kind) && (chosen == Some(&BUN_TEST) || !has.contains(&kind) && has.contains(&(&BUN_TEST as Kind)));
             return Ok(if bun { &BUN_TEST } else { kind });
         }
     }
-    has.first().copied().ok_or("package.json names no test runner Lenz knows (Vitest, Jest, node --test or bun test)")
+    chosen.or_else(|| has.first().copied()).ok_or("package.json names no test runner Lenz knows (Vitest, Jest, node --test or bun test)")
 }
 
 /// Whether `text` imports or requires `module`.
@@ -276,7 +281,7 @@ fn planned(c: &Configuration, place: &Place) -> Result<Plan, String> {
     let options: Vec<OsString> = before.into_iter().chain(c.args.iter().map(OsString::from)).collect();
     let (own, args) = (options.len(), options.into_iter().chain(after).collect());
     let tap = tap(c.kind, &place.cwd, &chosen);
-    Ok(Plan { own, tap, debugged: debugged(c.kind), under: under(c.kind), ..place.starts(&Configuration { args: Vec::new(), ..c.clone() }, program, args) })
+    Ok(Plan { own, start: Some(beginning(c.kind)), tap, debugged: debugged(c.kind), under: under(c.kind), ..place.starts(&Configuration { args: Vec::new(), ..c.clone() }, program, args) })
 }
 
 /// Bun's tests have Bun's debugger.
@@ -300,8 +305,11 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     let (options, after) = command(kind, &chosen, home);
     let (own, args) = (options.len(), options.into_iter().chain(after).collect());
     Ok(Plan { cwd: home.to_path_buf(), program, args, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label: format!("{}: {what}", kind.label),
-        from: super::GROUP.from(env), tap: tap(kind, home, &chosen), build: None, own, jvm: None, debugged: debugged(kind), under: under(kind) })
+        from: super::GROUP.from(env), tap: tap(kind, home, &chosen), build: None, start: Some(beginning(kind)), own, jvm: None, debugged: debugged(kind), imports: Vec::new(), under: under(kind) })
 }
+
+/// How many arguments begin `kind`'s command: Node and Bun are told that they are to test.
+fn beginning(kind: Kind) -> usize { usize::from(kind == &NODE_TEST || kind == &BUN_TEST) }
 
 /// What reads Bun's results; the others write theirs themselves.
 fn tap(kind: Kind, cwd: &Path, chosen: &Chosen) -> Option<Tap> {
@@ -421,7 +429,7 @@ fn files_in(dir: &Path, folder: &str) -> Vec<String> {
 mod unit {
     use super::*;
     use super::super::fixture::{programs, put};
-    use crate::run_config;
+    use crate::{run_config, semantics::provider::Settings};
 
     #[test]
     fn a_folders_tests_are_the_projects_own() {
@@ -442,7 +450,7 @@ mod unit {
             ("none/a.test.ts", ""), ("none/b.test.ts", "import { test } from \"bun:test\""),
         ];
         for (file, text) in files { put(root, file, text) }
-        let one = |rel: &str| run_config::runner(&VITEST, &root.join(rel), Some(root)).map(|k| k.id);
+        let one = |rel: &str| run_config::runner(&VITEST, &root.join(rel), Some(root), None, &Settings::default()).map(|k| k.id);
         const PLAYWRIGHT: Result<&str, &str> = Err("Lenz cannot run Playwright's tests yet");
         const UNKNOWN: Result<&str, &str> = Err("package.json names no test runner Lenz knows (Vitest, Jest, node --test or bun test)");
         let expected = [("web/src/a.test.ts", Ok("node-test")), ("web/src/b.test.ts", Ok("vitest")), ("api/a.test.js", Ok("jest")), ("api/b.test.js", Ok("node-test")), ("jobs/a.test.ts", Ok("bun-test")), ("jobs/b.test.ts", Ok("bun-test")),
@@ -450,12 +458,59 @@ mod unit {
         for (rel, kind) in expected { assert_eq!(one(rel), kind, "{rel}") }
         // Of a folder's files a text is read only where the package leaves it open: `web` has one runner.
         let all = files.iter().map(|(f, _)| *f).filter(|f| test_file(f)).map(|f| (f.to_owned(), &VITEST as Kind)).collect();
-        let (found, why) = run_config::runners(root, all);
+        let (found, why) = run_config::runners(root, all, &Settings::default(), None);
         let found: Vec<(&str, &str)> = found.iter().map(|(f, k)| (f.as_str(), k.id)).collect();
         assert_eq!(found, [("web/src/a.test.ts", "vitest"), ("web/src/b.test.ts", "vitest"), ("api/a.test.js", "jest"), ("api/b.test.js", "node-test"), ("jobs/a.test.ts", "bun-test"), ("jobs/b.test.ts", "bun-test"), ("e2e/b.spec.ts", "vitest"), ("none/b.test.ts", "bun-test")]);
         assert_eq!(why, UNKNOWN.err());
         // Another language's file is its own framework's.
-        assert_eq!(run_config::runner(&crate::run_config::go::GO_TEST, Path::new("/x/a_test.go"), None).map(|k| k.id), Ok("go-test"));
+        assert_eq!(run_config::runner(&crate::run_config::go::GO_TEST, Path::new("/x/a_test.go"), None, None, &Settings::default()).map(|k| k.id), Ok("go-test"));
+    }
+
+    /// Settings with `runner` chosen for JavaScript in `folder`.
+    fn choosing(folder: &Path, runner: &str) -> Settings {
+        let mut settings = Settings::default();
+        settings.tools[std::fs::canonicalize(folder).unwrap().to_str().unwrap()]["javascript"]["runner"] = runner.into();
+        settings
+    }
+
+    #[test]
+    fn a_chosen_runner_runs_what_several_can() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let files = [("package.json", r#"{"devDependencies": {"vitest": "5", "jest": "30"}}"#), ("a.test.ts", ""), ("b.test.ts", "import { test } from 'vitest'"), ("c.test.ts", "import { test } from 'node:test'"), ("d.test.ts", "import { test } from '@playwright/test'"),
+            ("web/package.json", r#"{"devDependencies": {"vitest": "5"}}"#), ("web/a.test.ts", ""), ("web/b.test.ts", "import { test } from 'vitest'")];
+        for (file, text) in files { put(root, file, text) }
+        let with = |settings: &Settings, rel: &str| run_config::runner(&VITEST, &root.join(rel), Some(root), None, settings).map(|k| k.id);
+        let one = |chosen: &str, rel: &str| with(&choosing(root, chosen), rel);
+        assert_eq!((one("jest", "a.test.ts"), one("jest", "b.test.ts"), one("jest", "c.test.ts")), (Ok("jest"), Ok("vitest"), Ok("node-test")));
+        assert_eq!(one("jest", "d.test.ts"), Err("Lenz cannot run Playwright's tests yet"));
+        // Bun takes the names of the other two for its own.
+        assert_eq!((one("bun-test", "a.test.ts"), one("bun-test", "b.test.ts"), one("bun-test", "c.test.ts")), (Ok("bun-test"), Ok("bun-test"), Ok("node-test")));
+        // Automatic, one that this Lenz does not know, and one of another language: as without a choice.
+        for none in ["automatic", "nextest", "pytest"] { assert_eq!(one(none, "a.test.ts"), Ok("vitest"), "{none}") }
+        // It counts in the projects inside it, until one of them is told otherwise.
+        assert_eq!(one("jest", "web/a.test.ts"), Ok("jest"));
+        let mut settings = choosing(root, "jest");
+        settings.tools[std::fs::canonicalize(root.join("web")).unwrap().to_str().unwrap()]["javascript"]["runner"] = "automatic".into();
+        assert_eq!((with(&settings, "web/a.test.ts"), with(&settings, "a.test.ts")), (Ok("vitest"), Ok("jest")));
+        // Of a folder's files each is asked, also where the package has one runner.
+        let all = ["a.test.ts", "web/a.test.ts", "web/b.test.ts"].map(|f| (f.to_owned(), &VITEST as Kind)).to_vec();
+        let (found, why) = run_config::runners(root, all, &choosing(root, "jest"), None);
+        assert_eq!(found.iter().map(|(f, k)| (f.as_str(), k.id)).collect::<Vec<_>>(), [("a.test.ts", "jest"), ("web/a.test.ts", "jest"), ("web/b.test.ts", "vitest")]);
+        assert_eq!(why, None);
+    }
+
+    #[test]
+    fn the_offered_tests_are_those_of_the_chosen_runner() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        put(root, "package.json", r#"{"scripts": {"dev": "vite"}, "devDependencies": {"vitest": "5", "jest": "30"}}"#);
+        put(root, "web/package.json", r#"{"devDependencies": {"vitest": "5"}}"#);
+        put(root, "lib/package.json", "{}");
+        let offered = |settings: &Settings| run_config::find(root, ["web/package.json", "lib/package.json"], settings).configurations.iter().map(|c| (c.name.clone(), c.kind.id)).collect::<Vec<_>>();
+        let row = |name: &str, kind: &'static str| (name.to_owned(), kind);
+        assert_eq!(offered(&Settings::default()), [row("dev", "package-script"), row("Vitest", "vitest"), row("Jest", "jest"), row("web: Vitest", "vitest")]);
+        assert_eq!(offered(&choosing(root, "jest")), [row("dev", "package-script"), row("Jest", "jest"), row("web: Jest", "jest")]);
     }
 
     /// Titles, each with whether it is a suite, what it becomes, and a neighbour's that it is not.

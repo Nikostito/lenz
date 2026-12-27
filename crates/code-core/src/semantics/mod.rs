@@ -3148,13 +3148,14 @@ mod tests {
         };
         let left = |semantics: &Semantics| semantics.servers.iter().map(|s| format!("{} {}", PROVIDERS[s.key.provider].id, s.key.root.display())).collect::<Vec<_>>();
         start(&mut semantics);
-        provider::save_tools(&file, &[("/p".into(), "go", Some(Chosen::At("/g/1.26.0".into()))), ("/p/api".into(), "go", Some(Chosen::Automatic)), ("/p".into(), "java", Some(Chosen::At("/j/21".into())))]).unwrap();
+        let on = |chosen| provider::Tools { environment: Some(chosen), ..provider::Tools::default() };
+        provider::save_tools(&file, &[("/p".into(), "go", provider::Tools::default(), on(Chosen::At("/g/1.26.0".into()))), ("/p/api".into(), "go", provider::Tools::default(), on(Chosen::Automatic)), ("/p".into(), "java", provider::Tools::default(), on(Chosen::At("/j/21".into())))]).unwrap();
         semantics.tools_changed();
         assert_eq!(left(&semantics), ["gopls /p/api", "gopls /q", "rust-analyzer /p", "jdtls /p"], "Automatic is what it had, and JDT LS runs on a Java of its own");
         // The same from another window.
         start(&mut semantics);
         assert!(!semantics.settings_changed(), "this window's own save is known");
-        provider::save_tools(&file, &[("/p".into(), "rust", Some(Chosen::At("/r/stable".into())))]).unwrap();
+        provider::save_tools(&file, &[("/p".into(), "rust", provider::Tools::default(), on(Chosen::At("/r/stable".into())))]).unwrap();
         assert!(semantics.settings_changed());
         assert_eq!(left(&semantics), ["gopls /p", "gopls /p/api", "gopls /q", "jdtls /p"]);
         assert_eq!(semantics.settings().environment("rust", Path::new("/p")).unwrap().1, Chosen::At("/r/stable".into()));

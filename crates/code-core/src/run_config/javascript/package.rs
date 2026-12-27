@@ -169,7 +169,7 @@ mod tests {
         for text in ["{\"scripts\": {\"dev\": \"x\"", "[]", "", "null", &format!("{{\"scripts\": {{\"dev\": \"{}\"}}}}", "x".repeat(2 << 20))] {
             let d = tempfile::tempdir().unwrap();
             put(d.path(), MANIFEST, text);
-            assert!((super::super::GROUP.offers)(d.path(), d.path()).is_empty(), "{:.40}", text);
+            assert!((super::super::GROUP.offers)(d.path(), d.path(), &Default::default()).is_empty(), "{:.40}", text);
         }
         let d = tempfile::tempdir().unwrap();
         put(d.path(), MANIFEST, r#"{"scripts": ["dev"], "devDependencies": "vitest", "packageManager": 3}"#);

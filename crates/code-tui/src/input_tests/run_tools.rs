@@ -1,6 +1,7 @@
 //! The *Tools* of the Run/Debug Configurations dialog, through the real mouse and keys.
 use super::*;
-use code_core::session::{DialogButton, DialogCommand, ENVIRONMENT};
+use crate::run_dialog::RunFocus;
+use code_core::session::{DialogButton, DialogCommand, ENVIRONMENT, FieldId, RUNNER};
 use ratatui::layout::Rect;
 use std::os::unix::fs::PermissionsExt;
 
@@ -242,4 +243,149 @@ fn the_run_menu_and_the_command_list_open_the_tools() {
     press(a, KeyCode::Esc);
     a.dispatch(Command::RunDialog(DialogCommand::Open(None)));
     assert_eq!(tree(a).1.as_deref(), Some("Web"));
+}
+
+/// Opens the *Tools* of the project, which now runs Vitest.
+fn open_with_vitest(shop: &Shop, a: &mut App) {
+    std::fs::write(shop.root.join("package.json"), r#"{"devDependencies": {"vitest": "5"}}"#).unwrap();
+    a.run(CommandId::ChooseTools);
+}
+
+fn focus(a: &App) -> RunFocus {
+    match a.modal.as_ref().map(|m| &m.kind) { Some(Prompt::RunDialog { focus, .. }) => *focus, _ => panic!("the dialog is closed") }
+}
+
+/// The labels and texts of the fields.
+fn fields(a: &App) -> Vec<(&'static str, String)> {
+    a.session.state().run_dialog().unwrap().fields().into_iter().map(|f| (f.label, f.value)).collect()
+}
+
+/// The field whose list is open, and its labels.
+fn list(a: &App) -> (FieldId, Vec<String>) {
+    let p = a.session.state().run_dialog().unwrap().picker.as_ref().expect("the list");
+    (p.field, p.shown().into_iter().map(|o| o.label).collect())
+}
+
+fn write(a: &mut App, text: &str) { for c in text.chars() { press(a, KeyCode::Char(c)); } }
+
+fn tools(shop: &Shop) -> serde_json::Value {
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(config(shop.dir.path()).providers).unwrap()).unwrap()["tools"].clone()
+}
+
+#[test]
+fn the_terminal_chooses_a_runner_and_types_its_beginning() {
+    let (shop, mut a) = opened();
+    let a = &mut a;
+    open_with_vitest(&shop, a);
+    let screen = lines(a, 120, 30);
+    let row = |text: &str| screen.iter().find(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text}: {screen:#?}")).clone();
+    assert!(row("Test runner").contains("Automatic · Vitest"), "{screen:#?}");
+    assert!(row("Vitest starts with").replace("Vitest starts with", "").contains("vitest"), "greyed: {screen:#?}");
+    // A runner by the mouse.
+    let at = a.layout.run_dialog.fields[1].0;
+    click_in(a, at);
+    draw(a, 120, 30);
+    assert_eq!(list(a), (RUNNER, ["Automatic", "Vitest", "Jest", "Node tests", "Bun tests"].map(str::to_owned).to_vec()));
+    let jest = a.layout.run_dialog.picker_rows[2].0;
+    click_in(a, jest);
+    assert_eq!(fields(a)[1..], [("Test runner", "Jest".to_owned()), ("Jest starts with", String::new())]);
+    // Its beginning by the keys, and round the form.
+    for on in [RunFocus::Field("jest"), RunFocus::Tree, RunFocus::Field(ENVIRONMENT), RunFocus::Field(RUNNER), RunFocus::Field("jest")] {
+        press(a, KeyCode::Tab);
+        assert_eq!(focus(a), on);
+    }
+    write(a, "pnpm jest ");
+    assert_eq!(fields(a)[2], ("Jest starts with", "pnpm jest ".to_owned()));
+    key(a, KeyCode::Char('a'), KeyModifiers::ALT);
+    assert_eq!(tools(&shop), serde_json::json!({ shop.root.to_str().unwrap(): { "javascript": { "runner": "jest", "starts_with": { "jest": "pnpm jest" } } } }));
+    // The keys are still there, after what is left of the text.
+    write(a, "!");
+    let screen = lines(a, 120, 30);
+    assert!(focus(a) == RunFocus::Field("jest") && screen.iter().any(|l| l.contains("pnpm jest! ")), "{screen:#?}");
+    // The text can be clicked into.
+    press(a, KeyCode::BackTab);
+    let at = a.layout.run_dialog.fields[2].0;
+    click(a, at.x, at.y);
+    write(a, "x");
+    assert_eq!((focus(a), fields(a).remove(2).1.as_str()), (RunFocus::Field("jest"), "xpnpm jest!"));
+}
+
+#[test]
+fn enter_and_space_open_the_list_of_the_field_in_use() {
+    let (shop, mut a) = opened();
+    let a = &mut a;
+    open_with_vitest(&shop, a);
+    for id in [ENVIRONMENT, RUNNER] {
+        for (code, modifiers) in [(KeyCode::Enter, KeyModifiers::NONE), (KeyCode::Char(' '), KeyModifiers::NONE), (KeyCode::Down, KeyModifiers::ALT), (KeyCode::F(4), KeyModifiers::NONE)] {
+            key(a, code, modifiers);
+            assert_eq!(list(a).0, id, "{code:?}");
+            press(a, KeyCode::Esc);
+        }
+        press(a, KeyCode::Tab);
+    }
+    // The beginning has no list: Space is a blank, Enter is OK.
+    press(a, KeyCode::F(4));
+    write(a, " x");
+    assert_eq!((listed(a), fields(a).remove(2).1.as_str()), (false, " x"));
+    press(a, KeyCode::Enter);
+    assert!(a.modal.is_none());
+}
+
+#[test]
+fn a_beginning_takes_blanks_quotes_and_paste_in_the_terminal() {
+    let (shop, mut a) = opened();
+    let a = &mut a;
+    open_with_vitest(&shop, a);
+    for _ in 0..2 { press(a, KeyCode::Tab); }
+    write(a, "npx 'my vitest");
+    // It is not saved so, and says why.
+    key(a, KeyCode::Char('a'), KeyModifiers::ALT);
+    let screen = draw_screen(a, 120, 30);
+    assert!(screen.contains("A quote is not closed") && tools(&shop).is_null(), "{screen}");
+    write(a, "'");
+    assert_eq!(fields(a)[2].1, "npx 'my vitest'");
+    key(a, KeyCode::Char('a'), KeyModifiers::CONTROL);
+    a.handle(Event::Paste("pnpm vitest\nsecond line".into()));
+    assert_eq!(fields(a)[2].1, "pnpm vitest", "one line");
+    key(a, KeyCode::Char('a'), KeyModifiers::CONTROL);
+    press(a, KeyCode::Backspace);
+    assert_eq!(fields(a)[2].1, "");
+}
+
+#[test]
+fn three_fields_fit_a_narrow_and_a_low_terminal() {
+    let (shop, mut a) = opened();
+    let a = &mut a;
+    // The version chosen is gone, which its field says on rows of its own.
+    choose(&shop, a);
+    open_with_vitest(&shop, a);
+    assert_eq!(field(a).1.as_deref(), Some("Node 24.2.0 (nvm) is gone"));
+    for (width, height) in [(120, 30), (60, 24), (40, 24)] {
+        let screen = lines(a, width, height);
+        let at = |text: &str| screen.iter().position(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text} in {width}×{height}: {screen:#?}"));
+        assert!(at("24.2.0 · nvm") < at("is gone") && at("is gone") < at("Automatic · "), "{screen:#?}");
+        let rows: Vec<u16> = a.layout.run_dialog.fields.iter().map(|(r, ..)| r.y).collect();
+        assert!(rows.len() == 3 && rows.is_sorted() && rows[1] > at("is gone") as u16 && rows[2] == rows[1] + 1, "{rows:?}: {screen:#?}");
+        assert!(a.layout.run_dialog.fields.iter().all(|(r, ..)| r.width >= 12 && r.right() <= width), "{screen:#?}");
+    }
+    // Where not all fit, the one in use does.
+    for (width, height) in [(120, 10), (60, 10), (40, 10)] {
+        for _ in 0..4 {
+            press(a, KeyCode::Tab);
+            let screen = draw_screen(a, width, height);
+            if let RunFocus::Field(id) = focus(a) { assert!(a.layout.run_dialog.fields.iter().any(|(_, f, _)| *f == id), "{id} in {width}×{height}: {screen}"); }
+        }
+    }
+    for (width, height) in [(20, 6), (8, 3), (1, 1)] { draw(a, width, height); }
+}
+
+/// Chooses a version of Node that is gone afterwards.
+fn choose(shop: &Shop, a: &mut App) {
+    a.run(CommandId::ChooseTools);
+    press(a, KeyCode::Enter);
+    looked(a);
+    for code in [KeyCode::Down, KeyCode::Enter] { press(a, code); }
+    std::fs::remove_dir_all(shop.home.join(".nvm")).unwrap();
+    key(a, KeyCode::Char('a'), KeyModifiers::ALT);
+    press(a, KeyCode::Esc);
 }

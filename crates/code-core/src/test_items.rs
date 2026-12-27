@@ -2,28 +2,15 @@
 //! in the tab's current text. Edits move the lines without a parse, and a draft that does not parse keeps the last
 //! list, so controls neither vanish nor drift while typing.
 
-use crate::run_config::{Kind, go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::{MINITEST, RSPEC}, rust::CARGO_TEST};
+use crate::run_config::{GROUPS, Kind, ruby::MINITEST};
 use crate::test_run::Selector;
 use lenz_content::highlight::{TestItem, TestItems, TestKind, TestStyle};
 use std::sync::Arc;
 
-/// The framework of a test written in `style` in project-relative file `rel`: Go, Python, Java and Rust have one each; JavaScript's first
-/// stands for all of them, until [`crate::run_config::runner`] says which; Ruby's test-case classes are Minitest;
-/// `describe` / `it` blocks are RSpec unless the file sits in a `test` folder or is named `_test.rb` (Minitest's spec
-/// syntax).
-pub fn framework(style: TestStyle, rel: &str) -> Kind {
-    let (dirs, file) = rel.rsplit_once('/').unwrap_or(("", rel));
-    let minitest_place = file.ends_with("_test.rb") || file.starts_with("test_") || dirs.split('/').any(|d| d == "test");
-    match style {
-        TestStyle::Unit => &MINITEST,
-        TestStyle::Go => &GO_TEST,
-        TestStyle::Python => &PYTEST,
-        TestStyle::Java => &JUNIT,
-        TestStyle::Script => &VITEST,
-        TestStyle::Rust => &CARGO_TEST,
-        TestStyle::Spec if minitest_place && !dirs.split('/').any(|d| d == "spec") => &MINITEST,
-        TestStyle::Spec => &RSPEC,
-    }
+/// The framework of a test written in `style` in project-relative file `rel`. For a language with several that run the same
+/// tests it stands for all of them, until [`crate::run_config::runner`] says which.
+pub fn framework(style: TestStyle, rel: &str) -> Option<Kind> {
+    GROUPS.iter().find_map(|g| (g.test)(style, rel))
 }
 
 /// The framework of project-relative `rel` by its name and place alone, when that names a Ruby test file: `_spec.rb`
@@ -32,7 +19,7 @@ pub fn framework(style: TestStyle, rel: &str) -> Kind {
 pub fn ruby_test_file(rel: &str) -> Option<Kind> {
     let name = rel.rsplit_once('/').map_or(rel, |(_, n)| n);
     let stem = name.strip_suffix(".rb")?;
-    if stem.ends_with("_spec") { return Some(framework(TestStyle::Spec, rel)); }
+    if stem.ends_with("_spec") { return framework(TestStyle::Spec, rel); }
     (stem.ends_with("_test") || (stem.starts_with("test_") && stem != "test_helper")).then_some(&MINITEST)
 }
 
@@ -44,7 +31,6 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
         parent.map_or(t.item.name.as_str(), |p| t.item.name.strip_prefix(p.item.name.as_str()).unwrap_or(&t.item.name).trim_start()).to_owned()
     };
     match (test.item.style, test.is_group()) {
-        (TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script | TestStyle::Rust, _) => None,
         (TestStyle::Unit, false) => test.item.method.clone().map(Selector::Method),
         (TestStyle::Unit, true) => Some(Selector::Class(test.item.name.clone())),
         (TestStyle::Spec, false) => Some(Selector::Example(own(test))),
@@ -59,6 +45,7 @@ pub(crate) fn minitest_selector(tests: &TabTests, test: &Test<'_>) -> Option<Sel
             names.reverse();
             Some(Selector::Class(names.join("::")))
         }
+        _ => None,
     }
 }
 
@@ -191,13 +178,14 @@ pub fn short_name(test: &Test<'_>) -> String {
     let name = &test.item.name;
     match (test.item.style, &test.item.method) {
         (TestStyle::Unit, Some(method)) => method.clone(),
-        (TestStyle::Unit | TestStyle::Spec | TestStyle::Go | TestStyle::Python | TestStyle::Java | TestStyle::Script | TestStyle::Rust, _) => name.clone(),
+        _ => name.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_config::{go::GO_TEST, java::JUNIT, javascript::VITEST, python::PYTEST, ruby::RSPEC, rust::CARGO_TEST};
     use lenz_content::highlight::{Language, Want, parse_with};
 
     fn parsed(src: &str, version: u64) -> TabTests {
@@ -207,14 +195,16 @@ mod tests {
 
     #[test]
     fn frameworks_follow_style_and_place() {
-        assert_eq!(framework(TestStyle::Unit, "test/models/post_test.rb"), &MINITEST);
-        assert_eq!(framework(TestStyle::Spec, "spec/models/post_spec.rb"), &RSPEC);
-        assert_eq!(framework(TestStyle::Spec, "test/models/post_test.rb"), &MINITEST, "Minitest's spec syntax");
-        assert_eq!(framework(TestStyle::Spec, "gems/a/test/calc_test.rb"), &MINITEST);
-        assert_eq!(framework(TestStyle::Spec, "lib/thing.rb"), &RSPEC);
-        assert_eq!(framework(TestStyle::Go, "test/store_test.go"), &GO_TEST);
-        assert_eq!(framework(TestStyle::Python, "test/test_store.py"), &PYTEST);
-        assert_eq!(framework(TestStyle::Java, "src/test/java/StoreTest.java"), &JUNIT);
+        assert_eq!(framework(TestStyle::Unit, "test/models/post_test.rb"), Some(&MINITEST));
+        assert_eq!(framework(TestStyle::Spec, "spec/models/post_spec.rb"), Some(&RSPEC));
+        assert_eq!(framework(TestStyle::Spec, "test/models/post_test.rb"), Some(&MINITEST), "Minitest's spec syntax");
+        assert_eq!(framework(TestStyle::Spec, "gems/a/test/calc_test.rb"), Some(&MINITEST));
+        assert_eq!(framework(TestStyle::Spec, "lib/thing.rb"), Some(&RSPEC));
+        assert_eq!(framework(TestStyle::Go, "test/store_test.go"), Some(&GO_TEST));
+        assert_eq!(framework(TestStyle::Python, "test/test_store.py"), Some(&PYTEST));
+        assert_eq!(framework(TestStyle::Java, "src/test/java/StoreTest.java"), Some(&JUNIT));
+        assert_eq!(framework(TestStyle::Script, "web/a.test.ts"), Some(&VITEST));
+        assert_eq!(framework(TestStyle::Rust, "src/lib.rs"), Some(&CARGO_TEST));
     }
 
     #[test]

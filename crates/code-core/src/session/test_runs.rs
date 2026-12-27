@@ -3,7 +3,7 @@
 //! [`crate::test_results`] on the state the adapters draw.
 
 use super::*;
-use crate::run_config::{self, Configuration, Kind, ruby::MINITEST, runs_tests, swept_framework, test_framework};
+use crate::run_config::{self, Configuration, Kind, runs_tests, swept_framework, test_framework};
 use crate::test_items::{TabTests, Test, framework};
 use crate::test_report::{self as report, Event};
 use crate::test_results::{Difference, Entry, Extent, Frame, Outcome};
@@ -64,8 +64,18 @@ struct Planned {
     plan: crate::test_run::Plan,
     kind: Kind,
     home: PathBuf,
+    /// The folder whose choices count: see [`chosen_for`].
+    of: PathBuf,
     /// What shows as running: its files, and the test in each.
     marks: Vec<(PathBuf, Option<String>)>,
+}
+
+/// The folder whose choices a run of `files` goes by, as the dialog shows them for a file: the innermost that holds them all. A
+/// run of none, or of files elsewhere, goes by its own folder `home`.
+fn chosen_for<'a>(mut files: impl Iterator<Item = &'a Path>, home: &Path) -> PathBuf {
+    let first = files.next().and_then(Path::parent);
+    let all = files.fold(first, |of, file| of?.ancestors().find(|d| file.starts_with(d)));
+    all.filter(|d| d.starts_with(home)).unwrap_or(home).to_path_buf()
 }
 
 /// A run: its groups in turn, each a program in a tab of its own.
@@ -421,12 +431,15 @@ impl Session {
                 let Some(tab) = self.state.active() else { return Effect::default() };
                 let rel = self.project_relative(&tab.source);
                 let found = match (scope, tab.runnable_tests()) {
-                    (RunScope::Line(line), Some(tests)) => tests.starting(line).map(|t| target_of(&tab.source, &rel, tests, &t)).ok_or("No test on that line"),
-                    (_, Some(tests)) => self.caret_line(tab).and_then(|line| tests.at(line)).map(|t| target_of(&tab.source, &rel, tests, &t)).ok_or("No test at the caret"),
+                    (RunScope::Line(line), Some(tests)) => tests.starting(line).map(|t| (tests, t)).ok_or("No test on that line"),
+                    (_, Some(tests)) => self.caret_line(tab).and_then(|line| tests.at(line)).map(|t| (tests, t)).ok_or("No test at the caret"),
                     (_, None) => Err("No tests in this file"),
                 };
-                let root = self.state.project.as_ref().map(|p| p.root());
-                found.and_then(|t| Ok(Target { framework: run_config::runner(t.framework, &t.file, root)?, ..t })).map_err(str::to_owned)
+                found.and_then(|(tests, test)| {
+                    let target = target_of(&tab.source, &rel, tests, &test).ok_or(NO_RUNNER)?;
+                    let framework = self.runner(target.framework, &target.file, target.line.map(|_| &*test.item.name))?;
+                    Ok(Target { framework, ..target })
+                }).map_err(str::to_owned)
             }
         };
         match target {
@@ -446,7 +459,7 @@ impl Session {
         let root = project.root().to_path_buf();
         let paths = project.paths();
         let tests: Vec<(String, Kind)> = paths.iter().filter(|p| p.starts_with(&prefix)).filter_map(|p| swept_framework(p).map(|f| (p.to_string(), f))).collect();
-        let (tests, unknown) = run_config::runners(&root, tests);
+        let (tests, unknown) = run_config::runners(&root, tests, self.state.semantics.settings(), None);
         if tests.is_empty() { return self.run_refused(&unknown.map_or_else(|| format!("No tests in {shown}"), str::to_owned)); }
         if let Some(why) = unknown { self.run_refused(why); }
         let groups = by_home(&root, tests).into_iter().map(|((home, framework), files)| {
@@ -463,9 +476,8 @@ impl Session {
     fn file_target(&self, file: PathBuf) -> Result<Target, String> {
         let rel = self.project_relative(&file);
         let open = self.state.tabs.iter().find(|t| t.source == file).and_then(Tab::runnable_tests);
-        let root = self.state.project.as_ref().map(|p| p.root());
-        if let Some(framework) = open.map(|tests| framework_of(tests, &rel)).or_else(|| test_framework(&rel)) {
-            let framework = run_config::runner(framework, &file, root)?;
+        if let Some(framework) = open.map_or_else(|| test_framework(&rel), |tests| framework_of(tests, &rel)) {
+            let framework = self.runner(framework, &file, None)?;
             return Ok(Target::whole(file, framework));
         }
         if run_config::test_path(&rel) { return Err("No tests in this file".into()); }
@@ -474,8 +486,13 @@ impl Session {
         let found = crate::relevant::counterparts(&rel, paths.iter().map(|p| &**p))?;
         let test = found.candidates.first().ok_or("No test found")?;
         let file = project.root().join(test);
-        let framework = run_config::runner(test_framework(test).unwrap_or(&MINITEST), &file, root)?;
+        let framework = self.runner(test_framework(test).ok_or(NO_RUNNER)?, &file, None)?;
         Ok(Target::whole(file, framework))
+    }
+
+    /// The framework that runs `file`'s tests, or the one called `test` in it, `kind` being one of its language.
+    fn runner(&self, kind: Kind, file: &Path, test: Option<&str>) -> Result<Kind, &'static str> {
+        run_config::runner(kind, file, self.state.project.as_ref().map(|p| p.root()), test, self.state.semantics.settings())
     }
 
     /// Runs `groups` in turn, as one run with one list of results: the next starts when the one before it is over.
@@ -509,7 +526,7 @@ impl Session {
     fn start_next_group(&mut self, rest: &mut VecDeque<Planned>, id: u64, debug: Option<&Last>, front: bool) -> Option<(Started, Vec<(PathBuf, Option<String>)>, Effect)> {
         while let Some(group) = rest.pop_front() {
             let at = group.marks.first().map_or_else(|| group.home.clone(), |(file, _)| file.clone());
-            match self.start_test_plan(group.plan, group.kind, &group.home, (id, group.part), debug.map(|last| (last, &*at)), front) {
+            match self.start_test_plan(group.plan, group.kind, (&group.home, &group.of), (id, group.part), debug.map(|last| (last, &*at)), front) {
                 Ok((started, effect)) => return Some((started, group.marks, effect)),
                 Err(why) => { self.run_refused(&why); }
             }
@@ -525,13 +542,14 @@ impl Session {
         let tests = kind.tests.ok_or(NO_RUNNER)?;
         let home = (tests.home)(&first.file, stop.as_deref());
         // What its language server runs in (Ruby's `providers.ruby-lsp`): a Dock launch has no other.
-        let env = run_config::env(kind, &self.state.found, self.state.semantics.settings(), stop.as_deref().unwrap_or(&home), &home, &[])?;
+        let of = chosen_for(group.targets.iter().map(|t| &*t.file), &home);
+        let env = run_config::env_for(kind, &self.state.found, self.state.semantics.settings(), stop.as_deref().unwrap_or(&home), (&home, &of), &[])?;
         let mut plan = (tests.plan)(&group.targets, &home, &env)?;
         if env.said.is_some() { plan.from = env.said }
         if let Some(what) = &group.what { plan.label = format!("{}: {what}", kind.label); }
         let names = group.names.clone().unwrap_or_else(|| group.targets.iter().map(|t| self.target_name(t)).collect());
         let marks = group.targets.iter().map(|t| t.file.clone()).zip(names).collect();
-        Ok(Planned { part, plan, kind, home, marks })
+        Ok(Planned { part, plan, kind, home, of, marks })
     }
 
     /// Runs (or debugs) configuration `c` of a test framework as the buttons run tests: with its results, their marks and
@@ -539,19 +557,21 @@ impl Session {
     pub(super) fn run_test_configuration(&mut self, c: Configuration, debug: bool) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.run_refused("Open a project folder first") };
-        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root), &c.env);
+        let marks = self.covered(&c, &root);
+        let folder = c.folder(&root);
+        let of = chosen_for(marks.iter().map(|(file, _)| &**file), &folder);
+        let env = run_config::env_for(c.kind, &self.state.found, self.state.semantics.settings(), &root, (&folder, &of), &c.env);
         let plan = match env.and_then(|env| run_config::plan(&c, &root, &env, &self.index_cache_dir)) {
             Ok(plan) => plan,
             Err(why) => return self.launch_refused(&why),
         };
-        let marks = self.covered(&c, &root);
         // Tests run from the saved files: an unsaved one would run as it was.
         let dirty = self.state.tabs.iter().find(|t| self.state.view(t.id).is_some_and(|v| v.dirty()) && marks.iter().any(|(f, _)| *f == t.source));
         if let Some(tab) = dirty { return self.run_refused(&format!("Save {} first", tab.title())); }
         let (id, kind) = (self.test_runs.next_id(), c.kind);
         let last = Last::Configuration(Box::new(c));
         let at = marks.first().map_or_else(|| plan.cwd.clone(), |(file, _)| file.clone());
-        match self.start_test_plan(plan, kind, &root, (id, 1), debug.then_some((&last, &*at)), true) {
+        match self.start_test_plan(plan, kind, (&root, &of), (id, 1), debug.then_some((&last, &*at)), true) {
             Ok((started, effect)) => {
                 self.run_started(Run::new(id, started, 1, Default::default()), marks, last);
                 effect
@@ -580,16 +600,17 @@ impl Session {
         // Those of its language, then those of them that it runs.
         let files = paths.iter().filter(|p| held(p)).filter_map(|p| Some((p.to_string(), swept_framework(p).filter(|k| run_config::same_group(k, c.kind))?))).collect();
         let named = paths.iter().filter(|p| ***p == *rel).map(|p| p.to_string());
-        named.chain(run_config::runners(root, files).0.into_iter().filter(|(_, kind)| *kind == c.kind).map(|(rel, _)| rel))
+        named.chain(run_config::runners(root, files, self.state.semantics.settings(), Some(c.kind)).0.into_iter().filter(|(_, kind)| *kind == c.kind).map(|(rel, _)| rel))
             .map(|p| (root.join(p), test.clone())).collect()
     }
 
     /// Starts `plan`, group `part` of run `id` with `kind`'s tests, in that group's terminal tab: with its results read,
     /// under the debugger when `debug` says what Rerun debugs again and a file of its tests (`root`: how far up its bundle
-    /// is looked for).
+    /// is looked for; `of`: whose choices count).
     /// `front`: its tab is shown.
-    fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, root: &Path, (id, part): (u64, usize), debug: Option<(&Last, &Path)>, front: bool) -> Result<(Started, Effect), String> {
+    fn start_test_plan(&mut self, mut plan: crate::test_run::Plan, kind: Kind, (root, of): (&Path, &Path), (id, part): (u64, usize), debug: Option<(&Last, &Path)>, front: bool) -> Result<(Started, Effect), String> {
         let tests = kind.tests.ok_or(NO_RUNNER)?;
+        let begun = self.begin(&mut plan, kind, of, debug.is_some())?;
         let own = plan.env.clone();
         let (report, note) = match self.test_report_file(id, part).and_then(|report| (tests.report)(&mut plan, &report).map(|()| report)) {
             Ok(report) => (Some(report), None),
@@ -614,9 +635,22 @@ impl Session {
             Some(from) => format!("Running {} ({from})", plan.label),
             None => format!("Running {}", plan.label),
         });
-        if let Some(note) = note { self.state.messages.push(note); }
+        for note in begun.into_iter().chain(note) { self.state.messages.push(note); }
         effect.repaint = true;
         Ok((Started { tab, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label, begun: Vec::new() }, effect))
+    }
+
+    /// Has `plan`, `kind`'s, begin as the user chose for the folder `dir`. Returns what of it was left out.
+    fn begin(&self, plan: &mut crate::test_run::Plan, kind: Kind, dir: &Path, debug: bool) -> Result<Option<String>, String> {
+        let Some((starts, of, text)) = run_config::beginning(kind, dir, self.state.semantics.settings()).filter(|_| plan.start.is_some()) else { return Ok(None) };
+        let with = plan.under.map_or_else(|| run_config::for_kind(kind, &self.state.found), Ok);
+        if debug && !with.is_ok_and(|d| d.any_command) { return Ok(Some(format!("Debugging starts {} itself, without “{text}”", kind.label))) }
+        // The options of an interpreter that is no longer there.
+        let own = if plan.start.is_some_and(|start| plan.own < start) { plan.own } else { 0 };
+        let lost: Vec<String> = plan.args.iter().take(own).map(|a| a.to_string_lossy().into_owned()).collect();
+        run_config::begin_with(plan, starts, of, text)?;
+        let language = run_config::group_of(kind).map(|g| g.name).unwrap_or_default();
+        Ok((!lost.is_empty()).then(|| format!("“{text}” takes the place of {language} and its arguments: {} is left out", lost.join(" "))))
     }
 
     /// The name of the test a target runs, from an open tab's tests (`None`: the whole file).
@@ -654,7 +688,7 @@ impl Session {
         for (file, entry) in failures {
             let file = entry.package.clone().unwrap_or(file);
             let near = || kinds.iter().find(|(_, k)| run_config::same_language(k, &file)).or(kinds.first()).copied();
-            let of = ran.get(file.as_path()).copied().or_else(near).or_else(|| test_framework(&self.project_relative(&file)).map(|k| (0, k))).unwrap_or((0, &MINITEST));
+            let Some(of) = ran.get(file.as_path()).copied().or_else(near).or_else(|| test_framework(&self.project_relative(&file)).map(|k| (0, k))) else { continue };
             let framework = of.1;
             let package = (entry.extent == Extent::Package).then_some(Selector::Package);
             let selector = package.or_else(|| framework.tests.and_then(|kind| (kind.named)(&entry.name).or_else(|| {
@@ -1012,7 +1046,7 @@ impl Session {
             };
             if let Some(test) = test.filter(|(t, _)| project.has_file(t) && !files.iter().any(|(f, _)| f == t)) { files.push(test); }
         }
-        let (files, unknown) = run_config::runners(root, files);
+        let (files, unknown) = run_config::runners(root, files, self.state.semantics.settings(), None);
         if files.is_empty() { return self.command(Command::Notice(format!("{}: {}", id.label(), unknown.unwrap_or("no changed tests, or tests of changed files")))); }
         // One command runs one framework in one project: they run in turn, the largest first.
         let groups = by_home(root, files);
@@ -1089,23 +1123,23 @@ fn with_newline(text: &str) -> String {
 }
 
 /// The runner of the tests in `tests` (file `rel`).
-fn framework_of(tests: &TabTests, rel: &str) -> Kind {
+fn framework_of(tests: &TabTests, rel: &str) -> Option<Kind> {
     let style = tests.get(0).map_or(lenz_content::highlight::TestStyle::Spec, |t| t.item.style);
     framework(style, rel)
 }
 
-fn target_of(file: &Path, rel: &str, tests: &TabTests, test: &Test<'_>) -> Target {
-    let kind = framework(test.item.style, rel);
+fn target_of(file: &Path, rel: &str, tests: &TabTests, test: &Test<'_>) -> Option<Target> {
+    let kind = framework(test.item.style, rel)?;
     let mut lines = Vec::new();
     if test.is_group() {
         // The tests it holds; a group holding every test in the file runs the file itself.
         let leaves: Vec<Test<'_>> = tests.iter().filter(|t| !t.is_group()).collect();
         let held: Vec<u32> = leaves.iter().filter(|t| tests.holds(test.index, t)).map(|t| t.first_line as u32 + 1).collect();
         if !held.is_empty() && held.len() == leaves.len() && !tests.limited() {
-            return Target::whole(file.to_path_buf(), kind);
+            return Some(Target::whole(file.to_path_buf(), kind));
         }
         lines = held;
     }
     let selector = kind.tests.and_then(|t| (t.select)(tests, test));
-    Target { file: file.to_path_buf(), line: Some(test.first_line as u32 + 1), framework: kind, selector, lines }
+    Some(Target { file: file.to_path_buf(), line: Some(test.first_line as u32 + 1), framework: kind, selector, lines })
 }

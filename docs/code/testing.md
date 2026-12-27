@@ -84,11 +84,68 @@ any characters.
 
 ## Test configurations
 
-A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, JUnit, Vitest, Jest, Node, Bun or `cargo test` is a test run too:
+A [Run Configuration](debugging.md#run-configurations) of RSpec, Minitest, `go test`, pytest, unittest, Django's tests, JUnit, Vitest, Jest, Node, Bun or `cargo test` is a test run too:
 started from the top bar, Run… or the dialog, its results show beside the tests, with the same Rerun, Rerun Failed and
 Show Test Difference. It keeps its own path, test name, arguments and variables; Rerun Last Test Run and Rerun Program
 repeat them, while a test's own button and Rerun Failed Tests run as described here. A test file it covers with unsaved
 edits is refused like a file's run.
+
+## Choosing the runner
+
+Lenz finds by itself what runs a project's tests. **Run → Choose Tools for This Project…** shows it beside the
+[versions](debugging.md#choosing-the-tools) the project uses, and there you can change it:
+
+- **Test runner** is there for Python (pytest, unittest, Django tests) and for JavaScript and TypeScript (Vitest, Jest, Node
+  tests, Bun tests). **Automatic** names the one Lenz takes. Your choice is used by the run controls, by Create Test and by
+  the configuration that Lenz offers for the project's tests.
+- **Starts with** (`pytest starts with`, `RSpec starts with`, …) is what the test command begins with. Type your own
+  where the project has another way to start its tests. The grey text is the usual beginning, and an empty field uses it.
+
+| Field | Usual beginning | For example |
+| --- | --- | --- |
+| RSpec starts with | `bin/rspec`, `bundle exec rspec` or `rspec` | `bundle exec dotenv rspec` |
+| Rails tests start with | `bin/rails test` | `bin/test` |
+| go test starts with | `go test` | `gotip test` |
+| pytest starts with | `python -m pytest` | `uv run pytest` |
+| unittest starts with | `python -m unittest` | `coverage run -m unittest` |
+| Django tests start with | `python manage.py test` | `python manage.py test --keepdb` |
+| Vitest starts with, Jest starts with | `vitest`, `jest` | `pnpm vitest` |
+| Node tests start with, Bun tests start with | `node --test`, `bun test` | `tsx --test` |
+| cargo test starts with | `cargo test` | `cargo +nightly test` |
+
+Lenz puts the tests to run, and what it needs for their results, after this beginning. The message at the start of a run
+shows it (`Running pytest: tests/test_cart.py (uv run pytest)`). Java has no such field: Maven's or Gradle's wrapper starts the tests.
+
+**Some tests keep their runner,** whatever is chosen:
+
+- A JavaScript file that imports `vitest`, `@jest/globals`, `node:test` or `bun:test` runs with that one. Only Bun, when it is
+  chosen, also runs files that import the first two.
+- In Python a test function outside a class, and a class without a base class, run only with pytest. In a file that has both kinds,
+  unittest runs its `TestCase` classes and leaves the others out.
+- A saved configuration runs with its own `kind`. Its command begins with what you typed for that kind.
+
+**What *Starts with* takes:**
+
+- It is typed as in a shell, with quotes around a word that holds a blank. No shell runs it: there are no `$variables`, no
+  `&&`, and no `NAME=value` in front. Those belong in a script.
+- A bare name is looked for on the `PATH`; Python's, Vitest's and Jest's first beside the program that it replaces
+  (`.venv/bin`, `node_modules/.bin`). A path such as `bin/test` is read from the folder of the project you typed it for, also in
+  projects inside that one.
+- A program that is not there stops the run and says so.
+- `uv run pytest` brings its own Python. The Python arguments of a configuration are then left out, and the message says so.
+- The runner's own options, such as unittest's `-v`, belong in the arguments of a configuration. In *Starts with* some of
+  them make the run of a folder fail. An option that may have a value needs it here, since the tests come next:
+  `python manage.py test --parallel=auto`.
+- Tests that it runs somewhere else, such as in a container (`docker compose run app pytest`), print their results in the tab
+  and show no marks: Lenz's reporter and its file are on your computer.
+
+[While debugging](debugging.md#debugging), the debuggers of Ruby, Go and Python start the tests themselves, without *Starts
+with*, and the message says so. JavaScript's, Bun's and Rust's tests keep it.
+
+A project inside another one follows its choices until it has its own, also where its tests run from the folder above, as with one
+`vitest.config.ts` for several packages. A run of several projects' tests goes by the folder that holds them all. The choices are saved with
+the versions, [in `providers.json`](providers.md#the-tools-chosen-for-a-project), and never in the project. A runner that Lenz
+does not have yet can be [added](adding-a-runner.md) by a contributor.
 
 ## How a run starts
 
@@ -182,22 +239,30 @@ tests. What a test logged (`cart_test.go:12: total = 30, want 25`) is its messag
 
 ## Python
 
-Lenz runs Python's tests with **pytest**, which must be installed in the project's environment; it runs `unittest` classes
-too. A test file (`test_*.py`, `*_test.py`, `tests.py`) has a control beside every test function, every class of tests and
+Lenz runs Python's tests with **pytest**, which runs `unittest` classes too, with Python's own **unittest**, or with
+**Django's** `manage.py test`. Without [a choice](#choosing-the-runner) it is pytest, unless pytest is surely not there: the
+project's Python is an environment of its own (`.venv`, conda) without pytest, and the project names pytest nowhere
+(`pytest.ini`, a `conftest.py`, its part of `pyproject.toml`, `tox.ini` or `setup.cfg`). Then it is Django's in a project with a
+`manage.py` that is Django's, else unittest. Of a Python that the whole computer shares, Lenz does not know what it has: choose
+unittest there yourself.
+
+A test file (`test_*.py`, `*_test.py`, `tests.py`) has a control beside every test function, every class of tests and
 every method in it, with `async` ones and those in `if`, `try` and `with`.
 
 - A test with **cases** (`@pytest.mark.parametrize`) counts as its cases, and the mark beside it is what they add up to.
   One with **subtests** (`subtests`, `self.subTest`) counts as one test, which fails when one of them fails.
 - A test marked `xfail` that fails counts as skipped; one that passes is what the project's settings say.
 - An inherited test shows its result at the class that inherits it, or in the base class when both are in one file.
-- **Show Test Difference** works for a failed `assert a == b` and `assertEqual`, with both values whole.
+- **Show Test Difference** works for a failed `assert a == b` (pytest) and `assertEqual`, with both values whole.
+- A `setUpClass` or `setUpModule` that fails is one failed result of its class or file, and Rerun Failed Tests runs that
+  again.
 - Results are the same with pytest-xdist's workers, which stay as the project's settings have them. [While
   debugging](debugging.md#debugpy) workers and coverage are off.
 - A test that ends the whole run (`os._exit`, a crash) counts as an error; those after it did not run.
 - A file that cannot be read or imported is one error at its line.
 
 [Create Test](README.md) proposes `tests/shop/test_cart.py` for `shop/cart.py`, where the project keeps its other
-tests, with the import and a first `test_cart`.
+tests, with the import and a first `test_cart`. For unittest and Django that is a method of a `TestCase` class.
 
 ### How a Python run starts
 
@@ -209,14 +274,27 @@ The run's folder is the nearest one above the test with a `pyproject.toml`, `man
 | One test | `python -m pytest tests/test_cart.py::TestCart::test_total` |
 | A file | `python -m pytest tests/test_cart.py` |
 | Several | the same, with each after the other |
+| One test, with unittest | `python -m unittest tests.test_cart.CartTest.test_total` |
+| One test, with Django | `python manage.py test tests.test_cart.CartTest.test_total` |
 
-Lenz adds a small plugin to the run through `PYTHONPATH` and `PYTEST_PLUGINS`, before and after what your environment sets
+unittest and Django name a test by its module. Where a folder of tests is no package (it has no `__init__.py`), Lenz adds it
+to `PYTHONPATH` and names the module alone (`test_cart.CartTest.test_total`), so that the tests find what stands beside them.
+A file there with an import such as `from .base import VALUE` keeps its folder's name, which that import needs.
+Django's tests run from the folder of the nearest `manage.py`, and an app keeps its whole name from there (`apps.shop.tests`),
+unless its `apps.py` gives it the short one.
+
+In a run whose results Lenz shows, a file that cannot be imported fails as one error and the others still run. Typed in a
+terminal, `python -m unittest` with that file's name stops at some of these errors.
+
+For pytest, Lenz adds a small plugin to the run through `PYTHONPATH` and `PYTEST_PLUGINS`, before and after what your environment sets
 there, and `LENZ_TEST_REPORT=<private file>`. As Ruby's reporter it changes neither what the run prints nor its exit
-status. A configuration that gives Python itself `-E` or `-I` runs without results beside the tests, since Python then
+status. unittest and Django have no plugins: there `PYTHONPATH` leads to a `sitecustomize.py` of Lenz's, which Python loads as
+it starts. It hands over to the project's or the system's own, if there is one, and then follows the results.
+A configuration that gives Python itself `-E` or `-I` (for unittest and Django also `-S`) runs without results beside the tests, since Python then
 does not read `PYTHONPATH`; the message says so.
 
-A `TestCase` of Django's needs pytest-django in the environment. Django's own `manage.py test` and doctests have no
-controls; a configuration of a Python script (`manage.py`, with `test` as its argument) runs the former.
+With pytest, a `TestCase` of Django's needs pytest-django in the environment. Django's `--parallel` needs the package `tblib`
+to say what failed, with Lenz or without it. Doctests have no controls.
 
 ## Java
 
@@ -259,7 +337,7 @@ Lenz runs the tests of **Vitest**, **Jest**, **Node's own runner** (`node --test
 `test`, `it`, `describe` and `suite`, with their `.only`, `.skip`, `.each` and the like, and beside Node's nested
 `t.test`. So has a file under `test/` or `tests/` that holds tests.
 
-- **Which runner** a file has follows what it imports (`vitest`, `@jest/globals`, `node:test`, `bun:test`), then its
+- **Which runner** a file has, unless you [choose one](#choosing-the-runner), follows what it imports (`vitest`, `@jest/globals`, `node:test`, `bun:test`), then its
   nearest `package.json`. In a monorepo each file runs with its own package's runner, from that package's folder.
 - A table of tests (`test.each`) counts as its rows, and the mark beside it is what they add up to. Rerun Failed Tests
   runs the rows that failed.
@@ -346,7 +424,7 @@ by the list of failures there. Benchmarks and cargo-nextest are not run.
 - Two Go files that define one test for different systems are told apart by their names (`_linux`, `_arm64`), not by a
   `//go:build` line.
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
-  to 3.14 on Linux. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
+  to 3.14 on Linux; unittest with Python 3.8 and 3.14, Django 6.1. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
   3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. JavaScript's: Vitest 3 to 5,
   Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. Other versions and native macOS are
   unverified.

@@ -1156,8 +1156,9 @@ pub struct Settings {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub declined: std::collections::BTreeSet<PathBuf>,
     /// What the user chose to run projects with, as saved: by folder (its links resolved), then by language (`ruby`, `go`,
-    /// …), `environment` with an installed version's folder or its program, or [`AUTOMATIC`]. What another version of Lenz
-    /// keeps here stays as it is.
+    /// …), `environment` with an installed version's folder or its program, or [`AUTOMATIC`], `runner` with the id of the
+    /// framework that runs its tests, or the same word, and `starts_with` with what the command of such a one begins with, by
+    /// its id. What another version of Lenz keeps here stays as it is.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub tools: Value,
 }
@@ -1170,8 +1171,18 @@ pub enum Chosen {
     At(PathBuf),
 }
 
+/// What a folder has chosen itself for a language; what is around it has no part in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tools {
+    pub environment: Option<Chosen>,
+    /// The id of a test framework, or [`AUTOMATIC`].
+    pub runner: Option<String>,
+    /// What the command of a test framework begins with, by its id.
+    pub starts_with: std::collections::BTreeMap<String, String>,
+}
+
 /// [`Chosen::Automatic`] in the settings.
-const AUTOMATIC: &str = "automatic";
+pub(crate) const AUTOMATIC: &str = "automatic";
 
 /// What the user decided about a folder's project tools: the nearest of it and the folders holding it that the user
 /// trusted or kept restricted decides; neither, it was never asked.
@@ -1320,13 +1331,41 @@ impl Settings {
 
     /// The environment chosen for `language` in the nearest folder at or above `dir` that has a choice, and that folder.
     pub fn environment(&self, language: &str, dir: &Path) -> Option<(&Path, Chosen)> {
+        let (folder, chosen) = self.nearest(language, dir, |tools| tools.get("environment"))?;
+        Some((folder, if chosen == AUTOMATIC { Chosen::Automatic } else { Chosen::At(folder.join(chosen)) }))
+    }
+
+    /// The same for the framework that runs its tests: its id, or [`AUTOMATIC`].
+    pub fn runner(&self, language: &str, dir: &Path) -> Option<(&Path, &str)> {
+        self.nearest(language, dir, |tools| tools.get("runner"))
+    }
+
+    /// The same for what the command of the framework `runner` begins with.
+    pub fn starts_with(&self, language: &str, runner: &str, dir: &Path) -> Option<(&Path, &str)> {
+        self.nearest(language, dir, |tools| tools.get("starts_with")?.get(runner))
+    }
+
+    /// The text that `of` finds among the choices for `language` in the nearest folder at or above `dir` that has it, and that
+    /// folder.
+    fn nearest<'a>(&'a self, language: &str, dir: &Path, of: impl Fn(&'a Value) -> Option<&'a Value>) -> Option<(&'a Path, &'a str)> {
         let folders = self.tools.as_object()?;
         let real = std::fs::canonicalize(dir);
         let dir = real.as_deref().unwrap_or(dir);
         let around = folders.iter().map(|(folder, languages)| (Path::new(folder), languages)).filter(|(folder, _)| folder.is_absolute() && dir.starts_with(folder));
-        let (folder, chosen) = around.filter_map(|(folder, languages)| Some((folder, languages.get(language)?.get("environment")?.as_str().filter(|e| !e.is_empty())?)))
-            .max_by_key(|(folder, _)| folder.components().count())?;
-        Some((folder, if chosen == AUTOMATIC { Chosen::Automatic } else { Chosen::At(folder.join(chosen)) }))
+        around.filter_map(|(folder, languages)| Some((folder, of(languages.get(language)?)?.as_str().filter(|e| !e.is_empty())?)))
+            .max_by_key(|(folder, _)| folder.components().count())
+    }
+
+    /// What `folder` has chosen itself for `language`.
+    pub fn own_tools(&self, language: &str, folder: &Path) -> Tools {
+        let real = std::fs::canonicalize(folder);
+        let folder = real.as_deref().unwrap_or(folder);
+        let ids = folder.to_str().and_then(|key| self.tools.get(key)?.get(language)?.get("starts_with")?.as_object());
+        Tools {
+            environment: self.environment(language, folder).filter(|(of, _)| *of == folder).map(|(_, chosen)| chosen),
+            runner: self.runner(language, folder).filter(|(of, _)| *of == folder).map(|(_, id)| id.to_owned()),
+            starts_with: ids.into_iter().flatten().filter_map(|(id, text)| Some((id.clone(), text.as_str().filter(|t| !t.is_empty())?.to_owned()))).collect(),
+        }
     }
 
     /// What the user decided about folder `real` (a canonical path): see [`Trust`].
@@ -1561,19 +1600,29 @@ pub(super) fn update_settings(
     change_settings(file, label, |settings| update(object_in(object_in(settings, "providers", "providers")?, provider_id, &format!("{provider_id} settings"))?))
 }
 
-/// Set the environment chosen for a language in a folder, for each of `edits`, or take it away (`None`).
-pub fn save_tools(file: &Path, edits: &[(PathBuf, &str, Option<Chosen>)]) -> Result<(), String> {
+/// Write what each of `edits` changes of the choices for a language in a folder: from the first to the second.
+pub fn save_tools(file: &Path, edits: &[(PathBuf, &str, Tools, Tools)]) -> Result<(), String> {
     change_settings(file, "tool", |settings| {
-        for (folder, language, chosen) in edits {
+        for (folder, language, was, now) in edits {
             let real = std::fs::canonicalize(folder);
             let folder = real.as_deref().unwrap_or(folder).to_str().ok_or("The project's folder must be valid UTF-8")?;
             let folders = object_in(settings, "tools", "tools")?;
             let languages = object_in(folders, folder, &format!("The tools of {folder}"))?;
             let tools = object_in(languages, language, &format!("The {language} tools of {folder}"))?;
-            match chosen {
-                Some(Chosen::Automatic) => { tools.insert("environment".into(), json!(AUTOMATIC)); }
-                Some(Chosen::At(path)) => { tools.insert("environment".into(), json!(path.to_str().ok_or("The chosen path must be valid UTF-8")?)); }
-                None => { tools.remove("environment"); }
+            if now.environment != was.environment {
+                let chosen = match &now.environment {
+                    Some(Chosen::At(path)) => Some(path.to_str().ok_or("The chosen path must be valid UTF-8")?),
+                    Some(Chosen::Automatic) => Some(AUTOMATIC),
+                    None => None,
+                };
+                set(tools, "environment", chosen);
+            }
+            if now.runner != was.runner { set(tools, "runner", now.runner.as_deref()) }
+            if now.starts_with != was.starts_with {
+                let all = object_in(tools, "starts_with", "starts_with")?;
+                let ids = was.starts_with.keys().chain(now.starts_with.keys());
+                for id in ids.filter(|id| was.starts_with.get(*id) != now.starts_with.get(*id)) { set(all, id, now.starts_with.get(id).map(String::as_str)) }
+                if all.is_empty() { tools.remove("starts_with"); }
             }
             // Nothing is left behind where nothing is chosen.
             if tools.is_empty() { languages.remove(*language); }
@@ -1582,6 +1631,11 @@ pub fn save_tools(file: &Path, edits: &[(PathBuf, &str, Option<Chosen>)]) -> Res
         }
         Ok(())
     })
+}
+
+/// Set `key` of `object` to `text`, or take it away.
+fn set(object: &mut serde_json::Map<String, Value>, key: &str, text: Option<&str>) {
+    match text { Some(text) => { object.insert(key.into(), json!(text)); } None => { object.remove(key); } }
 }
 
 /// The object `key` of `parent`, made when it is missing; `what` it is, for the error.
@@ -1963,6 +2017,48 @@ mod tests {
         assert_eq!(at("javascript", "/pq"), None);
     }
 
+    /// The choice of an environment alone.
+    fn on(path: &str) -> Tools { Tools { environment: Some(Chosen::At(path.into())), ..Tools::default() } }
+
+    #[test]
+    fn a_runner_and_its_beginning_count_in_the_nearest_folder_that_has_each() {
+        let s: Settings = serde_json::from_value(json!({ "tools": {
+            "/p": { "javascript": { "runner": "vitest", "starts_with": { "vitest": "pnpm vitest", "jest": "" } } },
+            "/p/web": { "javascript": { "runner": "automatic", "environment": "/n/24" } },
+            "/p/web/a": { "javascript": { "starts_with": { "jest": "npx jest" } } },
+        } })).unwrap();
+        let p = Path::new;
+        assert_eq!(s.runner("javascript", p("/p/x")), Some((p("/p"), "vitest")));
+        assert_eq!(s.runner("javascript", p("/p/web/a")), Some((p("/p/web"), "automatic")));
+        assert_eq!(s.runner("python", p("/p")), None);
+        assert_eq!(s.starts_with("javascript", "vitest", p("/p/web/a")), Some((p("/p"), "pnpm vitest")));
+        assert_eq!(s.starts_with("javascript", "jest", p("/p/web/a/x")), Some((p("/p/web/a"), "npx jest")));
+        assert_eq!(s.starts_with("javascript", "jest", p("/p")), None, "an empty one is none");
+        // What a folder has itself.
+        let own = |dir: &str| s.own_tools("javascript", p(dir));
+        assert_eq!(own("/p"), Tools { environment: None, runner: Some("vitest".into()), starts_with: [("vitest".into(), "pnpm vitest".into())].into() });
+        assert_eq!(own("/p/web"), Tools { runner: Some("automatic".into()), ..on("/n/24") });
+        assert_eq!(own("/p/web/b"), Tools::default());
+    }
+
+    #[test]
+    fn saving_one_choice_leaves_the_others_and_what_is_unknown() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("providers.json");
+        let now = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap()["tools"].clone();
+        std::fs::write(&file, json!({ "tools": { "/p": { "rust": { "runner": "nextest", "starts_with": { "nextest": "cargo nextest run", "cargo-test": "cross test" }, "later": 1 } } } }).to_string()).unwrap();
+        let was = Settings::read(&file).own_tools("rust", Path::new("/p"));
+        save_tools(&file, &[("/p".into(), "rust", was.clone(), Tools { environment: Some(Chosen::Automatic), ..was.clone() })]).unwrap();
+        assert_eq!(now(), json!({ "/p": { "rust": { "environment": "automatic", "runner": "nextest", "starts_with": { "nextest": "cargo nextest run", "cargo-test": "cross test" }, "later": 1 } } }));
+        // Only what differs is written: a runner of this Lenz, one beginning changed and one taken away.
+        let was = Settings::read(&file).own_tools("rust", Path::new("/p"));
+        save_tools(&file, &[("/p".into(), "rust", was, Tools { runner: Some("cargo-test".into()), starts_with: [("cargo-test".into(), "cargo +nightly test".into())].into(), ..Tools::default() })]).unwrap();
+        assert_eq!(now(), json!({ "/p": { "rust": { "runner": "cargo-test", "starts_with": { "cargo-test": "cargo +nightly test" }, "later": 1 } } }));
+        let was = Settings::read(&file).own_tools("rust", Path::new("/p"));
+        save_tools(&file, &[("/p".into(), "rust", was, Tools::default())]).unwrap();
+        assert_eq!(now(), json!({ "/p": { "rust": { "later": 1 } } }));
+    }
+
     #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_choice_holds_behind_a_link_and_for_an_inner_folder_opened_alone() {
@@ -1972,7 +2068,7 @@ mod tests {
         let link = d.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let file = d.path().join("providers.json");
-        save_tools(&file, &[(link.clone(), "go", Some(Chosen::At("/g/1.26.0".into())))]).unwrap();
+        save_tools(&file, &[(link.clone(), "go", Tools::default(), on("/g/1.26.0"))]).unwrap();
         let s = Settings::read(&file);
         assert_eq!(s.tools.as_object().unwrap().keys().collect::<Vec<_>>(), [real.to_str().unwrap()]);
         for dir in [real.clone(), link.clone(), link.join("web"), real.join("web")] {
@@ -1991,12 +2087,12 @@ mod tests {
         std::fs::write(&file, all.to_string()).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
         let now = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
-        save_tools(&file, &[("/p".into(), "go", Some(Chosen::Automatic)), ("/n".into(), "python", Some(Chosen::At("/v".into())))]).unwrap();
+        save_tools(&file, &[("/p".into(), "go", on("/g/1"), Tools { environment: Some(Chosen::Automatic), ..Tools::default() }), ("/n".into(), "python", Tools::default(), on("/v"))]).unwrap();
         all["tools"]["/p"]["go"]["environment"] = json!("automatic");
         all["tools"]["/n"] = json!({ "python": { "environment": "/v" } });
         assert_eq!(now(), all);
         assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
-        save_tools(&file, &[("/p".into(), "go", None), ("/p".into(), "ruby", None), ("/n".into(), "python", None)]).unwrap();
+        save_tools(&file, &[("/p".into(), "go", on("/g/1"), Tools::default()), ("/p".into(), "ruby", on("/r/3"), Tools::default()), ("/n".into(), "python", on("/v"), Tools::default())]).unwrap();
         assert_eq!(now()["tools"], json!({ "/p": { "go": { "runner": "gotestsum" } }, "/q": { "go": { "environment": "/g/2" } } }));
     }
 
@@ -2004,8 +2100,8 @@ mod tests {
     fn taking_the_last_choice_away_leaves_no_empty_entries() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("lenz-code/providers.json");
-        save_tools(&file, &[("/p".into(), "go", Some(Chosen::At("/g/1".into())))]).unwrap();
-        save_tools(&file, &[("/p".into(), "go", None), ("/p".into(), "rust", None)]).unwrap();
+        save_tools(&file, &[("/p".into(), "go", Tools::default(), on("/g/1"))]).unwrap();
+        save_tools(&file, &[("/p".into(), "go", on("/g/1"), Tools::default()), ("/p".into(), "rust", on("/r"), Tools::default())]).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), json!({}));
     }
 
@@ -2015,7 +2111,7 @@ mod tests {
         let file = d.path().join("providers.json");
         for text in ["{", "[]", r#"{"tools":[]}"#, r#"{"tools":{"/p":[]}}"#, r#"{"tools":{"/p":{"go":1}}}"#] {
             std::fs::write(&file, text).unwrap();
-            assert!(save_tools(&file, &[("/p".into(), "go", Some(Chosen::Automatic))]).is_err(), "{text}");
+            assert!(save_tools(&file, &[("/p".into(), "go", Tools::default(), on("/g/1"))]).is_err(), "{text}");
             assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
         }
     }

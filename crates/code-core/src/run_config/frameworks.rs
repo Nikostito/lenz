@@ -2,10 +2,12 @@
 //! it writes in the project's file and what command it becomes; the dialog, the choosers and both editors read it
 //! here. A new framework is a new entry with its own code.
 
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::Arc};
 
 use super::{Configuration, Debugger, environment::Environment};
 use crate::{semantics::provider::{Settings, find_executable, path_in, provider_env}, test_items::{TabTests, Test}, test_scaffold::NewTest, test_run::{Plan, Report, Selector, Target}};
+
+use lenz_content::highlight::TestStyle;
 
 /// A configuration's framework: its entry in the table.
 pub type Kind = &'static Framework;
@@ -74,6 +76,8 @@ pub struct Tests {
     pub exact: bool,
     /// Has a command write each test's result to the report's file, or says why it cannot.
     pub report: fn(&mut Plan, &Report) -> Result<(), String>,
+    /// What its command begins with, where the user may put another beginning in its place.
+    pub starts: Option<super::Starts>,
 }
 
 impl PartialEq for Framework {
@@ -209,13 +213,16 @@ pub struct Group {
     pub test_path: fn(&str) -> bool,
     /// What Create Test makes for a file of this language that is no test.
     pub new_test: Option<Made>,
-    /// What the project in a folder, inside the opened one, offers without a file of configurations.
-    pub offers: fn(&Path, &Path) -> Vec<Configuration>,
+    /// What the project in a folder, inside the opened one, offers without a file of configurations: its tests with the
+    /// framework that the settings choose for them.
+    pub offers: fn(&Path, &Path, &Settings) -> Vec<Configuration>,
     /// The configuration that runs a file (Run Current File), or why it does not run by itself; `None` for a file that is
     /// not this language's.
     pub open_file: fn(&OpenFile) -> Option<Result<Configuration, &'static str>>,
+    /// The framework of a test written in this style in the file at this path; for a language with a `runner`, the first of them.
+    pub test: fn(TestStyle, &str) -> Option<Kind>,
     /// Which of its frameworks runs a file's tests, or why none does, for a language whose files do not say it by their paths:
-    /// [`Tests::file`] is then the same for all of them.
+    /// [`Tests::file`] is then the same for all of them, and the user can choose one.
     pub runner: Option<FindRunner>,
     /// The program its frameworks run on, and whose environment they take.
     pub tool: Option<Tool>,
@@ -267,6 +274,7 @@ pub struct Source<'a> {
     pub rel: &'a str,
     pub text: &'a str,
     pub files: &'a [Arc<str>],
+    pub settings: &'a Settings,
 }
 
 /// The file open in the editor, as Run Current File asks about it.
@@ -289,17 +297,39 @@ pub struct Tool {
     pub own: Option<FindOwn>,
 }
 
-/// The framework that runs the tests of a file inside the opened folder. One of many files comes with what was found in the
-/// folders of those before it.
-pub type FindRunner = fn(&Path, &Path, Option<&mut Folders>) -> Result<Kind, &'static str>;
+/// The tests that a framework is looked for.
+pub struct Asked<'a> {
+    pub file: &'a Path,
+    /// The opened folder.
+    pub root: &'a Path,
+    /// One test of the file, by its name; else all of them.
+    pub test: Option<&'a str>,
+    /// The framework the user chose for the file's project. It runs what several can run.
+    pub chosen: Option<Kind>,
+    pub settings: &'a Settings,
+}
+
+/// The framework that runs these tests. One of many files comes with what was found in the folders of those before it.
+pub type FindRunner = fn(&Asked, Option<&mut Folders>) -> Result<Kind, &'static str>;
 
 /// The frameworks that run the tests in a folder, and whether a file's text may name another.
-pub type Folders = std::collections::HashMap<PathBuf, (Vec<Kind>, bool)>;
+pub type Folders = HashMap<PathBuf, (Vec<Kind>, bool)>;
 
 /// The interpreter that the project of a folder, inside the opened one, names for itself. It adds that one's variables.
 pub type FindOwn = fn(&Path, &Path, &Settings, &mut Vec<(String, String)>) -> Result<Option<Own>, String>;
 
 impl Group {
+    /// The frameworks that the user can choose from for its tests.
+    pub fn runners(&self) -> impl Iterator<Item = Kind> {
+        self.frameworks.iter().copied().filter(|k| self.runner.is_some() && k.tests.is_some())
+    }
+
+    /// The one chosen for the project in `dir`. One that this Lenz does not know is none.
+    pub fn chosen_runner(&self, settings: &Settings, dir: &Path) -> Option<Kind> {
+        let (_, id) = settings.runner(self.environment?.key, dir)?;
+        self.runners().find(|k| k.id == id)
+    }
+
     /// The environment its language server's settings give, which its programs run in too, in the folder `dir` of `root`.
     pub(crate) fn env(&self, settings: &Settings, root: &Path, dir: &Path) -> Env {
         let Some(tool) = &self.tool else { return Env::default() };
@@ -349,20 +379,24 @@ pub fn swept_framework(rel: &str) -> Option<Kind> {
     test_framework(rel).filter(|k| k.tests.is_some_and(|t| !(t.left_out)(rel)))
 }
 
-/// The framework that runs the tests of `file`, whose path or text says that it holds some of `kind`'s language.
-pub fn runner(kind: Kind, file: &Path, root: Option<&Path>) -> Result<Kind, &'static str> {
-    match group_of(kind).and_then(|g| g.runner) {
-        Some(find) => find(file, root.or_else(|| file.ancestors().last()).unwrap_or(file), None),
-        None => Ok(kind),
-    }
+/// The framework that runs the tests of `file`, or the one called `test` there: its path or text says that it holds some of
+/// `kind`'s language.
+pub fn runner(kind: Kind, file: &Path, root: Option<&Path>, test: Option<&str>, settings: &Settings) -> Result<Kind, &'static str> {
+    let Some((group, find)) = group_of(kind).and_then(|g| Some((g, g.runner?))) else { return Ok(kind) };
+    let root = root.or_else(|| file.ancestors().last()).unwrap_or(file);
+    find(&Asked { file, root, test, chosen: group.chosen_runner(settings, file.parent().unwrap_or(file)), settings }, None)
 }
 
-/// The same for each of `files` of the folder `root`, and why there is none for those left out.
-pub fn runners(root: &Path, files: Vec<(String, Kind)>) -> (Vec<(String, Kind)>, Option<&'static str>) {
-    let (mut folders, mut why) = (Folders::new(), None);
+/// The same for each of `files` of the folder `root`, and why there is none for those left out. The framework `of` a
+/// configuration counts in place of the chosen one.
+pub fn runners(root: &Path, files: Vec<(String, Kind)>, settings: &Settings, of: Option<Kind>) -> (Vec<(String, Kind)>, Option<&'static str>) {
+    let (mut folders, mut choices, mut why) = (Folders::new(), HashMap::<(PathBuf, &str), Option<Kind>>::new(), None);
     let found = files.into_iter().filter_map(|(rel, kind)| {
-        let Some(find) = group_of(kind).and_then(|g| g.runner) else { return Some((rel, kind)) };
-        find(&root.join(&rel), root, Some(&mut folders)).map_err(|e| why = Some(e)).ok().map(|kind| (rel, kind))
+        let Some((group, find)) = group_of(kind).and_then(|g| Some((g, g.runner?))) else { return Some((rel, kind)) };
+        let file = root.join(&rel);
+        let dir = file.parent().unwrap_or(root);
+        let chosen = of.or_else(|| *choices.entry((dir.to_path_buf(), group.name)).or_insert_with(|| group.chosen_runner(settings, dir)));
+        find(&Asked { file: &file, root, test: None, chosen, settings }, Some(&mut folders)).map_err(|e| why = Some(e)).ok().map(|kind| (rel, kind))
     }).collect();
     (found, why)
 }
@@ -399,7 +433,7 @@ pub(crate) fn same_group(a: Kind, b: Kind) -> bool {
 }
 
 /// The group `kind` is in.
-pub(super) fn group_of(kind: Kind) -> Option<&'static Group> {
+pub(crate) fn group_of(kind: Kind) -> Option<&'static Group> {
     GROUPS.iter().copied().find(|g| g.frameworks.contains(&kind))
 }
 
@@ -411,8 +445,9 @@ static OTHER: Group = Group {
     file: |_| false,
     test_path: |_| false,
     new_test: None,
-    offers: |_, _| Vec::new(),
+    offers: |_, _, _| Vec::new(),
     open_file: |_| None,
+    test: |_, _| None,
     runner: None,
     tool: None,
     environment: None,

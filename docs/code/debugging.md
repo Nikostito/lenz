@@ -118,7 +118,7 @@ configurations = ["API", "web"]
 | `go-test` | `package`, `test`, `build_args` |
 | `python` | `script` or `module`, `python_args` |
 | `django` | `host`, `port`, `python_args` |
-| `pytest` | `path`, `test`, `python_args` |
+| `pytest`, `unittest`, `django-test` | `path`, `test`, `python_args` |
 | `java` | `main_class`, `vm_args` |
 | `maven` | `goals` |
 | `gradle` | `tasks` |
@@ -140,9 +140,10 @@ save, delete or import in the dialog.
 
 Which Ruby, Go, Python, JDK, Node or Rust toolchain a project uses is shown, and chosen, at the end of the dialog's
 tree: under **Tools** each project has a row for each of its languages (`shop · Ruby`). **Run → Choose Tools for This
-Project…** opens the dialog on the open file's row. The row's one field lists the versions installed on your computer
+Project…** opens the dialog on the open file's row. The row's first field lists the versions installed on your computer
 with who installed them. Choose one, then Apply or OK. Runs, tests, Debug, the language server, formatters and linters
-of that project use it from then on. The dialog can be used for this in a project without any configuration.
+of that project use it from then on. The dialog can be used for this in a project without any configuration. The fields below
+it are for the project's tests: [which runner they have and what its command starts with](testing.md#choosing-the-runner).
 
 - **Automatic** is what Lenz does when nothing is chosen: the version that the language's part below describes. The
   field names what that is.

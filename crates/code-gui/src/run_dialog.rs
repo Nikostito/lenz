@@ -4,7 +4,7 @@
 use super::*;
 use code_core::run_config::{Icon, Kind, NAME};
 use lenz_gpui::popup::Scrolled;
-use code_core::session::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldView, MemberRow, TreeRow, first_row, menu_rows};
+use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, MemberRow, TreeRow, first_row, menu_rows};
 use lenz_content::field_edit::Cursor;
 
 /// The icon of a framework, wherever its configurations are listed.
@@ -160,7 +160,7 @@ impl ReaderView {
             (true, None) => {
                 let focus = match self.session.state().run_dialog() {
                     Some(d) if d.kind().is_some() => RunFocus::Field(NAME.key),
-                    Some(d) if d.tool().is_some() => RunFocus::Field(ENVIRONMENT),
+                    Some(d) if d.tool().is_some() => d.fields().first().map_or(RunFocus::Tree, RunFocus::of),
                     _ => RunFocus::Tree,
                 };
                 let cursor = self.run_field_cursor(focus, true);
@@ -392,9 +392,9 @@ impl ReaderView {
         self.run_focus(RunFocus::Field(NAME.key));
     }
 
-    /// Whether `focus` is on a field whose value comes from its list alone.
-    fn run_listed(&self, focus: RunFocus) -> bool {
-        self.session.state().run_dialog().is_some_and(|d| d.fields().iter().any(|f| f.input == FieldInput::Listed && RunFocus::of(f) == focus))
+    /// The field that `focus` is on, where its value comes from its list alone.
+    fn run_listed(&self, focus: RunFocus) -> Option<FieldId> {
+        self.session.state().run_dialog()?.fields().iter().find(|f| f.input == FieldInput::Listed && RunFocus::of(f) == focus).map(|f| f.id)
     }
 
     /// Move the keys to `focus`, its text selected.
@@ -464,7 +464,7 @@ impl ReaderView {
         }
         match key {
             "escape" => { self.run_dialog(DialogCommand::Press(DialogButton::Cancel), cx); return true }
-            "enter" | "space" if self.run_listed(focus) => { if !ev.is_held { self.run_dialog(DialogCommand::OpenPicker(ENVIRONMENT), cx) } return true }
+            "enter" | "space" if let Some(id) = self.run_listed(focus) => { if !ev.is_held { self.run_dialog(DialogCommand::OpenPicker(id), cx) } return true }
             "enter" if !ev.is_held => { self.run_dialog(DialogCommand::Press(DialogButton::Ok), cx); return true }
             "tab" => {
                 let order = self.run_focus_order();
@@ -719,7 +719,7 @@ impl RunDialogLayout {
                 } else if slot.view.input == FieldInput::Listed {
                     ui.text(window, cx, fx + 10.0 * k, fy, fh, &ui.fit(&slot.view.value, size, false, text_w), size, false, p.ink(p.bg).strong);
                 } else if slot.view.value.is_empty() && !focused {
-                    ui.text(window, cx, fx + 10.0 * k, fy, fh, &ui.fit(slot.view.placeholder, size, false, text_w), size, false, p.ink(p.bg).secondary);
+                    ui.text(window, cx, fx + 10.0 * k, fy, fh, &ui.fit(&slot.view.placeholder, size, false, text_w), size, false, p.ink(p.bg).secondary);
                 } else {
                     let cursor = if focused { self.cursor } else { Cursor::at(Some(0), false, &slot.view.value) };
                     lenz_gpui::field::paint(lenz_gpui::field::View { text: &slot.view.value, cursor, bounds: rect(fx + 10.0 * k, text_y, text_w, lh), char_w: self.char_w, active: focused }, window, cx, m, p);
