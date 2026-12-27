@@ -20,6 +20,17 @@ def lenz_forget(_):
     for variable in varref.all_variables:
         variable.reset_children()
 
+# It says that a program ended by a signal ended with 0. The program's tab ends as a shell says it.
+import os
+lenz_folder = os.environ.pop("LENZ_GDB_FOLDER")
+gdb.execute("unset environment LENZ_GDB_FOLDER")
+def lenz_ended(event):
+    signal = gdb.convenience_variable("_exitsignal")
+    if not hasattr(event, "exit_code") and signal is not None:
+        with open(lenz_folder + "/signal", "w") as file:
+            file.write(str(128 + int(signal)))
+
+gdb.events.exited.connect(lenz_ended)
 gdb.events.memory_changed.connect(lenz_forget)
 gdb.events.register_changed.connect(lenz_forget)
 end
@@ -34,4 +45,4 @@ if [ "$language" = rust ]; then
     fi
 fi
 # It starts programs by this shell.
-SHELL=/bin/sh exec "$gdb" "$@"
+LENZ_GDB_FOLDER=$d SHELL=/bin/sh exec "$gdb" "$@"

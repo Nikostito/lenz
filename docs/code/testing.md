@@ -440,7 +440,11 @@ beside every `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` a
   name of a Catch2 test) and reads the results from a file that the program writes.
 - A test with parameters or types counts as all of its cases.
 - **Show Test Difference** works for a failed `EXPECT_EQ` or `REQUIRE(a == b)`.
-- A program that ends in the middle of a test (a crash, `abort`) is a failure of that test.
+- A program that ends in the middle of a test (a crash, `abort`) is a failure of that test. A GoogleTest program writes its
+  results at the end, so the tests that failed before the crash are listed without their messages.
+- A run of all tests builds each program that names one of the libraries, and starts only those that contain it.
+- A run of more than 200 files, or of thousands of tests, runs all tests of the programs that have the files.
+- Catch2 2 writes its results for Lenz only, so the tab stays nearly empty.
 - A build that fails is one error at the compiler's line.
 - [Create Test](README.md) makes `cart_test.cpp` where the project keeps its tests, for the library that the others use. Add the
   file to a program in `CMakeLists.txt` yourself.
@@ -515,5 +519,5 @@ skipped until you write it.
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
   to 3.14 on Linux; unittest with Python 3.8 and 3.14, Django 6.1. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
   3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. Kotlin's: Kotlin 2.4 with JUnit 5.11, Maven 3.10 and Gradle 9.2. JavaScript's: Vitest 3 to 5,
-  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. Blood's: Blood 0.0.25. C++'s: GoogleTest 1.18, Catch2 3. Bats 1.9, 1.10, 1.13 and 1.14 with Bash 5.3; the Bash 3.2 of macOS is written for, not tried. Other versions and native macOS are
+  Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. Blood's: Blood 0.0.25. C++'s: GoogleTest 1.18, Catch2 3 and 2.13. Bats 1.9, 1.10, 1.13 and 1.14 with Bash 5.3; the Bash 3.2 of macOS is written for, not tried. Other versions and native macOS are
   unverified.

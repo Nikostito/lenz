@@ -17,6 +17,8 @@ fi
 mkfifo -m 600 "$d/go" && printf '%s' "$p" > "$d/new" && mv "$d/new" "$d/program" || exit 1
 # Lenz answers with `set -- <launcher> "$p" "$@"`, or with `exit <code>`. The shell of macOS reads no pipe with `.`.
 answer=$(cat "$d/go") && [ "$answer" ] || exit 1
+# A signal ended the program under GDB.
+[ -s "$d/signal" ] && exit "$(cat "$d/signal")"
 eval "$answer"
 # For another terminal LLDB's launcher clears the tab, and with it what Cargo said.
 case $TERM in xterm*) export TERM=screen-256color;; esac

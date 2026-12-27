@@ -67,9 +67,10 @@ fn installed(dir: &Path) -> Option<(Session, PathBuf)> {
     std::fs::create_dir(&real).unwrap();
     std::os::unix::fs::symlink(&real, &root).unwrap();
     let run = ["throw", "serve", "ask"].map(|how| format!("[[configuration]]\nname = \"{how}\"\nkind = \"cmake\"\ntarget = \"shop\"\nargs = [\"{how}\"]\nenv = {{ TOKEN = \"secret\" }}\n")).join("\n")
-        + "\n[[configuration]]\nname = \"hello\"\nkind = \"c-file\"\nfile = \"hello.c\"\nargs = [\"a b\"]\n\n[[configuration]]\nname = \"ctest\"\nkind = \"ctest\"\n";
+        + "\n[[configuration]]\nname = \"crash\"\nkind = \"c-file\"\nfile = \"crash.c\"\n\n[[configuration]]\nname = \"hello\"\nkind = \"c-file\"\nfile = \"hello.c\"\nargs = [\"a b\"]\n\n[[configuration]]\nname = \"ctest\"\nkind = \"ctest\"\n";
     let files = [(crate::run_config::FILE, run.as_str()), ("README.md", "# Shop\n"), ("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(shop CXX)\nset(CMAKE_CXX_STANDARD 20)\nfind_package(Threads REQUIRED)\nfind_package(GTest REQUIRED)\nenable_testing()\nadd_library(cart src/price.cpp)\nadd_executable(shop src/main.cpp)\ntarget_link_libraries(shop cart Threads::Threads)\nadd_executable(cart_test tests/cart_test.cpp)\ntarget_include_directories(cart_test PRIVATE src)\ntarget_link_libraries(cart_test cart GTest::gtest_main)\n"),
         ("src/main.cpp", MAIN), ("src/cart.hpp", CART), ("src/price.cpp", "#include \"cart.hpp\"\nint price(int count, int each) {\n    int sum = count * each;\n    return sum;\n}\n"),
+        ("crash.c", "#include <unistd.h>\nint main(void) {\n    int *none = 0;\n    write(1, \"soon\\n\", 5);\n    usleep(300000);\n    return *none;\n}\n"),
         ("hello.c", "#include <stdio.h>\nstruct item { const char *name; int count; };\nint main(int argc, char **argv) {\n    struct item tea = { argv[1], argc };\n    int many[3] = { 1, 2, 3 };\n    printf(\"hello %s %d\\n\", tea.name, many[2]);\n    return 0;\n}\n"),
         ("tests/cart_test.cpp", "#include <gtest/gtest.h>\n#include \"cart.hpp\"\n\nTEST(Cart, Prices) {\n    int six = price(2, 3);\n    EXPECT_EQ(six, 6);\n}\n\nTEST(Cart, Wrong) { EXPECT_EQ(price(1, 1), 2); }\n")];
     Some((project_with(&root, &files, "README.md"), root))
@@ -206,6 +207,15 @@ fn the_installed_lldb_debugs_cpp_tests() {
     debugs_tests(s, &root, d.path());
 }
 
+/// A program that crashes ends as it does without the debugger.
+fn debugs_a_crash(s: &mut Session, root: &Path) {
+    s.dispatch(Command::Launch { name: "crash".into(), debug: true });
+    slow(s, "the crash", |s| s.state().debug_headline().is_some_and(|(t, _)| t.starts_with("Paused")) && at(s, &root.join("crash.c"), 6));
+    go(s, DebugCommand::Resume);
+    slow(s, "its end", over);
+    assert!(["Exited with status 139", "SIGSEGV", "signal 11"].iter().any(|how| said(s).contains(how)), "{}", said(s));
+}
+
 /// Has the programs of `server`'s language debugged by GDB.
 pub(super) fn gdb(s: &mut Session, root: &Path, server: &str) { provider(s, root, server, "debugger_name", "gdb".into()) }
 
@@ -216,6 +226,26 @@ fn the_installed_gdb_debugs_c_and_cpp() {
     let Some((mut s, root)) = installed(d.path()) else { return };
     gdb(&mut s, &root, "cpp");
     debugs_a_program(s, &root, d.path(), &Words { name: "\"tea\"", items: "\"a b\"", thrown: "Paused on an exception" });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_ends_with_its_gdb() {
+    let d = tempfile::tempdir().unwrap();
+    let Some((mut s, root)) = installed(d.path()) else { return };
+    gdb(&mut s, &root, "cpp");
+    debugs_a_crash(&mut s, &root);
+    s.dispatch(Command::Launch { name: "serve".into(), debug: true });
+    slow(&mut s, "serving", |s| tab_text(s).contains("serving"));
+    // GDB is what started this project's program.
+    let folder = d.path().canonicalize().unwrap().to_string_lossy().into_owned();
+    let read = |pid: &str, what: &str| String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/{what}")).unwrap_or_default()).into_owned();
+    let gdb = std::fs::read_dir("/proc").unwrap().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|pid| read(pid, "cmdline").contains(&folder))
+        .filter_map(|pid| read(&pid, "status").lines().find_map(|l| l.strip_prefix("PPid:")).map(|p| p.trim().to_owned()))
+        .find(|parent| read(parent, "cmdline").contains("-i=dap")).expect("GDB's process").parse().unwrap();
+    rustix::process::kill_process(rustix::process::Pid::from_raw(gdb).unwrap(), rustix::process::Signal::KILL).unwrap();
+    slow(&mut s, "its end", over);
+    all_gone(&mut s, d.path());
 }
 
 #[cfg(target_os = "linux")]

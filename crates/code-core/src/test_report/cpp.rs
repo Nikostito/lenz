@@ -8,7 +8,7 @@ use roxmltree::Node;
 use serde_json::{Value, json};
 
 use super::{RUN_LIMIT, cargo::plain, java::{cut, lost, push}};
-use crate::run_config::cpp::tests::within;
+use crate::run_config::cpp::tests::{places, within};
 
 /// The most shown of a test's message.
 const MESSAGE: usize = 64 << 10;
@@ -44,11 +44,16 @@ pub struct CppText {
     real: Option<PathBuf>,
     /// Those with a result.
     done: HashSet<String>,
+    /// What the text said of tests whose place is not known: that one began, or passed in so many seconds.
+    apart: Vec<(String, Option<f64>)>,
 }
+
+/// The most of them.
+const APART: usize = 20_000;
 
 impl CppText {
     pub(super) fn new(tap: &CppTap) -> std::io::Result<Self> {
-        Ok(Self { out: File::options().create(true).append(true).open(&tap.file)?, real: std::fs::canonicalize(&tap.cwd).ok().filter(|real| *real != tap.cwd), tap: tap.clone(), line: Vec::new(), done: HashSet::new() })
+        Ok(Self { out: File::options().create(true).append(true).open(&tap.file)?, real: std::fs::canonicalize(&tap.cwd).ok().filter(|real| *real != tap.cwd), tap: tap.clone(), line: Vec::new(), done: HashSet::new(), apart: Vec::new() })
     }
 
     pub(super) fn read(&mut self, bytes: &[u8]) -> std::io::Result<()> {
@@ -66,27 +71,36 @@ impl CppText {
         let line = plain(line);
         let Some((word, rest)) = line.trim().strip_prefix('[').and_then(|l| l.split_once(']')) else { return Ok(()) };
         let name = rest.split([',', '(']).next().unwrap_or_default().trim();
-        let (word, Some(case)) = (word.trim(), self.tap.cases.iter().find(|c| within(name, &c.name))) else { return Ok(()) };
-        let event = match word {
-            "RUN" => json!({"event": "begin", "file": case.file, "line": case.line, "name": name}),
-            "OK" if self.done.insert(name.to_owned()) => {
-                let time = rest.rsplit_once('(').and_then(|(_, t)| t.strip_suffix(" ms)")?.parse::<f64>().ok()).unwrap_or_default();
-                json!({"event": "example", "file": case.file, "name": name, "line": case.line, "status": "passed", "duration": time / 1000.0})
-            }
+        let passed = match word.trim() {
+            "RUN" => None,
+            "OK" => Some(rest.rsplit_once('(').and_then(|(_, t)| t.strip_suffix(" ms)")?.parse::<f64>().ok()).unwrap_or_default() / 1000.0),
             _ => return Ok(()),
         };
         let mut out = Vec::new();
-        push(&mut out, &event);
+        match self.tap.cases.iter().find(|c| within(name, &c.name)) {
+            Some(case) => if passed.is_none() || self.done.insert(name.to_owned()) { push(&mut out, &said(name, case, passed)) },
+            None => if self.apart.len() < APART { self.apart.push((name.to_owned(), passed)) },
+        }
         self.out.write_all(&out)
     }
 
     pub(super) fn end(&mut self) -> std::io::Result<()> {
         let mut out = Vec::new();
-        for number in 1.. {
-            let Ok(file) = File::open(self.tap.folder.join(format!("{number}.xml"))) else { break };
+        // A program that crashed wrote none.
+        let mut numbers: Vec<u32> = std::fs::read_dir(&self.tap.folder).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".xml")?.parse().ok()).collect();
+        numbers.sort_unstable();
+        for number in numbers {
+            let Ok(file) = File::open(self.tap.folder.join(format!("{number}.xml"))) else { continue };
             let mut text = Vec::new();
             file.take(RUN_LIMIT).read_to_end(&mut text)?;
             self.file(&String::from_utf8_lossy(&text), &mut out);
+        }
+        let apart: Vec<_> = std::mem::take(&mut self.apart).into_iter().filter(|(name, _)| !self.done.contains(name)).collect();
+        if !apart.is_empty() {
+            let cases = places(&self.tap.cwd, &apart.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>());
+            for (name, passed) in &apart {
+                if let Some(case) = cases.iter().find(|c| within(name, &c.name)) { push(&mut out, &said(name, case, *passed)) }
+            }
         }
         // They are read once.
         let _ = std::fs::remove_dir_all(&self.tap.folder);
@@ -174,6 +188,14 @@ impl CppText {
         let event = json!({"event": "example", "file": self.path(&file), "name": name, "line": line, "status": status, "duration": result.and_then(|r| r.attribute("durationInSeconds")).and_then(|t| t.parse::<f64>().ok()).unwrap_or_default(),
             "message": message, "kind": expected.as_ref().map(|_| "text"), "expected": expected, "actual": actual, "backtrace": if passed { Vec::new() } else { backtrace }});
         Some((name, event))
+    }
+}
+
+/// That the test `name` of `case` began, or that it passed in so many seconds.
+fn said(name: &str, case: &CppCase, passed: Option<f64>) -> Value {
+    match passed {
+        None => json!({"event": "begin", "file": case.file, "line": case.line, "name": name}),
+        Some(time) => json!({"event": "example", "file": case.file, "name": name, "line": case.line, "status": "passed", "duration": time}),
     }
 }
 
@@ -282,6 +304,14 @@ mod tests {
         assert_eq!(all, [json!({"event": "begin", "file": "ROOT/cart_test.cpp", "line": 5, "name": "CartTest.Total"}),
             json!({"event": "example", "file": "ROOT/cart_test.cpp", "line": 5, "name": "CartTest.Total", "status": "passed", "duration": 0.12}),
             json!({"event": "begin", "file": "ROOT/cart_test.cpp", "line": 9, "name": "CartTest.Dies"})]);
+        // The programs after one that wrote no file have theirs.
+        let d = tempfile::tempdir().unwrap();
+        let tap = CppTap { file: d.path().join("run.jsonl"), folder: d.path().join("run.jsonl.d"), cwd: d.path().into(), cases: Vec::new() };
+        fresh(&tap.folder).unwrap();
+        for number in [2, 10] { std::fs::write(tap.folder.join(format!("{number}.xml")), GOOGLE.replace("Total", &format!("Total{number}"))).unwrap() }
+        CppText::new(&tap).unwrap().end().unwrap();
+        let text = std::fs::read_to_string(&tap.file).unwrap();
+        assert!(text.find("Total2").unwrap() < text.find("Total10").unwrap());
         // The file does not repeat what the text said.
         let all = run(&[("CartTest.Total", 5)], "[       OK ] CartTest.Total (0 ms)\n", &[GOOGLE]);
         assert_eq!(all.iter().filter(|e| e["name"] == "CartTest.Total").count(), 1);

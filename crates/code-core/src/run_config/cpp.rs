@@ -303,10 +303,10 @@ mod unit {
         const SMALL: &str = "*/Sizes.Small/*:Sizes.Small/*:Sizes/*.Small:*/Sizes/*.Small";
         const TITLE: &str = "\"a\\, \\[b\\] \\\"c\\\" \\*\"";
         assert_eq!(of(&[target(a.clone(), None)]), ("cmake . build  files tests/a_test.cpp".into(), Some(format!("Cart.Adds:{SMALL}:Cart.DISABLED_Old")), some("-"), "C++ Tests: tests/a_test.cpp".into()));
-        assert_eq!(of(&[target(a.clone(), one("Cart.Adds"))]), ("cmake . build  files tests/a_test.cpp".into(), some("Cart.Adds"), some("\"Cart.Adds\""), "C++ Tests: Cart.Adds".into()));
+        assert_eq!(of(&[target(a.clone(), one("Cart.Adds"))]), ("cmake . build  files tests/a_test.cpp".into(), some("Cart.Adds"), some("\"Cart.Adds\",\"Cart.Adds - *\""), "C++ Tests: Cart.Adds".into()));
         assert_eq!(of(&[target(a.clone(), Some(Selector::Class("Sizes.Small".into())))]).1, some(SMALL));
         assert_eq!(of(&[target(b.clone(), None)]).2, Some(format!("{TITLE},\"a\\, \\[b\\] \\\"c\\\" \\* - *\"")));
-        assert_eq!(of(&[target(b.clone(), one("slow"))]).2, some("\"slow\""));
+        assert_eq!(of(&[target(b.clone(), one("slow"))]).2, some("\"slow\",\"slow - *\""));
         assert_eq!(of(&[target(a.clone(), None), target(b.clone(), None)]).0, "cmake . build  files tests/a_test.cpp;tests/b_test.cpp");
         // What a macro of the project's own writes cannot be named.
         assert_eq!((of(&[target(c.clone(), None)]).1, of(&[target(a.clone(), None), target(c, None)]).1), (None, None));
@@ -314,6 +314,11 @@ mod unit {
         assert_eq!((disabled(&[target(a.clone(), one("Cart.DISABLED_Old"))]), disabled(&[target(a.clone(), None)])), (true, false));
         let Some(Tap::Cpp(tap)) = run(&[target(a.clone(), one("Cart.Adds"))]).tap else { panic!() };
         assert_eq!(tap.cases.iter().map(|c| (c.name.as_str(), c.line)).collect::<Vec<_>>(), [("Cart.Adds", 2), ("Sizes.Small", 3), ("Cart.DISABLED_Old", 4)]);
+        // More than one variable holds, or than can be read while the window waits: all that the files' programs have.
+        let many: String = (0..5000).map(|i| format!("TEST(ALongNameOfASuite, ALongName{i}) {{}}\n")).collect();
+        put(d.path(), "tests/many_test.cpp", &many);
+        assert_eq!(of(&[target(d.path().join("tests/many_test.cpp"), None)]).1, None);
+        assert_eq!(of(&vec![target(a.clone(), None); 201]).1, None);
         let e = tempfile::tempdir().unwrap();
         assert_eq!((CPP_TEST.tests.unwrap().plan)(&[target(a, None)], e.path(), &Env::default()).unwrap_err(), "Lenz runs C++ tests by CMake, and there is no CMakeLists.txt for them");
     }
@@ -349,6 +354,9 @@ mod unit {
         put(&root, "tests/cart_test.cpp", "#include <gtest/gtest.h>\nTEST(Cart, Adds) { EXPECT_EQ(1, 2); }\nclass Sizes : public ::testing::TestWithParam<int> {};\nTEST_P(Sizes, Small) { EXPECT_LT(GetParam(), 3); }\nINSTANTIATE_TEST_SUITE_P(Some, Sizes, ::testing::Values(1, 3));\ntemplate <class T> class Typed : public ::testing::Test {};\nusing Kinds = ::testing::Types<int, char>;\nTYPED_TEST_SUITE(Typed, Kinds);\nTYPED_TEST(Typed, Zero) {}\nTEST(Cart, DISABLED_Old) {}\n");
         put(&root, "tests/more_test.cpp", "#include <gtest/gtest.h>\n#include <cstdlib>\nTEST(More, Fine) {}\nTEST(More, Dies) { abort(); }\nTEST(More, Never) {}\n");
         put(&root, "tests/price_test.cpp", "#include <catch2/catch_test_macros.hpp>\n#include <catch2/catch_template_test_macros.hpp>\nTEST_CASE(\"a, [b] \\\"c\\\" *\", \"[x]\") { SECTION(\"s\") { REQUIRE(1 == 2); } }\nTEST_CASE(\"a, [b]\") {}\nTEMPLATE_TEST_CASE(\"typed\", \"\", int, char) {}\nTEST_CASE(\"slow\", \"[.]\") {}\nTEST_CASE(\"dies\", \"[.]\") { int *p = nullptr; *p = 1; }\n");
+        // What fails while CMake reads it: a later run is not held up by that.
+        let lists = std::fs::read_to_string(root.join("CMakeLists.txt")).unwrap();
+        put(&root, "CMakeLists.txt", &format!("{lists}message(FATAL_ERROR \"not yet\")\n"));
         let start = |plan: &crate::test_run::Plan| {
             let out = std::process::Command::new(&plan.program).args(&plan.args).envs(plan.env.clone()).current_dir(&plan.cwd).output().unwrap();
             (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
@@ -356,6 +364,9 @@ mod unit {
         let cache = d.path().join("cache");
         let configured = |c: Configuration| start(&plan(&c, &root, &Env::default(), &cache).unwrap());
         let text = |t: &str| Value::Text(t.into());
+        let (code, _, err) = configured(Configuration::new("x", &CMAKE).with("target", text("shop")));
+        assert!(code == Some(1) && err.contains("not yet"), "{err}");
+        put(&root, "CMakeLists.txt", &lists);
         let (code, out, err) = configured(Configuration { args: vec!["a b".into()], ..Configuration::new("x", &CMAKE).with("target", text("shop")) });
         assert!(code == Some(3) && out.ends_with("said 2 a b\n"), "{out}\n{err}");
         assert_eq!(std::fs::read_to_string(root.join("build/.gitignore")).unwrap(), "*\n");
@@ -405,6 +416,7 @@ mod unit {
         assert_eq!(run("tests/price_test.cpp", one("a, [b]")), ["a, [b] passed"]);
         assert_eq!(run("tests/price_test.cpp", one("a, [b] \"c\" *")), ["a, [b] \"c\" * failed"]);
         assert_eq!(run("tests/price_test.cpp", one("typed - int")), ["typed - int passed"]);
+        assert_eq!(run("tests/price_test.cpp", one("typed")), ["typed - char passed", "typed - int passed"]);
         assert_eq!(run("tests/price_test.cpp", one("slow")), ["slow passed"]);
         assert_eq!(run("tests/price_test.cpp", one("dies")), ["dies error"]);
         // Two files of two programs with two libraries.
@@ -412,6 +424,25 @@ mod unit {
         assert_eq!(results(two), ["Cart.Adds failed", "a, [b] passed"]);
         let chosen = Configuration::new("x", &CPP_TEST).with("target", text("cart_test")).with("test", text("Cart.*"));
         assert_eq!(results(plan(&chosen, &root, &Env::default(), &cache).unwrap()), ["Cart.Adds failed"]);
+        // A configuration names no file: a program that ends in the middle of a test says which.
+        let chosen = Configuration::new("x", &CPP_TEST).with("target", text("cart_test")).with("test", text("More.*"));
+        assert_eq!(results(plan(&chosen, &root, &Env::default(), &cache).unwrap()), ["More.Dies unfinished", "More.Fine passed"]);
+        // New programs: one with tests, one that has only heard of a library, one with Catch2 2's words. The first one ends early.
+        put(&root, "tests/extra_test.cpp", "#include <gtest/gtest.h>\nTEST(Extra, New) {}\n");
+        put(&root, "tests/tool.cpp", "#include <cstdio>\nint main() { puts(\"a tool\"); return 5; }\n");
+        let own = std::fs::read_to_string(root.join("tests/CMakeLists.txt")).unwrap();
+        put(&root, "tests/CMakeLists.txt", &format!("{own}add_executable(extra_test extra_test.cpp)\ntarget_link_libraries(extra_test GTest::gtest_main)\nadd_executable(tool tool.cpp)\ntarget_include_directories(tool PRIVATE /gtest/include)\n"));
+        let all = || results(plan(&Configuration::new("x", &CPP_TEST).with("test", text("Cart.Adds:More.Dies:Extra.*")), &root, &Env::default(), &cache).unwrap());
+        assert_eq!(all(), ["Cart.Adds unfinished", "Extra.New passed", "More.Dies unfinished"]);
+        // A program that is gone.
+        put(&root, "tests/CMakeLists.txt", &own);
+        assert_eq!(all(), ["Cart.Adds unfinished", "More.Dies unfinished"]);
+        put(&root, "tests/CMakeLists.txt", &format!("{own}add_executable(tool tool.cpp)\n"));
+        let mut tool = (CPP_TEST.tests.unwrap().plan)(&[target(root.join("tests/tool.cpp"), None)], &root, &Env::default()).unwrap();
+        (CPP_TEST.tests.unwrap().report)(&mut tool, &Report { cache: cache.clone(), file: d.path().join("tool.jsonl") }).unwrap();
+        let (code, out, err) = start(&tool);
+        assert!(code == Some(1) && !out.contains("a tool") && err.ends_with("No program of tests/tool.cpp has tests of GoogleTest or Catch2\n"), "{out}\n{err}");
+        put(&root, "tests/CMakeLists.txt", &own);
         let (code, out, _) = configured(Configuration::new("x", &CTEST));
         assert!(code != Some(0) && out.contains("0% tests passed"), "{out}");
     }

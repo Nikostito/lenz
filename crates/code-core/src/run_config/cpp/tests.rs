@@ -29,6 +29,10 @@ pub static CPP_TEST: Framework = Framework {
 /// What chooses tests of each library, as the script reads it.
 const GTEST: &str = "LENZ_GTEST";
 const CATCH: &str = "LENZ_CATCH";
+/// The most of either: Linux starts no program with a variable of 128 KiB.
+const FILTER: usize = 100_000;
+/// The most files whose tests are read for a run, which the window waits for.
+const FILES: usize = 200;
 
 static TESTS: Tests = Tests {
     file: |rel| compiled(rel) && extension(rel) != "c" && holds_tests(rel),
@@ -87,19 +91,19 @@ pub(crate) fn within(name: &str, of: &str) -> bool {
 /// The command that runs `targets`, tests of the project in `home`, in every program that has their files.
 fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String> {
     if !home.join(cmake::MANIFEST).is_file() { return Err("Lenz runs C++ tests by CMake, and there is no CMakeLists.txt for them".into()) }
-    let (mut files, mut cases, mut google, mut catch, mut whole) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false);
+    let (mut files, mut cases, mut google, mut catch, mut whole) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), targets.len() > FILES);
     for target in targets {
         let rel = target.file.strip_prefix(home).unwrap_or(&target.file).to_string_lossy().into_owned();
-        let own = if files.contains(&rel) { Vec::new() } else { file_tests(&target.file) };
+        let own = if whole || files.contains(&rel) { Vec::new() } else { file_tests(&target.file) };
         match &target.selector {
-            Some(Selector::Method(name) | Selector::Example(name)) => { google.push(name.clone()); catch.push(quoted(name)) }
+            Some(Selector::Method(name) | Selector::Example(name)) => { google.push(name.clone()); catch.extend(titled(name)) }
             Some(Selector::Class(name)) => google.extend(several(name)),
             _ if own.is_empty() => whole = true,
             _ => for (style, case, alone) in &own {
                 match (style, alone) {
                     (TestStyle::GoogleTest, true) => google.push(case.name.clone()),
                     (TestStyle::GoogleTest, false) => google.extend(several(&case.name)),
-                    (_, true) => catch.extend([quoted(&case.name), format!("\"{} - *\"", escaped(&case.name))]),
+                    (_, true) => catch.extend(titled(&case.name)),
                     // It runs only when it is asked for.
                     _ => {}
                 }
@@ -108,8 +112,8 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
         cases.extend(own.into_iter().map(|(_, case, _)| case));
         if !files.contains(&rel) { files.push(rel) }
     }
-    // A file whose tests only a macro of the project's knows is run with all that its program has.
-    if whole { google.clear(); catch.clear() }
+    // A file whose tests only a macro of the project's knows is run with all that its program has, as are too many tests to name.
+    if whole || [&google, &catch].iter().any(|all| all.iter().map(|n| n.len() + 1).sum::<usize>() > FILTER) { google.clear(); catch.clear() }
     let what = match targets {
         [Target { selector: Some(Selector::Method(name) | Selector::Example(name) | Selector::Class(name)), .. }] => name.clone(),
         [_] => files.first().cloned().unwrap_or_default(),
@@ -130,6 +134,17 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     Ok(Plan { cwd: home.to_path_buf(), program: SHELL.into(), args, env: vars, label: format!("{}: {what}", CPP_TEST.label), from: GROUP.from(env), tap, build: None, start: None, own: 0, jvm: None, debugged: Vec::new(), imports: Vec::new(), under: None })
 }
 
+/// The tests that `names`, of a run that asked for no file, are in the project in `home`.
+pub(crate) fn places(home: &Path, names: &[&str]) -> Vec<CppCase> {
+    let files = ignore::WalkBuilder::new(home).build().flatten().map(|e| e.into_path());
+    let mut found: Vec<CppCase> = Vec::new();
+    for file in files.filter(|f| f.strip_prefix(home).is_ok_and(|rel| holds_tests(&rel.to_string_lossy())) && f.is_file()).take(FILES * 10) {
+        if names.iter().all(|n| found.iter().any(|c| within(n, &c.name))) { break }
+        found.extend(file_tests(&file).into_iter().map(|(_, case, _)| case).filter(|c| names.iter().any(|n| within(n, &c.name))));
+    }
+    found
+}
+
 /// The tests that a file holds itself, each with its library and whether it has one name.
 fn file_tests(file: &Path) -> Vec<(TestStyle, CppCase, bool)> {
     let text = std::fs::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -143,8 +158,8 @@ fn several(name: &str) -> Vec<String> {
     vec![format!("*/{suite}.{test}/*"), format!("{suite}.{test}/*"), format!("{suite}/*.{test}"), format!("*/{suite}/*.{test}")]
 }
 
-/// A title as Catch2 reads one of its own.
-fn quoted(title: &str) -> String { format!("\"{}\"", escaped(title)) }
+/// Catch2's words for a test, also where it runs once for each of several types (`typed - int`).
+fn titled(title: &str) -> [String; 2] { let title = escaped(title); [format!("\"{title}\""), format!("\"{title} - *\"")] }
 
 fn escaped(title: &str) -> String {
     title.chars().flat_map(|c| [matches!(c, '\\' | ',' | '[' | ']' | '"' | '*').then_some('\\'), Some(c)]).flatten().collect()

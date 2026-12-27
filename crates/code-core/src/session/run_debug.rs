@@ -1390,8 +1390,8 @@ impl Session {
         // What started the stopped program would go on with its next one, as Cargo with the documentation's tests.
         if d.stopping && matches!(d.with.way, Way::Held { .. }) && let Some((tab, _)) = d.program { self.stop_terminal(tab) }
         let Some(d) = self.state.session_mut(id) else { return Effect::default() };
-        // The program was the debugger's: its tab does not know how it ended.
-        if let (Some(code), Some(folder)) = (d.debugger.exit_code(), folder.filter(|f| f.join("args").exists())) { held::finish(folder, code, d.cancel.clone()) }
+        // The program was the debugger's: its tab does not know how it ended. A debugger that was killed does not say it either.
+        if let Some(folder) = folder.filter(|f| f.join("args").exists()) { held::finish(folder, d.debugger.exit_code().unwrap_or(1), d.cancel.clone()) }
         if d.with.adapter.terminal && d.connection.take().is_some() && let (Some(why), Some((tab, _))) = (d.debugger.failure(), d.program) {
             self.state.messages.push(why.to_owned());
             self.stop_terminal(tab);

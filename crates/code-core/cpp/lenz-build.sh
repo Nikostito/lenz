@@ -48,7 +48,8 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
     # Without a kind of build a program would have nothing for a debugger.
     options="-DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON${options:+ $options}"
     configure
-elif [ "$options" ] || [ ! -f "$query/codemodel-v2" ]; then
+elif [ "$options" ] || [ ! -f "$query/codemodel-v2" ] || ! ls "$build"/.cmake/api/v1/reply/index-*.json > /dev/null 2>&1; then
+    # Without an answer to the query CMake came to no end the last time.
     configure
 fi
 # Else `make` builds one file after another.
@@ -74,12 +75,17 @@ target) fail "The project has no program $wanted";;
 files) fail "No program of the project is built from $wanted: add it to one in CMakeLists.txt";;
 *) fail "No program of the project is linked with GoogleTest or Catch2";;
 esac
-configuration=$(sed -n 1p "$out")
-targets=$(sed 1d "$out" | cut -d ' ' -f 1)
-say "cmake --build $build${configuration:+ --config $configuration} --target" $targets
-cmake --build "$build" ${configuration:+--config "$configuration"} --target $targets || exit
-# The build may have moved them: CMake configures again by itself.
-find || exit 1
+targets() { sed 1d "$out" | cut -d ' ' -f 1; }
+while :; do
+    configuration=$(sed -n 1p "$out") targets=$(targets) failed=0
+    say "cmake --build $build${configuration:+ --config $configuration} --target" $targets
+    cmake --build "$build" ${configuration:+--config "$configuration"} --target $targets || failed=$?
+    # CMake configures again by itself in a build: programs may have come, gone or moved.
+    find || exit $((failed ? failed : 1))
+    [ "$(targets)" = "$targets" ] || continue
+    [ "$failed" -eq 0 ] || exit "$failed"
+    break
+done
 programs=$(sed '1d; s/^[^ ]* //' "$out")
 if [ "$runner" ]; then
     kind=${configuration:-$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=//p' "$build/CMakeCache.txt")}
@@ -96,13 +102,27 @@ if [ ! "$results" ] && [ "$what" != tests ]; then
     start "$programs" "$@"
 fi
 
+# Only those that have one of the libraries in them: another is a program of the project's own, which would just start.
+if [ "$what" != target ]; then
+    programs=$(printf '%s\n' "$programs" | while IFS= read -r program; do
+        grep -q -a -e _ZN5Catch -e _ZN7testing -e 'Google Test' "$program" && printf '%s\n' "$program"
+    done)
+    of=$wanted; [ "$what" = tests ] && of="the project"
+    [ "$programs" ] || fail "No program of $of has tests of GoogleTest or Catch2"
+fi
+
 # Each library's own way to choose tests and to write their results.
 tests() {
     program=$1 number=$2; shift 2
     if grep -q -a -e _ZN5Catch "$program"; then
         # The words are Catch2's own names of tests.
         [ "$catch" ] && set -- "$catch" "$@"
-        [ "$results" ] && set -- --reporter console --reporter "xml::out=$results/$number.xml" "$@"
+        if [ ! "$results" ]; then :
+        # Catch2 2 has one reporter at a time.
+        elif grep -q -a -e _ZN5Catch5clara "$program"; then
+            echo "Catch2 2 writes its results for Lenz only: they are in the list of tests"
+            set -- --reporter xml --out "$results/$number.xml" "$@"
+        else set -- --reporter console --reporter "xml::out=$results/$number.xml" "$@"; fi
     else
         [ "$gtest" ] && set -- "--gtest_filter=$gtest" "$@"
         [ "$results" ] && set -- "--gtest_output=xml:$results/$number.xml" "$@"
