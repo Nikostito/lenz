@@ -205,6 +205,7 @@ mod tests {
         assert_eq!(framework(TestStyle::Java, "src/test/java/StoreTest.java"), Some(&JUNIT));
         assert_eq!(framework(TestStyle::Script, "web/a.test.ts"), Some(&VITEST));
         assert_eq!(framework(TestStyle::Rust, "src/lib.rs"), Some(&CARGO_TEST));
+        assert_eq!(framework(TestStyle::Bats, "test/store.bats"), Some(&crate::run_config::shell::BATS));
     }
 
     #[test]

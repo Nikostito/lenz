@@ -82,7 +82,7 @@ A test that begins and never ends counts as an error, so write `begin` where the
 get these lines. Take the first one that the tool allows:
 
 1. **A reporter that the run loads.** Best: it has each test's place, both values of a comparison and every line as it
-   happens. pytest, RSpec, Minitest, Vitest, Jest and Node take one from a variable or an option. unittest has no such way, so
+   happens. pytest, RSpec, Minitest, Vitest, Jest, Node and Bats take one from a variable or an option. unittest has no such way, so
    `sitecustomize.py` loads `lenz_unittest.py` as Python starts.
 2. **The text it prints.** Go and Rust: `Plan.tap` names the reader, which gets the run's own output. Take care that a line which a test
    prints cannot pass for a result.

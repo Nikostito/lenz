@@ -55,6 +55,7 @@ mod json;
 mod xml;
 mod yaml_erb;
 mod cpp_tests;
+mod bats_tests;
 mod go_tests;
 mod java_tests;
 mod kotlin_tests;
@@ -280,7 +281,7 @@ fn by_extension(name: &str) -> Option<Language> {
         "rb" | "rake" | "gemspec" | "ru" => Ruby,
         "php" | "phtml" => Php,
         "lua" => Lua,
-        "sh" | "bash" | "zsh" | "ksh" => Bash,
+        "sh" | "bash" | "zsh" | "ksh" | "bats" => Bash,
         "js" | "mjs" | "cjs" | "jsx" => JavaScript,
         "ts" | "mts" | "cts" => TypeScript,
         "tsx" => Tsx,
@@ -309,7 +310,7 @@ fn by_shebang(first_line: &str) -> Option<Language> {
     }
     Some(match program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.') {
         "python" | "pypy" => Python,
-        "bash" | "sh" | "zsh" | "ksh" | "dash" | "ash" => Bash,
+        "bash" | "sh" | "zsh" | "ksh" | "dash" | "ash" | "bats" => Bash,
         "node" | "nodejs" => JavaScript,
         "ruby" => Ruby,
         "php" => Php,
@@ -693,6 +694,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
         Language::Java if want.tests => Some(java_tests::find(text, &syntax.tree, current)?),
         Language::Kotlin if want.tests => Some(kotlin_tests::find(text, &syntax.tree, current)?),
         Language::Blood if want.tests => Some(blood_tests::find(text, &syntax.tree, current)?),
+        Language::Bash if want.tests => Some(bats_tests::find(text)),
         Language::Rust if want.tests => Some(rust_tests::find(text, &syntax.tree, current)?),
         Language::Cpp if want.tests => Some(cpp_tests::find(text, &syntax.tree, current)?),
         Language::JavaScript | Language::TypeScript | Language::Tsx if want.tests => Some(js_tests::find(text, &syntax.tree, current)?),
@@ -1308,7 +1310,7 @@ struct Tags {
 /// Whether [`declarations_while`] supports `lang`.
 /// Whether a parse can list runnable tests ([`Want::tests`]): for the languages whose tests Lenz runs.
 pub fn has_tests(lang: Language) -> bool {
-    matches!(lang, Language::Ruby | Language::Go | Language::Rust | Language::Cpp | Language::Blood | Language::Python | Language::Java | Language::Kotlin | Language::JavaScript | Language::TypeScript | Language::Tsx)
+    matches!(lang, Language::Ruby | Language::Go | Language::Rust | Language::Cpp | Language::Blood | Language::Python | Language::Java | Language::Kotlin | Language::Bash | Language::JavaScript | Language::TypeScript | Language::Tsx)
 }
 
 /// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.

@@ -6,7 +6,7 @@ use crate::{actions::CommandGroup, navigation::Scope, session::{Choice, DebugCom
 use serde_json::json;
 
 /// The words that name each language's own tools. ("Go" alone is also an English word.)
-const WORDS: [(&str, &[&str]); 8] = [
+const WORDS: [(&str, &[&str]); 9] = [
     ("Ruby", &["Ruby", "Rails", "RSpec", "Minitest", "gem", "Rake", "Bundler", "rdbg", ".rb"]),
     ("Go", &["Go program", "Go file", "Go test", "go test", "go run", "go.mod", "Delve", "dlv", "oroutine", ".go"]),
     ("Python", &["Python", "python", "pytest", "Django", "debugpy", "pip", ".py"]),
@@ -15,6 +15,7 @@ const WORDS: [(&str, &[&str]); 8] = [
     ("Rust", &["Rust", "rust", "Cargo", "cargo", "LLDB", "lldb", ".rs"]),
     ("C, C++", &["C++", "CMake", "cmake", "ctest", "CTest", "GoogleTest", "Catch2", "LLDB", "lldb", ".cpp"]),
     ("Blood", &["Blood", "blood"]),
+    ("Shell", &["Bats", "bats", "Shell script", "shell script"]),
 ];
 
 /// Whether `text` has `word`, which is part of another word in some: `Java` in `JavaScript`, `Bun` in `Bundler`, `go test` in

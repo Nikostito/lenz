@@ -42,6 +42,8 @@ mod cpp_debug;
 #[cfg(target_os = "linux")]
 mod rust_debug;
 mod rust_tests;
+#[cfg(unix)]
+mod shell_tests;
 mod json;
 mod projects;
 mod yaml_erb;

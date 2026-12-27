@@ -16,6 +16,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB or GDB |
 | [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB or GDB |
 | [Blood](#blood) | Programs (`blood run`), tests (`blood test`) | [`blood test`](testing.md#blood) | LLDB, for programs |
+| [Shell scripts](#shell-scripts) | Scripts for bash, sh, zsh, dash and ksh, tests (Bats) | [Bats](testing.md#shell-scripts) | none |
 | Any other | **Command**: any program with its arguments | not yet | not yet |
 
 Linux and macOS (the program runs in a terminal tab); native macOS is unverified.
@@ -973,3 +974,32 @@ arguments is left out, since a release build has little to step through.
 - A program is debugged as a part of its package. A file outside a package only runs.
 
 Tested on Linux with Blood 0.0.25 and LLDB 23. Native macOS is unverified. On Windows Blood writes no lines for a debugger.
+
+## Shell scripts
+
+Lenz runs shell scripts and does not debug them. **Run Current File** runs a script: a file that ends with `.sh`, `.bash`, `.zsh` or `.ksh`,
+or any whose first line names a shell (`#!/usr/bin/env bash`). Lenz does not list a project's scripts by itself; a **Shell script**
+configuration keeps one, with its Script, Arguments, Environment variables, Shell, Shell options and Working directory:
+
+```toml
+[[configuration]]
+name = "Deploy"
+kind = "shell"
+script = "bin/deploy.sh"
+args = ["staging"]
+shell_args = ["-x"]              # after what the script's first line says
+shell = "bash"                   # instead of that line
+
+[[configuration]]
+name = "Cart tests"
+kind = "bats"
+path = "test"                    # a file or a folder
+test = "adds two prices"         # every test when it is left out
+```
+
+- Without a Shell, the script's `#!` line decides, with its own options. A script without one runs with `bash`, and `.zsh` and `.ksh`
+  files with their shells. The script need not be executable.
+- It runs in the opened folder, with the tools [chosen](#choosing-the-tools) for the project's first language: a script of a Node
+  project gets its Node.
+- [Bats tests](testing.md#shell-scripts) have their own buttons.
+- A script that starts a Ruby server can be debugged as a **Command**, as before.

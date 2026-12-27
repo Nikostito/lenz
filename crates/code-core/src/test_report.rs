@@ -4,7 +4,7 @@
 //! appends one JSON object per line to that file: a start event, one event per example (where it is defined, its
 //! status and, when two values differed, both of them ready to diff) and a finish event. It is inert without
 //! `LENZ_TEST_REPORT`, requires no gem, and never changes the run's output or exit status; see the reporter itself.
-//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`, unittest and Django through a `sitecustomize`; Vitest, Jest and Node's own runner are given theirs by an option.
+//! pytest loads its own through `PYTHONPATH` and `PYTEST_PLUGINS`, unittest and Django through a `sitecustomize`; Vitest, Jest, Node's own runner and Bats are given theirs by an option.
 //! These also say when a test begins.
 
 use std::fs::File;
@@ -16,6 +16,8 @@ use serde::Deserialize;
 use crate::test_results::Extent;
 
 mod blood;
+#[cfg(all(test, unix))]
+mod bats;
 mod bun;
 pub(crate) mod cpp;
 pub(crate) mod cargo;
@@ -112,6 +114,8 @@ pub(crate) const RUBY: (&str, &str) = ("lenz_test_reporter.rb", include_str!("te
 pub(crate) const PYTEST: (&str, &str) = ("lenz_pytest.py", concat!(include_str!("test_report/lenz_python.py"), include_str!("test_report/lenz_pytest.py")));
 pub(crate) const UNITTEST: (&str, &str) = ("lenz_unittest.py", concat!(include_str!("test_report/lenz_python.py"), include_str!("test_report/lenz_unittest.py")));
 pub(crate) const SITE: (&str, &str) = ("sitecustomize.py", include_str!("test_report/sitecustomize.py"));
+/// Bats' formatter, a program of its own.
+pub(crate) const BATS: (&str, &str) = ("lenz_bats.sh", include_str!("test_report/lenz_bats.sh"));
 /// Those of Vitest, Jest and Node's own runner, each after what all of them use.
 pub(crate) const VITEST: (&str, &str) = ("lenz_vitest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_vitest.cjs")));
 pub(crate) const JEST: (&str, &str) = ("lenz_jest.cjs", concat!(include_str!("test_report/lenz_js.cjs"), include_str!("test_report/lenz_jest.cjs")));

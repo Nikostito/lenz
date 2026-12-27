@@ -151,14 +151,14 @@ names the declaration the caret is in, not a name the caret is on: a call is not
 active file's test, or from a test the file it tests, found by name in the project: `user.rb` ↔ `user_spec.rb` or
 `user_test.rb`, `mod.py` ↔ `test_mod.py` or `mod_test.py`, `Box.java` ↔ `BoxTest.java` (Kotlin, Scala, PHP, C#, Swift,
 Groovy alike, also `Tests` and `Spec`), `a.ts` ↔ `a.test.ts` or `a.spec.ts` (any of the JavaScript and TypeScript
-extensions), `x.go` ↔ `x_test.go`, `lib.ex` ↔ `lib_test.exs`. Among several, the one whose folders match best wins, with
+extensions), `x.go` ↔ `x_test.go`, `a.sh` ↔ `a.bats`, `lib.ex` ↔ `lib_test.exs`. Among several, the one whose folders match best wins, with
 `app`, `lib`, `src`, `spec`, `test`, `tests`, `__tests__`, `main` and `java` left out of the comparison
 (`app/models/user.rb` ↔ `spec/models/user_spec.rb`, not `spec/requests/user_spec.rb`). A Rails controller also finds
 its request or integration test, which is named for the resource (`app/controllers/admin/users_controller.rb` ↔
 `spec/requests/admin/users_spec.rb`, in the same namespace only), and Minitest's gem-style `test/test_parser.rb` counts.
 When several match equally well, the first by path opens and the status names the others; without one it says what it
 looked for. It needs the file's project folder open; files the project's ignore rules leave out are not found.
-**Create Test** (Navigate, or the command menu) asks where to write a Ruby, Go, Python, Java, Kotlin, JavaScript, TypeScript, C or C++ file's missing test ([Rust's](testing.md#rust) and [Blood's](testing.md#blood) go into the file), proposing for Ruby
+**Create Test** (Navigate, or the command menu) asks where to write a Ruby, Go, Python, Java, Kotlin, JavaScript, TypeScript, C, C++ or shell file's missing test ([Rust's](testing.md#rust) and [Blood's](testing.md#blood) go into the file), proposing for Ruby
 the path Rails' and RSpec's generators would use; Enter writes it there and opens it, Escape writes nothing. The proposal is
 RSpec when the project has `spec/` (`spec/models/admin/user_profile_spec.rb` with `require "rails_helper"` and
 `RSpec.describe Admin::UserProfile`; a controller gets a request spec), otherwise Minitest
@@ -169,7 +169,7 @@ when the test exists, or a file is already at the edited path, the dialog says s
 must stay inside the project and end in `.rb`. For Go it is `cart_test.go` beside `cart.go`, with a first `TestCart`; for Python `tests/shop/test_cart.py` for
 `shop/cart.py`, or beside it where the project keeps its tests there, with a first `test_cart`; for Java `src/test/java/shop/CartTest.java` for
 `src/main/java/shop/Cart.java`, and for Kotlin the same with `kotlin` and `.kt`; for JavaScript and TypeScript `cart.test.ts` beside `cart.ts`, or in the folder and with
-the ending that the project's other tests have; for C and C++ `cart_test.cpp`, where the project's other tests are. Rust keeps its tests in the file itself: Create Test asks for no path and writes a first
+the ending that the project's other tests have; for C and C++ `cart_test.cpp`, where the project's other tests are. For a shell script it is `test/cart.bats`. Rust keeps its tests in the file itself: Create Test asks for no path and writes a first
 `#[test]` into the open file's module `tests`, unsaved, and one Undo takes it back. For Blood it is a `test` at the end of the file.
 
 **Keymap…** lists each command with its chords, the preset origin of each override and any binding an override
