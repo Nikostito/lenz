@@ -9,12 +9,12 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | --- | --- | --- | --- |
 | [Ruby](#ruby) | Rails server and console, Rake, Ruby scripts, RSpec, Minitest | [RSpec, Minitest](testing.md) | the `debug` gem |
 | [Go](#go) | Programs (`go run`), tests (`go test`) | [`go test`](testing.md#go) | Delve |
-| [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
-| [Java](#java) | Main classes and Spring Boot applications, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
+| [Python](#python) | Scripts and modules, Django's server, tests (pytest, unittest, Django's) | [pytest, unittest, Django's](testing.md#python) | debugpy |
+| [Java](#java) | Main classes and Spring Boot applications, single files, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
 | [Kotlin](#kotlin) | Main functions and Spring Boot applications, with Java's Maven, Gradle and JUnit | [Maven's and Gradle's](testing.md#kotlin) | java-debug, as Java |
 | [JavaScript, TypeScript](#javascript-and-typescript) | Scripts of `package.json`, files with Node or Bun, tests (Vitest, Jest, Node's, Bun's) | [Vitest, Jest, Node's and Bun's](testing.md#javascript-and-typescript) | js-debug; Bun's own |
-| [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB or GDB |
-| [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB or GDB |
+| [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB; [GDB](#lldb-or-gdb) on Linux |
+| [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB; [GDB](#lldb-or-gdb) on Linux |
 | [Blood](#blood) | Programs (`blood run`), tests (`blood test`) | [`blood test`](testing.md#blood) | LLDB, for programs |
 | [Shell scripts](#shell-scripts) | Scripts for bash, sh, zsh, dash and ksh, tests (Bats) | [Bats](testing.md#shell-scripts) | none |
 | [Rattle](#rattle) | Programs (`bazel run`), tests (`bazel test`) | [`rattle_test`](testing.md#rattle) | none ([why](#rattle)) |

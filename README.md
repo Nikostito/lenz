@@ -80,15 +80,18 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   Dependency definitions reveal a lazy **Libraries** section for browsing their source files.
   F2 offers [project-scoped LSP settings](docs/code/providers.md#project-language-server-settings),
   including a reversible Ruby tooling-gem exclusion toggle and a reset to inherited settings.
-- **Run and debug** from [Run Configurations](docs/code/debugging.md): any command, and the programs and tests of
-  Ruby, Go, Python, Java and Kotlin (Maven and Gradle), JavaScript and TypeScript (Node and Bun), Rust, Blood, Rattle, C and C++ (CMake), and shell scripts, for each project in the opened folder (a Rails app's server and console, a Go module's programs,
-  a Django project's server, a Spring Boot application, a package's `dev` script, a Cargo workspace's binaries and a CMake project's programs are found by themselves). All but Rattle and the shell scripts debug with breakpoints with conditions, logpoints and hit counts, stepping, threads, the call stack, variables,
-  watches, evaluation, and values on hover and beside the lines, for Ruby also when attaching to a server started
-  elsewhere (`bin/dev`), in both the desktop and the terminal editor. For each project you can
-  [choose the installed version](docs/code/debugging.md#choosing-the-tools) of its language (mise, asdf, rbenv, nvm, fnm, Volta, SDKMAN, rustup, conda,
-  Poetry and more); runs, tests, Debug and the language server then use it. You can also
-  [choose what runs its tests](docs/code/testing.md#choosing-the-runner) (pytest, unittest or Django; Vitest, Jest, Node or Bun)
-  and what that command starts with (`uv run pytest`).
+- **Run and debug** from [Run Configurations](docs/code/debugging.md), in both the desktop and the terminal editor: any
+  command, and the programs and tests of Ruby, Go, Python, Java and Kotlin (Maven, Gradle), JavaScript and TypeScript
+  (Node, Bun), Rust, C and C++ (CMake), Blood, Rattle and shell scripts. Each project in the opened folder has its own: a
+  Rails server, a Go module's programs, a package's `dev` script or a CMake target is found by itself. All but Rattle and
+  shell scripts debug: breakpoints with conditions, log messages and hit counts, stepping, threads, the call stack,
+  variables, watches, evaluation, and values on hover and beside the lines. For Ruby the debugger also attaches to a
+  server started elsewhere (`bin/dev`).
+- **Choose the tools** of each project: [the installed version](docs/code/debugging.md#choosing-the-tools) of its language
+  (from mise, asdf, rbenv, nvm, SDKMAN, rustup, conda, Poetry and more), which its programs, tests, debugger and language
+  server then use; [what runs its tests](docs/code/testing.md#choosing-the-runner) (pytest, unittest or Django; Vitest, Jest,
+  Node or Bun) and what that command starts with (`uv run pytest`); and for Rust, C and C++ on Linux,
+  [LLDB or GDB](docs/code/debugging.md#lldb-or-gdb).
 - **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.
   **Rename Symbol…** uses the language server and the same preview before applying changes. See the
   [replacement and rename guide](docs/code/README.md#project-replacement-and-symbol-rename) and
@@ -518,6 +521,12 @@ a desktop frame takes **0.40 ms** against 0.20 ms, a terminal frame **0.24 ms** 
 **0.4 ms** more. A canvas adds **0.03 ms** to a desktop frame and a map of 40 stops **0.3 ms**. An agent's own memory is its own, as in any
 terminal. See the
 [notebook](docs/optimization-notebook.md#what-the-ai-features-cost--2026-12-20).
+
+Running and debugging takes nothing until you first choose Run or Debug. Each language was measured against the build before
+it: opening a project, typing, saving and memory with ten tabs stay within the spread between runs, except 5–10 MiB more in a
+40,000-file Go folder with test files open. The newest languages (C, C++, Kotlin, Blood, Rattle and shell scripts) add
+**3.2 MB** to the desktop program and **4.1 MB** to the terminal one. See the
+[notebook](docs/optimization-notebook.md#running-and-debugging-in-eleven-languages--2026-12-27).
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs

@@ -1,7 +1,9 @@
 # Running tests
 
-Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
-[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), [C++'s](#c-and-c), [Blood's](#blood), [Rattle's](#rattle), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
+Lenz Code runs Ruby's RSpec and Minitest tests, [Go's](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
+[JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), [C++'s](#c-and-c), [Blood's](#blood),
+[Rattle's](#rattle), and shell scripts' with [Bats](#shell-scripts) from the editor, in both the desktop and the terminal
+editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
 
