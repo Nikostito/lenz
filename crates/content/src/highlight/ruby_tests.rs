@@ -23,7 +23,7 @@ pub enum TestStyle {
     Go,
     /// A Python test function or class as pytest names it in its file (`TestCart::test_total`).
     Python,
-    /// A Java test method or class, from the file's own class on (`CartTest.Empty.costsNothing`).
+    /// A Java or Kotlin test method or class, from the outermost class on (`CartTest.Empty.costsNothing`).
     Java,
     /// A JavaScript or TypeScript test or suite by its titles, joined by [`super::JS_APART`] (`Cart › adds prices`).
     Script,
@@ -57,7 +57,7 @@ pub struct TestItem {
     pub name: String,
     /// A unit test's method name, for runners that select tests by name (`test "a b"` is `test_a_b`); `None` for
     /// groups, spec-style examples, and `test` blocks named with interpolation. A Rust test's function, unless it runs once
-    /// for each of several values; so for GoogleTest's. None for a Catch2 test that runs only when it is asked for.
+    /// for each of several values; so for GoogleTest's. None for a Catch2 test that runs only when it is asked for. How the compiled name of a Kotlin `internal` function begins (`hidden$`).
     pub method: Option<String>,
     /// The innermost enclosing group's index in [`TestItems::items`].
     pub parent: Option<u32>,

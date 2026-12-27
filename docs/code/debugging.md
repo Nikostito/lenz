@@ -11,6 +11,7 @@ folder. Nothing of this runs, or takes memory, until you first choose Run or Deb
 | [Go](#go) | Programs (`go run`), tests (`go test`) | [`go test`](testing.md#go) | Delve |
 | [Python](#python) | Scripts and modules, Django's server, tests (pytest) | [pytest](testing.md#python) | debugpy |
 | [Java](#java) | Main classes and Spring Boot applications, Maven goals, Gradle tasks, tests (JUnit, TestNG) | [Maven's and Gradle's](testing.md#java) | java-debug, in Eclipse JDT LS |
+| [Kotlin](#kotlin) | Main functions and Spring Boot applications, with Java's Maven, Gradle and JUnit | [Maven's and Gradle's](testing.md#kotlin) | java-debug, as Java |
 | [JavaScript, TypeScript](#javascript-and-typescript) | Scripts of `package.json`, files with Node or Bun, tests (Vitest, Jest, Node's, Bun's) | [Vitest, Jest, Node's and Bun's](testing.md#javascript-and-typescript) | js-debug; Bun's own |
 | [Rust](#rust) | Binaries and examples (`cargo run`), tests (`cargo test`) | [`cargo test`](testing.md#rust) | LLDB or GDB |
 | [C, C++](#c-and-c) | CMake targets, tests (GoogleTest, Catch2, CTest), one file, any program with its build command | [GoogleTest, Catch2](testing.md#c-and-c) | LLDB or GDB |
@@ -63,7 +64,7 @@ The tree ends with the project's [**Tools**](#choosing-the-tools): which Ruby, N
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
 `Gemfile`, `gems.rb` or `bin/rails` for Ruby, a `go.mod` for Go, a `pyproject.toml`, `manage.py`, `requirements.txt` or
-the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java, a `package.json` for JavaScript, a `Cargo.toml` for Rust, a `CMakeLists.txt` for C and C++), in the project's file list, so ignored
+the like for Python, a `pom.xml`, `build.gradle` or `settings.gradle` for Java and Kotlin, a `package.json` for JavaScript, a `Cargo.toml` for Rust, a `CMakeLists.txt` for C and C++), in the project's file list, so ignored
 folders are left out. What one in a subfolder offers carries the folder's name, `backend: Rails server`, and runs from
 there; at most 20 subfolders of a language are offered, the nearest first. The list follows the files: a project added,
 renamed or deleted while Lenz is open appears or goes. Run Current File runs a file from the nearest project above it.
@@ -163,7 +164,7 @@ it are for the project's tests: [which runner they have and what its command sta
 | Ruby | mise, asdf, rbenv, `~/.rubies` and `/opt/rubies` (ruby-install, chruby) |
 | Go | mise, asdf, `~/sdk` (`go install golang.org/dl/…`), `/usr/local/go` |
 | Python | The project's `.venv` or `venv`, its environments of Poetry and Pipenv, all of conda's |
-| Java | SDKMAN, mise, asdf, `/usr/lib/jvm`, `~/.jdks`, macOS's `Library/Java/JavaVirtualMachines`; only JDKs that have a compiler |
+| Java, Kotlin | SDKMAN, mise, asdf, `/usr/lib/jvm`, `~/.jdks`, macOS's `Library/Java/JavaVirtualMachines`; only JDKs that have a compiler |
 | JavaScript, TypeScript | mise, nvm, fnm, Volta, asdf |
 | Rust | rustup's toolchains |
 
@@ -267,7 +268,7 @@ in place without sending it. **Show Debugger** lists every breakpoint (with no d
 its line.
 
 **Stop on Exceptions** (a remembered toggle) stops wherever any exception is raised in Ruby, and where one [leaves the
-project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, JavaScript and TypeScript, at every [panic](#lldb) in Rust, and at every `throw` in C++. Go has no such choice: it always
+project's code](#debugpy) in Python and [nothing catches it](#java-debug) in Java, Kotlin, JavaScript and TypeScript, at every [panic](#lldb) in Rust, and at every `throw` in C++. Go has no such choice: it always
 stops at a [panic that ends the program](#delve).
 
 ## Debugging
@@ -321,7 +322,7 @@ panel, apart from your own terminals; Lenz connects and the program runs until a
   Locals, `@instance`, `@@class` and `$global` variables and `self` are read without running the program's code; a
   method name keeps its documentation (use Evaluate Expression… to call one). A value shows as in the variables view: a
   Ruby one as its `inspect` (an ActiveRecord relation runs its query to show its records), a Go one as Go writes it, a
-  Python one as its `repr`, a Java one as its `toString`, a JavaScript one by its class and fields (`Cart {items: Array(2)}`), a Rust one by its
+  Python one as its `repr`, a Java or Kotlin one as its `toString`, a JavaScript one by its class and fields (`Cart {items: Array(2)}`), a Rust one by its
   fields (`{id:1, items:size=2}`);
 - the panel's heading is a toolbar of icons, as RubyMine's: **Rerun** and **Stop** (Ctrl+Shift+F2); **Resume** (F9)
   and **Pause**; **Step Over** (F6), **Step Into** (F7) and **Step Out** (Shift+F7); **Evaluate…** (Alt+F8) and
@@ -636,8 +637,8 @@ LS](providers.md#eclipse-jdt-ls-java), Java's language server. **Install Languag
 downloads it once, 3 MB from Maven Central, checks that it is the known file, and starts JDT LS again with it. Running
 and testing need neither.
 
-Open a Java file of the project first, so that JDT LS starts; until it is ready, Debug says what is missing. The first
-Debug after that takes some seconds longer than the next.
+JDT LS starts when a Java file of the project is open, or with the first Debug; until it is ready, Debug says what is
+missing. The first Debug after that takes some seconds longer than the next.
 
 - **A stop holds one thread**, and the others run on: while one request of a web server waits at a breakpoint, the
   others are answered. The thread's row says how many more are stopped, and its list which; Resume lets the shown one
@@ -659,7 +660,7 @@ Debug after that takes some seconds longer than the next.
 - **Tests** are debugged in one process, also when the build starts several. Each module has a process of its own, and a
   `pom.xml` can set its own forks: then the first is debugged, and the others run without the debugger.
 - Not yet: attaching to a running Java program, changing code while it is debugged, choosing a JDK in the form, Ant and
-  Bazel, and debugging Kotlin.
+  Bazel.
 
 java-debug's own way to start a session opens a port to the whole network, without a password. Lenz does not use it: a
 small plugin of Lenz's inside JDT LS talks to Lenz over a socket that only you can open. One port remains, on this
@@ -669,6 +670,38 @@ another user has taken that port by then, the program connects to them, and they
 
 Tested: java-debug 0.53.1 in JDT LS 1.64, Maven 3.10, Gradle 8.5 and 9.2, and Spring Boot 3.5, with programs on Java 21,
 on Linux.
+
+## Kotlin
+
+Kotlin runs through the project's own Maven or Gradle, as [Java](#java) does, with the same JDK and in the same modules:
+one can have both languages. A **Kotlin application** has the same fields as a Java one. Its Main class is the class that
+Kotlin makes of the file: `shop.MainKt` for a `fun main` in `Main.kt`, the name of `@file:JvmName`, or an object with a
+`@JvmStatic` main:
+
+```toml
+[[configuration]]
+name = "Shop"
+kind = "kotlin"
+cwd = "backend/app"
+main_class = "shop.MainKt"       # or a file: "src/main/kotlin/shop/Main.kt"
+```
+
+**Run Current File** finds that name by itself. A file outside a build and a script (`.kts`) do not run: a Command
+configuration with `kotlinc` or `kotlin` runs those. Maven, Gradle and JUnit configurations are Java's.
+
+Debugging is Java's too, with [java-debug](#java-debug) in Eclipse JDT LS; install it from a Java file (F2, **Install
+Language Server…**). Breakpoints, conditions, log messages, steps, variables, tests and the frames of `.kt` files work
+as there. What is Kotlin's own:
+
+- **Evaluate** and conditions take **Java**, not Kotlin: `prices.size()`, `cart.getTotal()`, `new Cart(prices)`. Kotlin's
+  extension functions, `?.` and templates do not work there.
+- The code of an inline function (`forEach`, `let`) counts as the line with the call: steps stay in your file, and the
+  function's own lines take no breakpoint.
+- A variable that the compiler renamed or dropped shows that way (`element$iv`), and a suspended coroutine has no
+  frames.
+- Not yet: Android, and running the other targets of a multiplatform build.
+
+Tested: Kotlin 2.4 with Maven 3.10 and Gradle 9.2, on Java 21, on Linux.
 
 ## JavaScript and TypeScript
 

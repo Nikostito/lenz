@@ -671,9 +671,9 @@ mod tests {
         assert_eq!(says(&s, "Rust", &none, &var("sys", None)), both("there is no cargo on the PATH", ""));
         // Maven and Gradle take the JDK of JAVA_HOME before the one on the PATH.
         let (java, jdk) = (program("sys/java", "openjdk version \"26\" 2026-03-17"), program("jdk/bin/java", "openjdk version \"21.0.5\""));
-        assert_eq!(says(&s, "Java", &none, &var("sys", None)), both(&java.display().to_string(), " · 26"));
-        assert_eq!(says(&s, "Java", &none, &var("sys", Some("jdk"))), both(&jdk.display().to_string(), " · 21.0.5"));
-        assert_eq!(says(&s, "Java", &none, &var("sys", Some("nothing"))), both(&java.display().to_string(), " · 26"));
+        assert_eq!(says(&s, "Java, Kotlin", &none, &var("sys", None)), both(&java.display().to_string(), " · 26"));
+        assert_eq!(says(&s, "Java, Kotlin", &none, &var("sys", Some("jdk"))), both(&jdk.display().to_string(), " · 21.0.5"));
+        assert_eq!(says(&s, "Java, Kotlin", &none, &var("sys", Some("nothing"))), both(&java.display().to_string(), " · 26"));
     }
 
     #[test]

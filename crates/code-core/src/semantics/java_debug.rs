@@ -49,6 +49,8 @@ pub struct DebuggerPort {
     pub project: String,
 }
 
+const NEEDED: &str = "Debugging Java or Kotlin needs Microsoft's java-debug: Install Language Server… gets it, in a Java file";
+
 /// The answer to [`Semantics::open_debugger`].
 pub fn port(answer: Result<Value, String>) -> Result<DebuggerPort, String> {
     // JDT LS does not list the commands of its plugins, and says that it has no such command.
@@ -63,16 +65,21 @@ impl Semantics {
     pub fn open_debugger(&mut self, file: &Path, socket: &Path, request: u64) -> Result<(), &'static str> {
         let jdtls = |s: &&mut Server| PROVIDERS.get(s.key.provider).is_some_and(|p| p.id == "jdtls") && file.starts_with(&s.key.root);
         if PROVIDERS.iter().find(|p| p.id == "jdtls").is_some_and(|p| self.settings.disabled(p, self.browse.as_deref())) {
-            return Err("Java is debugged through Eclipse JDT LS: use Enable Language Server for This Folder first");
+            return Err("Java and Kotlin are debugged through Eclipse JDT LS: use Enable Language Server for This Folder first");
         }
         let set = self.settings.providers.get("jdtls").is_some_and(|p| p.debugger.is_some());
+        if !self.servers.iter_mut().any(|s| jdtls(&s)) {
+            if !set { return Err(NEEDED); }
+            // Only a Java file starts it by itself.
+            return Err(if self.start_for(file).is_some() { "Java and Kotlin are debugged through Eclipse JDT LS, which starts now: debug again when it is ready" } else { "Java and Kotlin are debugged through Eclipse JDT LS: open a Java file to start it" });
+        }
         let server = self.servers.iter_mut().filter(jdtls).max_by_key(|s| s.key.root.components().count())
-            .ok_or("Java is debugged through Eclipse JDT LS: open a Java file to start it")?;
+            .ok_or("Java and Kotlin are debugged through Eclipse JDT LS: open a Java file to start it")?;
         match &server.status {
-            Status::Restricted(_) => return Err("Java is debugged through Eclipse JDT LS, which runs only in a folder you trust"),
-            Status::Missing(_) => return Err("Java is debugged through Eclipse JDT LS, which is not installed: Install Language Server… says how to get it"),
-            Status::Failed(_) => return Err("Java is debugged through Eclipse JDT LS, which stopped: use Restart Language Server"),
-            _ if !set => return Err("Debugging Java needs Microsoft's java-debug: Install Language Server… gets it"),
+            Status::Restricted(_) => return Err("Java and Kotlin are debugged through Eclipse JDT LS, which runs only in a folder you trust"),
+            Status::Missing(_) => return Err("Java and Kotlin are debugged through Eclipse JDT LS, which is not installed: Install Language Server… says how to get it, in a Java file"),
+            Status::Failed(_) => return Err("Java and Kotlin are debugged through Eclipse JDT LS, which stopped: use Restart Language Server"),
+            _ if !set => return Err(NEEDED),
             Status::Ready => {}
             // Work that a server which was ready does now and then.
             Status::Indexing(_) if server.reindexing.is_some() => {}
@@ -80,10 +87,23 @@ impl Semantics {
         }
         // Now, whatever text is still to be sent: it asks nothing about it.
         server.request_now(Lane::Debugger(request), "workspace/executeCommand", json!({ "command": COMMAND, "arguments": [socket, lsp::file_uri(file)] }), request)
-            .map_err(|_| "Java is debugged through Eclipse JDT LS, which stopped: use Restart Language Server")?;
+            .map_err(|_| "Java and Kotlin are debugged through Eclipse JDT LS, which stopped: use Restart Language Server")?;
         server.debugged.insert(request);
         Ok(())
     }
+
+    /// Queues the JDT LS of the build that holds `file`, in the opened folder.
+    fn start_for(&mut self, file: &Path) -> Option<()> {
+        let (index, provider) = PROVIDERS.iter().enumerate().find(|(_, p)| p.id == "jdtls")?;
+        let browse = self.browse.clone().filter(|b| file.starts_with(b))?;
+        let root = self.settings.root_override(provider, Some(&browse), file).or_else(|| (provider.root)(file, Some(&browse), None))?;
+        let launch = self.settings.launch_in(provider, &root, self.trusted(&root));
+        self.queue(super::Key { provider: index, root, launch }, file.to_owned());
+        Some(())
+    }
+
+    #[cfg(test)]
+    pub fn debugs_java(&self) -> bool { self.servers.iter().any(|s| s.status == Status::Ready && PROVIDERS[s.key.provider].id == "jdtls") }
 
     /// The class a frame of `request`'s program is in, whose source its JDT LS gives.
     pub fn debugged_source(&self, request: u64, uri: &str) -> Option<super::VirtualSource> {
@@ -199,10 +219,10 @@ mod tests {
         let why = |status, file: &str| served(dir.path(), status).0.open_debugger(Path::new(file), Path::new("/run/s"), 1);
         let missing = Status::Missing("no".into());
         assert_eq!(why(Status::Ready, "/project/a/A.java"), Ok(()));
-        assert_eq!(why(Status::Ready, "/other/A.java"), Err("Java is debugged through Eclipse JDT LS: open a Java file to start it"));
-        assert_eq!(why(Status::Restricted("x"), "/project/A.java"), Err("Java is debugged through Eclipse JDT LS, which runs only in a folder you trust"));
-        assert_eq!(why(missing, "/project/A.java"), Err("Java is debugged through Eclipse JDT LS, which is not installed: Install Language Server… says how to get it"));
-        assert_eq!(why(Status::Failed("x".into()), "/project/A.java"), Err("Java is debugged through Eclipse JDT LS, which stopped: use Restart Language Server"));
+        assert_eq!(why(Status::Ready, "/other/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS: open a Java file to start it"));
+        assert_eq!(why(Status::Restricted("x"), "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which runs only in a folder you trust"));
+        assert_eq!(why(missing, "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which is not installed: Install Language Server… says how to get it, in a Java file"));
+        assert_eq!(why(Status::Failed("x".into()), "/project/A.java"), Err("Java and Kotlin are debugged through Eclipse JDT LS, which stopped: use Restart Language Server"));
         for status in [Status::Queued, Status::Starting, Status::Indexing("loading the workspace".into())] {
             assert_eq!(why(status, "/project/A.java"), Err("Eclipse JDT LS is still starting: debug again when it is ready"));
         }
@@ -210,13 +230,18 @@ mod tests {
         let (mut semantics, _server) = served(dir.path(), Status::Indexing("Building".into()));
         semantics.servers[0].reindexing = Some(std::time::Instant::now());
         assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Ok(()), "work of a server that was ready does not keep it");
+        // In the opened folder, one is started.
+        semantics.browse = Some("/kotlin".into());
+        assert_eq!(semantics.open_debugger(Path::new("/kotlin/src/A.kt"), Path::new("/run/s"), 1), Err("Java and Kotlin are debugged through Eclipse JDT LS, which starts now: debug again when it is ready"));
+        assert_eq!((semantics.servers.len(), &*semantics.servers[1].key.root), (2, Path::new("/kotlin")));
+        assert_eq!(semantics.open_debugger(Path::new("/kotlin/src/A.kt"), Path::new("/run/s"), 1), Err("Eclipse JDT LS is still starting: debug again when it is ready"));
         semantics.browse = Some("/project".into());
         std::fs::write(dir.path().join("providers.json"), r#"{"providers":{"jdtls":{"disabled":["/project"]}}}"#).unwrap();
         semantics.reload();
-        assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Java is debugged through Eclipse JDT LS: use Enable Language Server for This Folder first"));
+        assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Java and Kotlin are debugged through Eclipse JDT LS: use Enable Language Server for This Folder first"));
         std::fs::write(dir.path().join("providers.json"), "{}").unwrap();
         semantics.reload();
-        assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Debugging Java needs Microsoft's java-debug: Install Language Server… gets it"));
+        assert_eq!(semantics.open_debugger(Path::new("/project/A.java"), Path::new("/run/s"), 1), Err("Debugging Java or Kotlin needs Microsoft's java-debug: Install Language Server… gets it, in a Java file"));
     }
 
     /// JDT LS stops when no Java file is open for ten minutes: not while it debugs a program.

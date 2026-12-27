@@ -37,7 +37,7 @@ if (asked('report')) allprojects { p ->
         def lines = new LenzReport(new File(asked('report')), task.path)
         doFirst {
             def sets = p.extensions.findByName('sourceSets')?.findAll { !it.output.classesDirs.files.disjoint(testClassesDirs.files) }
-            lines.write([event: 'task', home: p.projectDir.path, dirs: sets?.collectMany { it.java.srcDirs*.path } ?: []])
+            lines.write([event: 'task', home: p.projectDir.path, dirs: sets?.collectMany { (it.java.srcDirs + (it.extensions.findByName('kotlin')?.srcDirs ?: []))*.path } ?: []])
         }
         addTestListener(lines)
     }

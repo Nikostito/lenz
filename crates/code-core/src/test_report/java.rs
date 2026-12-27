@@ -1,4 +1,4 @@
-//! Java's test results: Gradle's, which a script of Lenz's writes test by test, and Maven's, from the files that Surefire
+//! Java's and Kotlin's test results: Gradle's, which a script of Lenz's writes test by test, and Maven's, from the files that Surefire
 //! leaves for each class. The terminal's thread looks for new ones when the build has printed something, and writes each into
 //! the run's report as Ruby's reporter does ([`super::Reader`]).
 
@@ -10,11 +10,11 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use lenz_content::highlight::{Language, Want, parse_with};
+use lenz_content::highlight::{Language, TestItem, Want, parse_with};
 use serde::Deserialize;
 
 use super::{CHUNK, LINE_LIMIT, RUN_LIMIT, Status};
-use crate::run_config::java::builds;
+use crate::run_config::{java::builds, kotlin};
 
 /// Where a Java build's results come from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +73,9 @@ struct Task {
     dirs: Vec<PathBuf>,
 }
 
+/// The most Kotlin files looked at for a class whose file its name does not tell.
+const KOTLIN: usize = 10_000;
+
 /// Where classes and their tests are.
 #[derive(Default)]
 struct Places {
@@ -82,6 +85,15 @@ struct Places {
     files: HashMap<(PathBuf, String), Option<PathBuf>>,
     /// The lines of each file's tests, from 1.
     lines: HashMap<PathBuf, HashMap<String, u32>>,
+    /// All modules' Kotlin files, once one is needed.
+    kotlin: Option<Vec<KotlinFile>>,
+}
+
+/// A Kotlin file need not be called what its classes are, nor stand in its package's folder.
+struct KotlinFile {
+    path: PathBuf,
+    package: String,
+    classes: Vec<String>,
 }
 
 /// A line of what `lenz.gradle` writes.
@@ -177,7 +189,7 @@ impl JavaText {
             Line::Task { task, home, dirs } => { self.tasks.insert(task, Task { home, dirs }); }
             Line::Begin { task, class, name } => {
                 let task = self.tasks.get(&task).cloned().unwrap_or_default();
-                let (file, line, name) = self.places.test(&task, class.as_deref().unwrap_or_default(), &name);
+                let (file, line, name) = self.places.test(&task, class.as_deref().unwrap_or_default(), &name, &self.tap.modules);
                 push(out, &serde_json::json!({"event": "begin", "file": file, "line": line, "name": name}));
             }
             Line::End(end) => {
@@ -224,13 +236,14 @@ impl JavaText {
     }
 
     fn result(&mut self, task: &Task, class: &str, name: &str, ended: Ended, out: &mut Vec<u8>) {
-        let (file, line, name) = self.places.test(task, class, name);
+        let (file, line, name) = self.places.test(task, class, name, &self.tap.modules);
         let modules = &self.tap.modules;
         let mut frames = Vec::new();
         for (class, method, at, line) in ended.trace.lines().filter_map(frame) {
             if frames.len() == FRAMES { break }
-            let package = class.rsplit_once('.').map_or(String::new(), |(p, _)| format!("{}/", p.replace('.', "/")));
-            let Some(file) = self.places.file(task, &format!("{package}{at}"), modules) else { continue };
+            let package = class.rsplit_once('.').map_or("", |(p, _)| p);
+            let folder = if package.is_empty() { String::new() } else { format!("{}/", package.replace('.', "/")) };
+            let Some(file) = self.places.file(task, &format!("{folder}{at}"), modules).or_else(|| if kotlin::is(at) { self.places.kotlin(task, modules, |f| f.package == package && f.path.ends_with(at)) } else { None }) else { continue };
             let class = class.rsplit('.').next().unwrap_or(class).replace('$', ".");
             frames.push(serde_json::json!({"file": file, "line": line, "label": format!("{class}.{method}")}));
         }
@@ -256,21 +269,31 @@ pub(super) fn cut(text: &str, most: usize) -> String { text.get(..text.floor_cha
 
 impl Places {
     /// The file and line of the test that a tool calls `name` in `class`, and the editor's name for it.
-    fn test(&mut self, task: &Task, class: &str, name: &str) -> (PathBuf, u32, String) {
+    fn test(&mut self, task: &Task, class: &str, name: &str, modules: &[PathBuf]) -> (PathBuf, u32, String) {
         let outer = class.split('$').next().unwrap_or(class);
         let own = class.get(outer.rfind('.').map_or(0, |dot| dot + 1)..).unwrap_or(class).replace('$', ".");
         // What keeps a whole class from running is said in its name, or in one that no test has.
         let whole = name == class || ["initializationError", "executionError", "classMethod"].contains(&name);
-        let (method, case) = parts(name);
-        let Some(file) = self.file(task, &format!("{}.java", outer.replace('.', "/")), &[]) else {
+        let (package, simple) = outer.rsplit_once('.').unwrap_or(("", outer));
+        let file = self.file(task, &format!("{}.java", outer.replace('.', "/")), &[]).or_else(|| self.kotlin(task, modules, |f| f.package == package && f.classes.iter().any(|c| c == simple)));
+        let Some(file) = file else {
+            let (method, case) = parts(name);
             let shown = if whole || class.is_empty() { class.to_owned() + if class.is_empty() { name } else { "" } } else { format!("{class}.{method}{case}") };
             return (builds::file(&task.home), 1, shown);
         };
         let lines = self.lines.entry(file.clone()).or_insert_with(|| test_lines(&file));
+        let (method, case) = known(lines, &own, name).unwrap_or_else(|| parts(name));
         let test = if whole { own.clone() } else { format!("{own}.{method}") };
         // One that the class has from another is shown where the class is.
         let line = lines.get(&test).or_else(|| lines.get(&own)).copied().unwrap_or(1);
         (file, line, if whole { test } else { test + case })
+    }
+
+    /// The first Kotlin file of the build that `is` says yes to, the tests' own module's before the others'.
+    fn kotlin(&mut self, task: &Task, modules: &[PathBuf], is: impl Fn(&KotlinFile) -> bool) -> Option<PathBuf> {
+        let all = self.kotlin.get_or_insert_with(|| kotlin_files(task.dirs.iter().cloned().chain(modules.iter().flat_map(|m| builds::sources(m))).collect()));
+        let found = || all.iter().filter(|f| is(f)).map(|f| &f.path);
+        found().find(|f| f.starts_with(&task.home)).or_else(|| found().next()).cloned()
     }
 
     /// The file with the path `rel` in a source folder: the tests' own, else one of the module's, else of these `modules`'.
@@ -287,14 +310,44 @@ impl Places {
     }
 }
 
+/// The Kotlin files in these folders, by their paths.
+fn kotlin_files(mut left: Vec<PathBuf>) -> Vec<KotlinFile> {
+    let mut paths = std::collections::BTreeSet::new();
+    while let Some(folder) = left.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) { left.push(path) } else if paths.len() < KOTLIN && path.extension().is_some_and(|e| e == "kt") { paths.insert(path); }
+        }
+    }
+    paths.into_iter().filter_map(|path| {
+        let mut text = Vec::new();
+        File::open(&path).and_then(|f| f.take(SOURCE).read_to_end(&mut text)).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        // A class of its own begins at the line's.
+        let classes = text.lines().filter(|l| !l.starts_with(char::is_whitespace)).filter_map(kotlin::declared).map(str::to_owned).collect();
+        Some(KotlinFile { package: kotlin::package(&text).unwrap_or_default(), classes, path })
+    }).collect()
+}
+
 /// The line of each test and class in `file`, by its name.
 fn test_lines(file: &Path) -> HashMap<String, u32> {
+    // Of two methods with one name, the first.
+    let by_name = |tests: Vec<TestItem>| tests.into_iter().rev().map(|t| (t.name, t.first_line + 1)).collect();
+    if kotlin::is(&file.to_string_lossy()) { return by_name(kotlin::tests(file)) }
     let mut text = Vec::new();
     if File::open(file).and_then(|f| f.take(SOURCE).read_to_end(&mut text)).is_err() { return HashMap::new() }
     let text: std::sync::Arc<str> = String::from_utf8_lossy(&text).into();
     let tests = parse_with(Language::Java, text, Want { tests: true, ..Want::default() }, || true).and_then(|s| s.tests);
-    // Of two methods with one name, the first.
-    tests.into_iter().flat_map(|t| t.items).rev().map(|t| (t.name, t.first_line + 1)).collect()
+    by_name(tests.map(|t| t.items).unwrap_or_default())
+}
+
+/// The same as [`parts`] for a test that the file has in its class `own`: a Kotlin one's name may hold brackets itself.
+fn known<'n>(tests: &HashMap<String, u32>, own: &str, name: &'n str) -> Option<(&'n str, &'n str)> {
+    let methods = tests.keys().filter_map(|t| t.strip_prefix(own)?.strip_prefix('.'));
+    // The compiler adds the module to an `internal` one: `hidden$shop_test()`.
+    let method = methods.filter(|m| name.strip_prefix(m).is_some_and(|rest| rest.is_empty() || rest.starts_with(['(', '{', '[', '$']))).map(str::len).max()?;
+    let (method, rest) = name.split_at_checked(method)?;
+    Some((method, parts(rest).1))
 }
 
 /// A method's name without its parameters, and the case of it that ran: `positive(int)[1]`, `positive{int}[1]`,
@@ -311,10 +364,10 @@ fn parts(name: &str) -> (&str, &str) {
 
 /// A line of a trace, `at app//shop.Cart$Item.total(Cart.java:12)`: its class, method, file name and line.
 fn frame(line: &str) -> Option<(&str, &str, &str, u32)> {
-    let (place, at) = line.trim_start().strip_prefix("at ")?.split_once('(')?;
+    let (place, at) = line.trim_start().strip_prefix("at ")?.rsplit_once('(')?;
     let (file, line) = at.split_once(')')?.0.split_once(':')?;
     let (class, method) = place.rsplit('/').next()?.rsplit_once('.')?;
-    Some((class, method, file.ends_with(".java").then_some(file)?, line.parse().ok()?))
+    Some((class, method, (file.ends_with(".java") || kotlin::is(file)).then_some(file)?, line.parse().ok()?))
 }
 
 /// What a failure says: its text, after the kind of one that is no assertion's.
@@ -529,6 +582,54 @@ class KindsTest extends BaseTests {
         assert_eq!(rows(d.path(), &file)[found.len()..], ["shop.OtherTest.a Passed m/pom.xml:1"], "without its file it is still listed");
     }
 
+    /// Kotlin's names hold spaces and more, its files need not be called what their classes are, nor stand in their package's folder.
+    #[test]
+    fn kotlins_results_are_shown_in_their_files() {
+        let d = tempfile::tempdir().unwrap();
+        const TESTS: &str = "package com.acme.shop
+
+class CartTest {
+    @Test
+    fun `adds (tea) + 100% #1 {x}`() {}
+    @Test fun adds() {}
+    @Test internal fun hidden() {}
+    @ParameterizedTest fun `price of`(n: Int) {}
+    @Nested inner class `When empty` {
+        @Test fun `costs nothing`() {}
+    }
+}
+internal class SecondTest {
+    @Test fun runs() {}
+}
+";
+        put(d.path(), "m/src/test/kotlin/shop/CartTests.kt", TESTS);
+        put(d.path(), "m/src/test/kotlin/com/acme/PriceTest.kt", "package com.acme\n\nclass PriceTest {\n    @Test fun a() {}\n}\n");
+        put(d.path(), "core/src/main/kotlin/Cart.kt", "package com.acme.shop\n\nclass Cart\n");
+        let trace = "java.lang.IllegalStateException: no cart\n\tat com.acme.shop.CartKt.fail(Cart.kt:3)\n\tat kotlin.test.AssertionsKt.fail(Assertions.kt:9)\n\tat com.acme.shop.CartTest.adds (tea) + 100% #1 {x}(CartTests.kt:5)\n";
+        let failed = serde_json::json!({"status": "FAILURE", "message": "no cart", "type": "java.lang.IllegalStateException", "trace": trace});
+        let none = serde_json::json!({});
+        let class = "com.acme.shop.CartTest";
+        assert_eq!(gradle(d.path(), &[
+            end(class, "adds (tea) + 100% #1 {x}()", failed),
+            end(class, "adds()", none.clone()),
+            end(class, "hidden$shop_test()", none.clone()),
+            end(class, "price of(int)[2]", none.clone()),
+            end(&format!("{class}$When empty"), "costs nothing()", none.clone()),
+            end("com.acme.shop.SecondTest", "runs()", none.clone()),
+            end("com.acme.PriceTest", "a()", none.clone()),
+            end("com.acme.Gone", "a()", none),
+        ]).into_iter().map(|r| r.replace("m/src/test/kotlin/", "")).collect::<Vec<_>>(), [
+            "CartTest.adds (tea) + 100% #1 {x} Error shop/CartTests.kt:5 | IllegalStateException: no cart < CartKt.fail core/src/main/kotlin/Cart.kt:3 < CartTest.adds (tea) + 100% #1 {x} shop/CartTests.kt:5",
+            "CartTest.adds Passed shop/CartTests.kt:6",
+            "CartTest.hidden Passed shop/CartTests.kt:7",
+            "CartTest.price of[2] Passed shop/CartTests.kt:8",
+            "CartTest.When empty.costs nothing Passed shop/CartTests.kt:10",
+            "SecondTest.runs Passed shop/CartTests.kt:14",
+            "PriceTest.a Passed com/acme/PriceTest.kt:4",
+            "com.acme.Gone.a Passed m/pom.xml:1",
+        ]);
+    }
+
     #[test]
     fn a_build_that_fails_shows_no_older_result() {
         let d = tempfile::tempdir().unwrap();
@@ -669,11 +770,36 @@ public class KindsTest extends BaseTests {
         let out = std::process::Command::new(&plan.program).args(&plan.args).current_dir(&plan.cwd).output().unwrap();
         tapped.end().unwrap();
         let Some(Tap::Java(tap)) = plan.tap else { panic!() };
-        assert_eq!(tap.modules.len(), 4);
+        assert!(!tap.modules.is_empty());
         let mut found: Vec<String> = rows(root, &file).into_iter().filter(|r| !r.contains(" begins ")).collect();
         assert!(!found.is_empty(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         found.sort();
         found
+    }
+
+    /// `LENZ_JAVA_TESTS=1` with `java`, `mvn` and `gradle` on `PATH`.
+    #[test]
+    fn the_installed_tools_report_kotlins_tests() {
+        if std::env::var_os("LENZ_JAVA_TESTS").is_none() { return }
+        let d = tempfile::tempdir().unwrap();
+        let root = &d.path().canonicalize().unwrap();
+        crate::run_config::kotlin::tests::shop(root);
+        for tool in ["m", "g"] {
+            let kt = "src/test/kotlin/CartTests.kt";
+            let at = |line: u32| format!("{tool}/{kt}:{line}");
+            // Only Maven gives the reason of a skipped one, which has none here.
+            let all: Vec<String> = run(root, tool, &[(kt, None)]).into_iter().map(|r| if r.contains(" Skipped ") { r.split(" | ").next().unwrap().to_owned() } else { r }).collect();
+            let wrong = format!("CartTest.wrong, really Failed {} | the text ==> expected: <a\nb> but was: <a\nc> | a\nb | a\nc < CartTest.wrong, really {}", at(12), at(12));
+            let breaks = format!("CartTest.Breaks (1) #x Error {} | IllegalStateException: no cart < MainKt.fail {tool}/src/main/kotlin/shop/Main.kt:15 < CartTest.Breaks (1) #x {}", at(14), at(14));
+            let passed = |name: &str, line: u32| format!("{name} Passed {}", at(line));
+            let mut expected = vec![wrong, breaks, passed("CartTest.hidden", 15), format!("CartTest.later Skipped {}", at(16)), passed("CartTest.positive[1]", 17), passed("CartTest.positive[2]", 17), passed("CartTest.When empty.costs nothing", 19), passed("SecondTest.runs", 23)];
+            expected.sort();
+            assert_eq!(all, expected, "{tool}");
+            for (name, count) in [("CartTest.wrong, really", 1), ("CartTest.Breaks (1) #x", 1), ("CartTest.hidden", 1), ("CartTest.positive", 2), ("CartTest.When empty.costs nothing", 1)] {
+                let one = run(root, tool, &[(kt, Some(name))]);
+                assert!(one.len() == count && one.iter().all(|r| r.starts_with(name)), "{tool} {name}: {one:#?}");
+            }
+        }
     }
 
     /// `LENZ_JAVA_TESTS=1` with `java`, `mvn` and `gradle` on `PATH`.

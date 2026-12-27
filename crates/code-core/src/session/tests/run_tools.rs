@@ -618,7 +618,7 @@ fn a_row_shows_its_runner_and_how_it_starts() {
     unfolded(&mut s, "shop · Ruby");
     assert_eq!(labels(&mut s, "gem"), ["Ruby"]);
     assert_eq!(labels(&mut s, "tool · Go"), ["Go", "go test starts with"]);
-    assert_eq!(labels(&mut s, "app · Java"), ["JDK"]);
+    assert_eq!(labels(&mut s, "app · Java, Kotlin"), ["JDK"]);
     let two = if cfg!(target_os = "linux") { &["cargo test starts with", "Debugger"][..] } else { &["cargo test starts with"] };
     assert_eq!(&labels(&mut s, "crate · Rust")[1..], two);
 }

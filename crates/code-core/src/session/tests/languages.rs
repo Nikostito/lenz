@@ -205,7 +205,7 @@ fn a_java_project_says_nothing_of_the_others() {
     let none = root.join("none");
     provider_env(&mut s, &root, "jdtls", json!({"PATH": none, "HOME": none, "JAVA_HOME": ""}));
     for debug in [true, false] { s.dispatch(Command::LaunchFile { debug }); s.dispatch(Command::Launch { name: "Jobs".into(), debug }); s.dispatch(Command::RunTests(RunScope::File)); }
-    all.only(&s, "Java", "JDT LS");
+    all.only(&s, "Java", "java-debug");
 }
 
 #[test]

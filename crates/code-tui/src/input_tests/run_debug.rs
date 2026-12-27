@@ -269,18 +269,18 @@ fn the_java_forms_are_filled_by_mouse_and_by_keys() {
     let (mut a, _) = java_project(dir.path());
     a.run(CommandId::EditRunConfigurations);
     let dialog = |a: &App| { let d = a.session.state().run_dialog().unwrap(); (d.fields().iter().find_map(|f| f.error), d.disabled(DialogButton::Ok).is_some()) };
-    // The four are under one heading; each asks for what it needs, and says why it cannot be used without.
+    // The five are under one heading; each asks for what it needs, and says why it cannot be used without.
     let choices = a.session.state().run_dialog().unwrap().choices();
-    let java = choices.iter().position(|c| c.heading == Some("Java")).expect("its heading");
-    assert_eq!(choices[java..].iter().take(4).map(|c| c.label()).collect::<Vec<_>>(), ["Java application", "Maven", "Gradle", "JUnit"]);
-    for (i, (name, label, value)) in [("Shop", "Main class ", "shop.Main"), ("Web", "Goals ", "spring-boot:run"), ("Jobs", "Tasks ", "run"), ("Cart", "Test ", "shop.CartTest")].into_iter().enumerate() {
+    let java = choices.iter().position(|c| c.heading == Some("Java, Kotlin")).expect("its heading");
+    assert_eq!(choices[java..].iter().take(5).map(|c| c.label()).collect::<Vec<_>>(), ["Java application", "Kotlin application", "Maven", "Gradle", "JUnit"]);
+    for (i, (name, label, value)) in [("Shop", "Main class ", "shop.Main"), ("Till", "Main class ", "shop.TillKt"), ("Web", "Goals ", "spring-boot:run"), ("Jobs", "Tasks ", "run"), ("Cart", "Test ", "shop.CartTest")].into_iter().enumerate() {
         key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
         for _ in 0..java + i { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
         let screen = draw_screen(&mut a, 60, 20);
         assert!(screen.contains(&choices[java + i].label()), "in view in a narrow terminal: {screen}");
         key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
         a.handle(Event::Paste(name.into()));
-        let needed = i != 3;
+        let needed = i != 4;
         assert_eq!((dialog(&a).0.is_some(), dialog(&a).1), (needed, needed), "{name}: {:?}", dialog(&a));
         if let (Some(why), _) = dialog(&a) { let screen = draw_screen(&mut a, 120, 40); assert!(screen.contains(why), "{screen}"); }
         // The field by the mouse, or by the keys.
@@ -298,7 +298,7 @@ fn the_java_forms_are_filled_by_mouse_and_by_keys() {
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     let list = code_core::run_config::read(dir.path()).unwrap().configurations;
     assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("main_class").or(c.text("test")).map(str::to_owned).unwrap_or_else(|| [c.list("tasks"), c.list("goals")].concat().join(" ")))).collect::<Vec<_>>(),
-        [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
+        [("Shop", "shop.Main".to_owned()), ("Till", "shop.TillKt".into()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
 }
 
 /// A Cargo workspace whose program `Shop` Cargo builds until the file `built` is there, open. Its debugger says nothing.

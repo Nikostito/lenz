@@ -295,12 +295,12 @@ fn gui_the_java_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
     let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
     let error = |v: &mut VisualTestContext| layout(v).fields.iter().find_map(|s| s.view.error);
     let ok = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().disabled(DialogButton::Ok).map(|w| w.to_string()));
-    // The four are under one heading; each asks for what it needs, and says why it cannot be used without.
+    // The five are under one heading; each asks for what it needs, and says why it cannot be used without.
     let choices = f.view.read_with(&v, |r, _| r.session().state().run_dialog().unwrap().choices());
-    let java = choices.iter().position(|c| c.heading == Some("Java")).expect("its heading");
-    assert_eq!(choices[java..].iter().take(4).map(|c| c.label()).collect::<Vec<_>>(), ["Java application", "Maven", "Gradle", "JUnit"]);
-    assert!(choices.get(java + 4).is_none_or(|c| c.heading.is_some()));
-    for (i, (name, what, value)) in [("Shop", "main_class", "shop.Main"), ("Web", "goals", "spring-boot:run"), ("Jobs", "tasks", "run"), ("Cart", "test", "shop.CartTest")].into_iter().enumerate() {
+    let java = choices.iter().position(|c| c.heading == Some("Java, Kotlin")).expect("its heading");
+    assert_eq!(choices[java..].iter().take(5).map(|c| c.label()).collect::<Vec<_>>(), ["Java application", "Kotlin application", "Maven", "Gradle", "JUnit"]);
+    assert!(choices.get(java + 5).is_none_or(|c| c.heading.is_some()));
+    for (i, (name, what, value)) in [("Shop", "main_class", "shop.Main"), ("Till", "main_class", "shop.TillKt"), ("Web", "goals", "spring-boot:run"), ("Jobs", "tasks", "run"), ("Cart", "test", "shop.CartTest")].into_iter().enumerate() {
         v.simulate_keystrokes("ctrl-n");
         draw(&mut v);
         let label = choices[java + i].label();
@@ -331,7 +331,7 @@ fn gui_the_java_forms_are_filled_by_mouse_and_by_keys(cx: &mut TestAppContext) {
     v.simulate_click(button, Modifiers::default());
     let list = code_core::run_config::read(&root).unwrap().configurations;
     assert_eq!(list.iter().map(|c| (c.name.as_str(), c.text("main_class").or(c.text("test")).map(str::to_owned).unwrap_or_else(|| [c.list("tasks"), c.list("goals")].concat().join(" ")))).collect::<Vec<_>>(),
-        [("Shop", "shop.Main".to_owned()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
+        [("Shop", "shop.Main".to_owned()), ("Till", "shop.TillKt".into()), ("Web", "spring-boot:run".into()), ("Jobs", "run".into()), ("Cart", "shop.CartTest".into())]);
 }
 
 /// A Cargo workspace whose program `Shop` Cargo builds until the file `built` is there, open. Its debugger says nothing.

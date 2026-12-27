@@ -249,7 +249,7 @@ fn create_test_makes_a_java_test_named_for_the_path_it_gets() {
     open(&mut s, "src/main/java/shop/Cart.java");
     let (path, text) = s.create_test_proposal().unwrap();
     assert_eq!(path, "src/test/java/shop/CartTest.java");
-    assert_eq!(s.create_test_refusal("src/test/java/shop/CartIT.java").as_deref(), Some("A Java test's name is …Test.java, …Tests.java, …TestCase.java or Test….java"));
+    assert_eq!(s.create_test_refusal("src/test/java/shop/CartIT.java").as_deref(), Some("A Java or Kotlin test's name is …Test, …Tests, …TestCase or Test…, before .java or .kt"));
     s.dispatch(Command::CreateTest);
     assert_eq!(std::fs::read_to_string(root.join(&path)).unwrap(), text);
     settle(&mut s, |s| s.state().current_source().is_some_and(|d| d.source() == root.join(&path)) && s.state().selection().is_some());

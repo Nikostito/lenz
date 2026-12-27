@@ -55,6 +55,7 @@ mod yaml_erb;
 mod cpp_tests;
 mod go_tests;
 mod java_tests;
+mod kotlin_tests;
 mod js_tests;
 mod python_tests;
 mod ruby_tests;
@@ -678,6 +679,7 @@ fn parse_grammar(lang: Language, text: &str, current: &dyn Fn() -> bool, want: W
         Language::Go if want.tests => Some(go_tests::find(text, &syntax.tree, current)?),
         Language::Python if want.tests => Some(python_tests::find(text, &syntax.tree, current)?),
         Language::Java if want.tests => Some(java_tests::find(text, &syntax.tree, current)?),
+        Language::Kotlin if want.tests => Some(kotlin_tests::find(text, &syntax.tree, current)?),
         Language::Rust if want.tests => Some(rust_tests::find(text, &syntax.tree, current)?),
         Language::Cpp if want.tests => Some(cpp_tests::find(text, &syntax.tree, current)?),
         Language::JavaScript | Language::TypeScript | Language::Tsx if want.tests => Some(js_tests::find(text, &syntax.tree, current)?),
@@ -1281,9 +1283,9 @@ struct Tags {
 }
 
 /// Whether [`declarations_while`] supports `lang`.
-/// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's, Go's, Python's and Java's.
+/// Whether a parse can list runnable tests ([`Want::tests`]): for the languages whose tests Lenz runs.
 pub fn has_tests(lang: Language) -> bool {
-    matches!(lang, Language::Ruby | Language::Go | Language::Rust | Language::Cpp | Language::Python | Language::Java | Language::JavaScript | Language::TypeScript | Language::Tsx)
+    matches!(lang, Language::Ruby | Language::Go | Language::Rust | Language::Cpp | Language::Python | Language::Java | Language::Kotlin | Language::JavaScript | Language::TypeScript | Language::Tsx)
 }
 
 /// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.

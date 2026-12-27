@@ -119,7 +119,7 @@ fn a_java_source_file_runs_its_test() {
     open(&mut s, &root.join("lone/ATest.java"));
     let tabs = labels(&s).len();
     assert_eq!(ran(&mut s, &root, Command::RunTests(RunScope::File)), Vec::<String>::new());
-    assert_eq!((s.state().messages.last().unwrap().as_str(), labels(&s).len()), ("Run Tests: Java's tests run through Maven or Gradle, and there is no pom.xml or build.gradle here", tabs));
+    assert_eq!((s.state().messages.last().unwrap().as_str(), labels(&s).len()), ("Run Tests: Java's and Kotlin's tests run through Maven or Gradle, and there is no pom.xml or build.gradle here", tabs));
 }
 
 #[test]

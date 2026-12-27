@@ -1,26 +1,27 @@
-//! Java's frameworks: a main class, Maven's goals, Gradle's tasks and JUnit's tests, each built and run by the project's own
-//! Maven or Gradle ([`builds`]), with the user's own Java.
+//! Java's and Kotlin's frameworks: a main class, Maven's goals, Gradle's tasks and JUnit's tests, each built and run by the
+//! project's own Maven or Gradle ([`builds`]), with the user's own Java. Kotlin's part is in [`super::kotlin`].
 
 use std::{collections::{HashSet, VecDeque}, ffi::{OsStr, OsString}, path::{Path, PathBuf}};
 
 use lenz_content::{highlight::{Language, TestStyle}, open::shell_word};
 use serde_json::json;
 
-use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, environment::Environment, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, quote_arg};
+use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, environment::Environment, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Kind, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, kotlin::{self, KOTLIN}, quote_arg};
 use crate::{semantics::provider::{Settings, find_executable, path_in}, test_scaffold::NewTest, test_report::{JavaResults, JavaTap, Tap}, test_run::{Jvm, Plan, Selector, Target}};
 use builds::{Build, Tool};
 
 pub mod builds;
 
 pub static GROUP: Group = Group {
-    name: "Java",
-    frameworks: &[&JAVA, &MAVEN, &GRADLE, &JUNIT],
+    // One build has files of both, and one run their tests.
+    name: "Java, Kotlin",
+    frameworks: &[&JAVA, &KOTLIN, &MAVEN, &GRADLE, &JUNIT],
     manifests: builds::MANIFESTS,
-    file: |path| path.ends_with(".java"),
+    file: |path| [".java", ".kt", ".kts"].iter().any(|end| path.ends_with(end)),
     test_path: test_file,
     new_test: Some(Made::File(&NewTests {
         named: |path| surefire_runs(path),
-        refusal: "A Java test's name is …Test.java, …Tests.java, …TestCase.java or Test….java",
+        refusal: "A Java or Kotlin test's name is …Test, …Tests, …TestCase or Test…, before .java or .kt",
         propose: new_test,
         placed: Some(placed),
     })),
@@ -61,8 +62,8 @@ pub static JAVA_DEBUG: Debugger = Debugger {
     adapter: debug_core::Adapter {
         id: "java",
         begin: "attach",
-        // Steps go past Java's own classes and what the compiler added.
-        launch: |_| json!({"stepFilters": {"skipClasses": ["java.*", "javax.*", "jdk.*", "sun.*", "com.sun.*"], "skipSynthetics": true}}),
+        // Steps go past Java's and Kotlin's own classes and what the compiler added.
+        launch: |_| json!({"stepFilters": {"skipClasses": ["java.*", "javax.*", "jdk.*", "sun.*", "com.sun.*", "kotlin.*", "kotlinx.coroutines.*"], "skipSynthetics": true}}),
         // Lenz lists no running Java programs to attach to.
         attach: || json!({}),
         lingers: false,
@@ -72,7 +73,7 @@ pub static JAVA_DEBUG: Debugger = Debugger {
         terminal: false,
         no_errors: None, one_thread: true, exit_code: false, settle: None, exceptions: None, library: None, old_threads: false, evaluates: None, context: "repl", names: true, quiet: &[], written: None,
     },
-    languages: &[Language::Java],
+    languages: &[Language::Java, Language::Kotlin],
     templates: &[],
     exceptions: Ok(&["uncaught"]),
     always: &[],
@@ -109,7 +110,7 @@ fn under(plan: &mut Plan, port: u16) {
     }
 }
 
-const VM_ARGS: Field = Field::new("vm_args", "JVM arguments", "-Xmx1g -Dkey=value", Input::Args, Part::How);
+pub(super) const VM_ARGS: Field = Field::new("vm_args", "JVM arguments", "-Xmx1g -Dkey=value", Input::Args, Part::How);
 
 pub static JAVA: Framework = Framework {
     id: "java",
@@ -157,7 +158,7 @@ pub static JUNIT: Framework = Framework {
     line: |c| c.text("test").unwrap_or("all tests").to_owned(),
     plan: |c, place| {
         let build = builds::of(&place.cwd, &place.root).ok_or(NO_BUILD)?;
-        let mut names: Vec<String> = c.text("test").into_iter().flat_map(|t| t.split([',', ' '])).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+        let mut names: Vec<String> = c.text("test").map(asked).unwrap_or_default();
         if names.is_empty() && build.tool == Tool::Maven && build.module != build.top {
             // Maven would run the tests of the modules this one needs too.
             let own: Vec<Target> = test_files(&build.module).into_iter().map(|f| Target::whole(f, &JUNIT)).collect();
@@ -171,7 +172,7 @@ pub static JUNIT: Framework = Framework {
     tests: Some(&TESTS),
 };
 
-const NO_BUILD: &str = "Java's tests run through Maven or Gradle, and there is no pom.xml or build.gradle here";
+const NO_BUILD: &str = "Java's and Kotlin's tests run through Maven or Gradle, and there is no pom.xml or build.gradle here";
 
 impl From<Tool> for Jvm {
     fn from(tool: Tool) -> Self { match tool { Tool::Maven => Jvm::Maven, Tool::Gradle => Jvm::Gradle } }
@@ -194,7 +195,8 @@ static TESTS: Tests = Tests {
         let Some(test) = c.text("test") else { return Some((".".into(), true, None)) };
         if let Some(package) = test.strip_suffix(".*") { return Some((path(package), true, None)) }
         // `shop.CartTest$Empty#costsNothing` is the file's `CartTest.Empty.costsNothing`.
-        let first = test.split([',', ' ']).next().unwrap_or(test);
+        let all = asked(test);
+        let first = all.first().map_or(test, String::as_str);
         let class = first.split(['#', '$']).next().unwrap_or(first);
         let own = first.get(class.rfind('.').map_or(0, |dot| dot + 1)..).unwrap_or(first);
         Some((format!("{}.java", path(class)), false, own.contains(['#', '$']).then(|| own.replace(['#', '$'], "."))))
@@ -218,6 +220,20 @@ static TESTS: Tests = Tests {
     starts: None,
 };
 
+/// The names in a configuration's Test field. A Kotlin test's own name may hold what stands between two of them: it goes on until
+/// the next full name of a class or a test.
+fn asked(test: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for part in test.split_inclusive([',', ' ']) {
+        let class = part.split('#').next().unwrap_or_default();
+        match names.last_mut() {
+            Some(last) if last.contains('#') && (class.is_empty() || !part.contains(['.', '#'])) || !last.contains('#') && last.contains('$') && !class.contains('.') => last.push_str(part),
+            _ => names.push(part.to_owned()),
+        }
+    }
+    names.iter().map(|n| n.trim_matches([',', ' ']).to_owned()).filter(|n| !n.is_empty()).collect()
+}
+
 /// Where the results of `build`'s tests will be; which run's, its report says.
 fn results(build: &Build) -> Tap {
     let from = match build.tool { Tool::Maven => JavaResults::Maven, Tool::Gradle => JavaResults::Gradle(PathBuf::new()) };
@@ -232,12 +248,14 @@ fn test_files(dir: &Path) -> Vec<PathBuf> {
     while let Some(folder) = left.pop() {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) { left.push(path) } else if path.extension().is_some_and(|e| e == "java") { found.push(path) }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) { left.push(path) } else if is_source(&path) { found.push(path) }
         }
     }
     found.sort();
     found
 }
+
+fn is_source(path: &Path) -> bool { path.extension().is_some_and(|e| e == "java" || e == "kt") }
 
 /// The command that runs `targets` from their build's top folder `home`.
 fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String> {
@@ -248,7 +266,8 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     for b in &builds { if !modules.contains(&b.module) { modules.push(b.module.clone()) } }
     let mut sets: Vec<(String, Vec<&Target>)> = Vec::new();
     for t in targets {
-        let set = source_set(&t.file.to_string_lossy()).map_or_else(|| "test".to_owned(), |(set, _)| set.to_owned());
+        // A multiplatform project's common tests run with those of its JVM.
+        let set = source_set(&t.file.to_string_lossy()).map_or_else(|| "test".to_owned(), |(set, _)| if set == "commonTest" { "jvmTest" } else { set }.to_owned());
         match sets.iter_mut().find(|(s, _)| *s == set) { Some((_, of)) => of.push(t), None => sets.push((set, vec![t])) }
     }
     // The quick ones first.
@@ -274,8 +293,10 @@ fn test_plan(targets: &[Target], home: &Path, env: &Env) -> Result<Plan, String>
     Ok(Plan { cwd: home.to_path_buf(), program, args: words, env: env.vars.iter().map(|(k, v)| (k.into(), v.into())).collect(), label, from: None, tap: Some(results(build)), build: None, start: None, own: 0, jvm: Some(build.tool.into()), debugged: Vec::new(), imports: Vec::new(), under: None })
 }
 
-/// A target's name for a build tool: `shop.CartTest$Empty#costsNothing`, and a class's without its method.
-fn target_name(target: &Target) -> String {
+/// A target's name for a build tool: `shop.CartTest$Empty#costsNothing`, and a class's without its method. A Kotlin file may have
+/// several.
+fn target_names(target: &Target) -> Vec<String> {
+    if kotlin::is(&target.file.to_string_lossy()) { return kotlin::target_names(target) }
     let own = target.file.file_stem().unwrap_or_default().to_string_lossy();
     let (class, method) = match &target.selector {
         // A case (`positive[2]`) has no name there: its method runs.
@@ -284,13 +305,19 @@ fn target_name(target: &Target) -> String {
         _ => (&*own, None),
     };
     let class = class_name(&target.file, class);
-    method.map_or_else(|| class.clone(), |m| format!("{class}#{}", m.split(['[', '(', '{']).next().unwrap_or(m)))
+    vec![method.map_or_else(|| class.clone(), |m| format!("{class}#{}", m.split(['[', '(', '{']).next().unwrap_or(m)))]
 }
 
 /// The full name of the class that `file` calls `item` (`CartTest.Empty`): `shop.CartTest$Empty`.
 pub(crate) fn class_name(file: &Path, item: &str) -> String {
     let own = item.replace('.', "$");
-    match head(file, 64 << 10).as_deref().and_then(package) { Some(package) => format!("{package}.{own}"), None => own }
+    match package_of(file).filter(|p| !p.is_empty()) { Some(package) => format!("{package}.{own}"), None => own }
+}
+
+/// The package that the file at this path says it is in.
+fn package_of(file: &Path) -> Option<String> {
+    let text = head(file, 64 << 10)?;
+    if kotlin::is(&file.to_string_lossy()) { kotlin::package(&text) } else { package(&text).map(str::to_owned) }
 }
 
 /// What a build tool is told to run for `targets`: for whole files that are all the tests of a package and of those in it, the
@@ -299,41 +326,53 @@ fn names(targets: &[&Target], all: bool) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut add = |name: String| if !names.contains(&name) { names.push(name) };
     if targets.len() < 2 || targets.iter().any(|t| t.selector.is_some()) {
-        targets.iter().map(|t| target_name(t)).for_each(add);
+        targets.iter().flat_map(|t| target_names(t)).for_each(add);
         return names;
     }
-    // By the Java folder they are in: one for each module and source set.
+    let asked: HashSet<&Path> = targets.iter().map(|t| &*t.file).collect();
+    // By the Java or Kotlin folder they are in: one for each module and source set.
     let mut roots: Vec<(PathBuf, Vec<&Target>)> = Vec::new();
     for t in targets {
         let root = t.file.to_str().and_then(|p| p.strip_suffix(source_set(p)?.1)).map_or_else(PathBuf::new, PathBuf::from);
         match roots.iter_mut().find(|(r, _)| *r == root) { Some((_, of)) => of.push(t), None => roots.push((root, vec![t])) }
     }
-    let packages: Vec<Option<String>> = roots.iter().map(|(root, of)| whole_package(root, of)).collect();
+    let packages: Vec<Option<String>> = roots.iter().map(|(root, of)| whole_package(root, of, &asked)).collect();
     if all && packages.iter().all(|p| p.as_deref() == Some("")) { return names }
     for ((_, of), package) in roots.iter().zip(packages) {
-        match package.filter(|p| !p.is_empty()) { Some(package) => add(format!("{package}.*")), None => of.iter().map(|t| target_name(t)).for_each(&mut add) }
+        match package.filter(|p| !p.is_empty()) { Some(package) => add(format!("{package}.*")), None => of.iter().flat_map(|t| target_names(t)).for_each(&mut add) }
     }
     names
 }
 
-/// The innermost package that holds `targets`, in the Java folder `root`, when they are all its files: `shop.deep`.
-fn whole_package(root: &Path, targets: &[&Target]) -> Option<String> {
+/// The innermost package that holds `targets`, in the Java or Kotlin folder `root`, when all its files are `asked` for: `shop.deep`.
+fn whole_package(root: &Path, targets: &[&Target], asked: &HashSet<&Path>) -> Option<String> {
+    // Of files in no source set, the folders do not say the package.
+    if root.as_os_str().is_empty() { return None }
     let mut folders = targets.iter().map(|t| t.file.parent()?.strip_prefix(root).ok());
     let mut common = folders.next()??.to_path_buf();
     for dir in folders { let dir = dir?; while !dir.starts_with(&common) { common.pop(); } }
-    let asked: HashSet<&Path> = targets.iter().map(|t| &*t.file).collect();
+    // The package may have files of the other language, in its own folder.
+    let other = root.with_file_name(if root.ends_with("java") { "kotlin" } else { "java" }).join(&common);
     let mut left = vec![root.join(&common)];
+    left.extend(other.is_dir().then_some(other));
     while let Some(folder) = left.pop() {
         for entry in std::fs::read_dir(folder).ok()?.flatten() {
             let path = entry.path();
             if entry.file_type().ok()?.is_dir() { left.push(path) }
-            else if path.extension().is_some_and(|e| e == "java") && !asked.contains(&*path) { return None }
+            else if is_source(&path) && !asked.contains(&*path) { return None }
         }
     }
-    Some(common.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("."))
+    let common = dotted(&common);
+    if common.is_empty() || !targets.iter().any(|t| kotlin::is(&t.file.to_string_lossy())) { return Some(common) }
+    let mut before = targets.iter().map(|t| { let package = package_of(&t.file)?; kotlin::left_out(&package, &dotted(t.file.parent()?.strip_prefix(root).ok()?)).map(str::to_owned) });
+    let first = before.next()??;
+    before.all(|b| b.as_ref() == Some(&first)).then(|| kotlin::joined(&first, &common))
 }
 
-fn words(list: &[String]) -> String {
+/// The package that a folder's path stands for.
+fn dotted(folder: &Path) -> String { folder.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(".") }
+
+pub(super) fn words(list: &[String]) -> String {
     list.iter().map(|a| format!(" {}", quote_arg(a))).collect()
 }
 
@@ -362,46 +401,67 @@ fn build(c: &Configuration, place: &Place, tool: Tool, needed: bool, goals: &[St
 
 /// Whether Maven runs a class in the file at `path` by its name.
 fn surefire_runs(path: &str) -> bool {
-    let Some(name) = Path::new(path).file_name().and_then(|n| n.to_str()?.strip_suffix(".java")) else { return false };
+    let Some(name) = Path::new(path).file_name().and_then(|n| { let n = n.to_str()?; n.strip_suffix(".java").or_else(|| n.strip_suffix(".kt")) }) else { return false };
     ["Test", "Tests", "TestCase"].iter().any(|end| name.ends_with(end)) || name.starts_with("Test")
 }
 
-/// The test for a Java file, beside it or in the module's folder for tests, for the framework that its build names.
+/// The test for a Java or Kotlin file, beside it or in the module's folder for tests, for the framework that its build names.
 fn new_test(source: &Source) -> Option<NewTest> {
-    let stem = source.rel.strip_suffix(".java")?;
-    let name = stem.rsplit_once('/').map_or(stem, |(_, name)| name);
-    if test_file(source.rel) || ["package-info", "module-info"].contains(&name) { return None }
+    let kt = kotlin::is(source.rel);
+    let ending = if kt { ".kt" } else { ".java" };
+    let stem = source.rel.strip_suffix(ending)?;
+    let (folder, name) = stem.rsplit_once('/').map_or(("", stem), |(folder, name)| (folder, name));
+    // A Kotlin file may be called what no class is: `main.kt`.
+    let name = name.chars().enumerate().flat_map(|(i, c)| if kt && i == 0 { c.to_uppercase().collect::<Vec<_>>() } else { vec![c] }).collect::<String>();
+    if test_file(source.rel) || ["package-info", "module-info"].contains(&&*name) { return None }
     let path = match source_set(source.rel) {
         Some((set, rest)) => {
-            let module = source.rel.strip_suffix(rest)?.strip_suffix(&*format!("{set}/java/"))?;
-            format!("{module}test/java/{}Test.java", rest.strip_suffix(".java")?)
+            let (module, language) = ["java/", "kotlin/"].into_iter().find_map(|l| Some((source.rel.strip_suffix(rest)?.strip_suffix(l)?.strip_suffix(&*format!("{set}/"))?, l)))?;
+            // A multiplatform project's `src/commonMain`.
+            let tests = set.strip_suffix("Main").filter(|_| kt).map_or_else(|| "test".to_owned(), |set| format!("{set}Test"));
+            format!("{module}{tests}/{language}{}{name}Test{ending}", rest.rsplit_once('/').map_or(String::new(), |(folder, _)| format!("{folder}/")))
         }
-        None => format!("{stem}Test.java"),
+        None if folder.is_empty() => format!("{name}Test{ending}"),
+        None => format!("{folder}/{name}Test{ending}"),
     };
     let file = source.root.join(source.rel);
     let build = builds::of(file.parent()?, source.root);
     let framework = build.iter().flat_map(|b| b.module.ancestors().take_while(|d| d.starts_with(&b.top))).find_map(|dir| {
         let text = head(&builds::file(dir), 1 << 20)?.to_ascii_lowercase();
+        if kt && ["kotlin(\"test", "kotlin('test", "kotlin-test", "kotlin.test"].iter().any(|word| text.contains(word)) { return Some(3) }
         // JUnit 5 has the names of both.
         [("jupiter", 0), ("usejunitplatform", 0), ("spring-boot-starter-test", 0), ("testng", 2), ("junit", 1)].into_iter().find(|(word, _)| text.contains(word)).map(|(_, f)| f)
     }).unwrap_or(0);
     let (assertions, test, public) = match framework {
         0 => ("org.junit.jupiter.api.Assertions", "org.junit.jupiter.api.Test", ""),
         1 => ("org.junit.Assert", "org.junit.Test", "public "),
+        3 => ("kotlin.test", "", ""),
         _ => ("org.testng.Assert", "org.testng.annotations.Test", "public "),
     };
+    if kt {
+        let assertions = format!("{assertions}.*");
+        let imports: Vec<&str> = [&*assertions, test].into_iter().filter(|i| !i.is_empty()).collect();
+        let (text, caret) = kotlin::new_test(kotlin::package(source.text).as_deref(), &imports, &format!("{name}Test"));
+        return Some(NewTest { path, caret, text });
+    }
     let package = package(source.text).map_or(String::new(), |p| format!("package {p};\n\n"));
     let before = format!("{package}import static {assertions}.*;\n\nimport {test};\n\n{public}class {name}Test {{\n    @Test\n    {public}void test() {{\n        ");
     Some(NewTest { path, caret: before.len(), text: format!("{before}\n    }}\n}}\n") })
 }
 
 /// `new` with the class that its file is named for, in the package of its folder.
-fn placed(new: NewTest, _: &str) -> NewTest {
+fn placed(new: NewTest, before: &str) -> NewTest {
     let name = Path::new(&new.path).file_stem().and_then(|n| n.to_str()).unwrap_or_default();
-    let folder = source_set(&new.path).map(|(_, rest)| rest.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.replace('/', ".")));
+    let folder = |path: &str| source_set(path).map(|(_, rest)| rest.rsplit_once('/').map_or(String::new(), |(folder, _)| folder.replace('/', ".")));
+    let (folder, before) = (folder(&new.path), folder(before).unwrap_or_default());
+    let kt = kotlin::is(&new.path);
     let after = new.text.len() - new.caret;
     let text: String = new.text.split_inclusive('\n').map(|line| match (line.split_once("class "), &folder) {
         (Some((public, _)), _) => format!("{public}class {name} {{\n"),
+        (None, Some(folder)) if kt && line.starts_with("package ") => {
+            let package = line.trim_start_matches("package ").trim();
+            format!("package {}\n", kotlin::joined(kotlin::left_out(package, &before).unwrap_or_default(), folder))
+        }
         (None, Some(folder)) if line.starts_with("package ") && !folder.is_empty() => format!("package {folder};\n"),
         _ => line.to_owned(),
     }).collect();
@@ -414,7 +474,7 @@ fn init_script(cache: &Path) -> Result<OsString, String> {
 }
 
 /// The main class of `c`, built first; one that is a file runs as it is.
-fn application(c: &Configuration, place: &Place) -> Result<Plan, String> {
+pub(super) fn application(c: &Configuration, place: &Place) -> Result<Plan, String> {
     let main = c.text("main_class").unwrap_or_default();
     let jvm = c.list("vm_args");
     let own = |java: &Path| Some(format!("Java: {}", java.display()));
@@ -454,17 +514,17 @@ fn script(maven: &[OsString], module: &Path) -> OsString {
         cp=$(cat \"$f\"); rm -f \"$f\"; exec \"$0\" -cp {classes}:\"$cp\" \"$@\"", maven.join(" ")).into()
 }
 
-/// The source set of a file and its path in that set's Java folder: `src/main/java/shop/Cart.java`.
-fn source_set(path: &str) -> Option<(&str, &str)> {
-    path.match_indices("/java/").find_map(|(at, java)| {
+/// The source set of a file and its path in that set's Java or Kotlin folder: `src/main/java/shop/Cart.java`.
+pub(super) fn source_set(path: &str) -> Option<(&str, &str)> {
+    ["/java/", "/kotlin/"].iter().flat_map(|folder| path.match_indices(folder)).filter_map(|(at, folder)| {
         let (above, set) = path.get(..at)?.rsplit_once('/')?;
-        (above == "src" || above.ends_with("/src")).then_some((set, path.get(at + java.len()..)?))
-    })
+        (above == "src" || above.ends_with("/src")).then_some((at, (set, path.get(at + folder.len()..)?)))
+    }).min_by_key(|(at, _)| *at).map(|(_, found)| found)
 }
 
 /// Whether a file, by its path, holds tests: those of a source set for them, else one with a name such classes have.
-fn test_file(path: &str) -> bool {
-    let Some(stem) = path.strip_suffix(".java") else { return false };
+pub(super) fn test_file(path: &str) -> bool {
+    let Some(stem) = path.strip_suffix(".java").or_else(|| path.strip_suffix(".kt")) else { return false };
     if let Some((set, _)) = source_set(path) { return set == "test" || set == "it" || set.ends_with("Test") }
     let name = stem.rsplit_once('/').map_or(stem, |(_, name)| name);
     ["Test", "Tests", "TestCase", "IT"].iter().any(|end| name.ends_with(end)) || name.starts_with("Test")
@@ -493,6 +553,7 @@ fn has_main(text: &str) -> bool {
 fn open_file(file: &OpenFile) -> Option<Result<Configuration, &'static str>> {
     /// What [`OpenFile::text`] is cut to, nearly: the method may stand after it.
     const CUT: usize = 60 << 10;
+    if let Some(found) = kotlin::open_file(file) { return Some(found) }
     let stem = file.path.strip_suffix(".java")?;
     if test_file(file.path) { return Some(Err("This file holds tests: Run Tests in File runs them")) }
     if !has_main(file.text) && file.text.len() < CUT { return Some(Err("This class has no main method")) }
@@ -500,36 +561,40 @@ fn open_file(file: &OpenFile) -> Option<Result<Configuration, &'static str>> {
     let placed = || package(file.text).is_some_and(|p| stem.rsplit_once('/').is_some_and(|(dir, _)| { let p = p.replace('.', "/"); dir == p || dir.ends_with(&format!("/{p}")) }));
     let built = file.manifest && source_set(file.path).map_or_else(placed, |(set, _)| set == "main");
     let main = if built { class(file.path, file.text) } else { file.path.to_owned() };
-    Some(Ok(Configuration::new("", &JAVA).with("main_class", Value::Text(main))))
+    Some(Ok(Configuration::new("Java", &JAVA).with("main_class", Value::Text(main))))
 }
 
 /// What the build file in `dir` offers: a Spring Boot application of its module, and all the build's tests at its top.
 fn offers(dir: &Path, root: &Path, _: &Settings) -> Vec<Configuration> {
     let Some(build) = builds::of(dir, root).filter(|b| b.module == dir) else { return Vec::new() };
     let found = |name: &str, kind| Configuration { origin: Origin::Detected, ..Configuration::new(name, kind) };
-    let spring = builds::names_spring_boot(dir).then(|| spring_application(dir)).flatten().map(|class| {
+    let spring = builds::names_spring_boot(dir).then(|| spring_application(dir)).flatten().map(|(class, kind)| {
         let name = class.rsplit_once('.').map_or(&*class, |(_, name)| name);
-        found(&format!("Spring Boot: {name}"), &JAVA).with("main_class", Value::Text(class.clone()))
+        found(&format!("Spring Boot: {}", name.strip_suffix("Kt").filter(|_| kind == &KOTLIN).unwrap_or(name)), kind).with("main_class", Value::Text(class.clone()))
     });
     let tests = build.top == dir && build.modules().iter().any(|m| m.join("src/test").is_dir());
     spring.into_iter().chain(tests.then(|| found(JUNIT.label, &JUNIT))).collect()
 }
 
 /// The class of `module` that Spring Boot starts: the one with its annotation, in the folder nearest the top.
-fn spring_application(module: &Path) -> Option<String> {
+fn spring_application(module: &Path) -> Option<(String, Kind)> {
     let mut left = 500;
-    let mut folders = VecDeque::from([module.join("src/main/java")]);
+    let mut folders = VecDeque::from([module.join("src/main/java"), module.join("src/main/kotlin")]);
     while let Some(folder) = folders.pop_front() {
         let mut entries: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().collect();
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
             if entry.file_type().is_ok_and(|t| t.is_dir()) { folders.push_back(path); continue }
-            if path.extension().is_none_or(|e| e != "java") { continue }
+            if !is_source(&path) { continue }
             if left == 0 { return None }
             left -= 1;
             let Some(text) = head(&path, 64 << 10) else { continue };
-            if text.lines().any(|l| l.trim_start().starts_with("@SpringBootApplication")) { return Some(class(path.to_str()?, &text)) }
+            if !text.lines().any(|l| l.trim_start().starts_with("@SpringBootApplication")) { continue }
+            let path = path.to_str()?;
+            // Kotlin's `main` stands beside the class, mostly in the same file.
+            let Some(main) = (if kotlin::is(path) { kotlin::main_class(path, &text).map(|c| (c, &KOTLIN)) } else { Some((class(path, &text), &JAVA)) }) else { continue };
+            return Some(main);
         }
     }
     None
@@ -838,7 +903,7 @@ pub(crate) mod tests {
         assert_eq!(last("g", &failed), ["shop.CartTest.prices", "shop.CartTest.total", "shop.CartTest$Empty.costsNothing", "shop.CartTest$Broken", "shop.CartTest$Broken$*"]);
         assert_eq!(class_name(&file("m"), "CartTest.Empty.Deep"), "shop.CartTest$Empty$Deep");
         for (path, holds) in [("src/test/java/shop/Helper.java", true), ("core/src/intTest/java/A.java", true), ("src/it/java/A.java", true), ("src/main/java/shop/TestData.java", false), ("src/testFixtures/java/A.java", false),
-            ("test/CartTests.java", true), ("CartIT.java", true), ("CartTestCase.java", true), ("shop/Cart.java", false), ("shop/Contest.java", false), ("src/test/kotlin/CartTest.kt", false)] {
+            ("test/CartTests.java", true), ("CartIT.java", true), ("CartTestCase.java", true), ("shop/Cart.java", false), ("shop/Contest.java", false), ("src/test/kotlin/Cart.kt", true), ("src/test/kotlin/CartTest.groovy", false)] {
             assert_eq!(test_file(path), holds, "{path}");
         }
     }
@@ -870,9 +935,9 @@ pub(crate) mod tests {
         ] {
             assert_eq!(proposed(root, rel, text), Some((path.to_owned(), made)), "{rel}");
         }
-        for rel in ["m/core/src/main/java/shop/package-info.java", "m/core/src/main/java/module-info.java", "m/core/src/test/java/shop/Helper.java", "x/CartTest.java", "x/cart.kt"] { assert_eq!(proposed(root, rel, source), None, "{rel}") }
+        for rel in ["m/core/src/main/java/shop/package-info.java", "m/core/src/main/java/module-info.java", "m/core/src/test/java/shop/Helper.java", "x/CartTest.java", "x/cart.groovy"] { assert_eq!(proposed(root, rel, source), None, "{rel}") }
         let named = GROUP.new_test.unwrap().file().unwrap().named;
-        for (path, ok) in [("a/CartTest.java", true), ("CartTests.java", true), ("CartTestCase.java", true), ("TestCart.java", true), ("CartIT.java", false), ("Cart.java", false), ("a/CartTest.kt", false)] { assert_eq!(named(path), ok, "{path}") }
+        for (path, ok) in [("a/CartTest.java", true), ("CartTests.java", true), ("CartTestCase.java", true), ("TestCart.java", true), ("CartIT.java", false), ("Cart.java", false), ("a/CartTest.kt", true), ("a/CartTest.groovy", false)] { assert_eq!(named(path), ok, "{path}") }
     }
 
     /// `LENZ_JAVA_TESTS=1` with `java`, `mvn` and `gradle` on `PATH`.

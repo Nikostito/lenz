@@ -1,6 +1,6 @@
 # Running tests
 
-Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java),
+Lenz Code runs Ruby's RSpec and Minitest tests, [Go's tests](#go), [Python's](#python), [Java's](#java), [Kotlin's](#kotlin),
 [JavaScript's and TypeScript's](#javascript-and-typescript), [Rust's](#rust), and [C++'s](#c-and-c) from the editor, in both the desktop and the terminal editor. A run control sits in the gutter next to every test, the run
 happens in its own terminal tab, and when a test fails because two values differ, **Show Test Difference** opens them
 side by side in Lenz Diff.
@@ -30,7 +30,7 @@ top of the text menu (the tab menu offers the last two for a project file). The 
 a test file runs whole, a source file runs its test, as Go to Test finds it, and a folder runs every test file in
 it and in the folders inside it, as IntelliJ's Run 'Tests in folder' does.
 
-Lenz recognises (the other languages' are below: [Go](#go), [Python](#python), [Java](#java), [JavaScript and
+Lenz recognises (the other languages' are below: [Go](#go), [Python](#python), [Java](#java), [Kotlin](#kotlin), [JavaScript and
 TypeScript](#javascript-and-typescript), [Rust](#rust), [C++](#c-and-c)):
 
 - **RSpec:** `describe` / `context` / `feature` / `RSpec.describe` groups (nested), and `it` / `specify` /
@@ -70,7 +70,7 @@ skipped) and passes them to one command, named `RSpec: spec/models (12 files)` i
 same files again. A folder with no tests says so, an unsaved test file in it is refused like a file's, and so is a
 folder whose paths would pass 256 KiB of arguments.
 
-Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml`, `package.json`, `Cargo.toml` or Java build, an engine)
+Files of another runner or of another project (a nested `Gemfile`, `go.mod`, `pyproject.toml`, `package.json`, `Cargo.toml` or Maven or Gradle build, an engine)
 cannot share a command: each group runs by its own, one after the other, the largest first, for a folder and for the
 changes commands. It is one run: every file shows as running from the start, the failures are one list, each group has
 its own tab in the Run window, and a last message adds them up (`Tests: 12 passed, 1 failed in 2 groups`). A group that
@@ -114,7 +114,7 @@ Lenz finds by itself what runs a project's tests. **Run → Choose Tools for Thi
 | cargo test starts with | `cargo test` | `cargo +nightly test` |
 
 Lenz puts the tests to run, and what it needs for their results, after this beginning. The message at the start of a run
-shows it (`Running pytest: tests/test_cart.py (uv run pytest)`). Java has no such field: Maven's or Gradle's wrapper starts the tests.
+shows it (`Running pytest: tests/test_cart.py (uv run pytest)`). Java and Kotlin have no such field: Maven's or Gradle's wrapper starts the tests.
 
 **Some tests keep their runner,** whatever is chosen:
 
@@ -330,6 +330,23 @@ The words that choose the tests are these; Lenz adds a few that keep the output 
 Lenz reads Maven's results from the report files it writes to `target/surefire-reports`, and Gradle's from a script it
 adds on the command line (`-I`), which changes neither the build nor its exit status.
 
+## Kotlin
+
+Kotlin's tests run as [Java's](#java) do, through Maven or Gradle, also in a module that has both languages: the
+annotations of JUnit 5, JUnit 4 and TestNG, and `kotlin.test`. A test class has a control beside every test and every
+class that holds tests, in a file of any name.
+
+- A name in backticks shows as it is written: `` fun `an empty cart costs nothing`() `` runs as
+  `shop.CartTest.an empty cart costs nothing`. Surefire gives some characters a meaning (`#`, `*`, `,`, `(`, `[` and the
+  like): Maven gets `?` for them, which would also run a test whose name differs only there.
+- The results' failures lead to the `.kt` file whatever its folder is called.
+- A multiplatform build's `commonTest` runs on the JVM (`jvmTest`); its other targets do not run from here. This is not
+  tried yet.
+- Kotest's and Spek's tests have no controls, and neither have Android's.
+
+[Create Test](README.md) proposes `src/test/kotlin/shop/CartTest.kt` for `src/main/kotlin/shop/Cart.kt`, with
+`kotlin.test` where the build names it, else with JUnit or TestNG.
+
 ## JavaScript and TypeScript
 
 Lenz runs the tests of **Vitest**, **Jest**, **Node's own runner** (`node --test`) and **Bun**. A test file (`.test.`,
@@ -442,6 +459,6 @@ beside every `TEST`, `TEST_F`, `TEST_P`, `TYPED_TEST`, `TEST_CASE`, `SCENARIO` a
   `//go:build` line.
 - Verified with Ruby 3.3, RSpec 3.13, Minitest 5.20, Rails 8.1, Go 1.27, and pytest 7.0 to 9.2 with Python 3.8 and 3.11
   to 3.14 on Linux; unittest with Python 3.8 and 3.14, Django 6.1. The Python plugin needs Python 3.8 and pytest 7.0 or newer. Java's: Maven 3.10 with Surefire 2.22 to
-  3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. JavaScript's: Vitest 3 to 5,
+  3.6, Gradle 8.5 and 9.2, JUnit 4 and 5.11, TestNG 7.10, on Java 21; Gradle 7 is written for, not tried. Kotlin's: Kotlin 2.4 with JUnit 5.11, Maven 3.10 and Gradle 9.2. JavaScript's: Vitest 3 to 5,
   Jest 27.5 to 30.5, Node 18 to 26, Bun 1.4.5. Rust's: Rust 1.100. C++'s: GoogleTest 1.18, Catch2 3. Other versions and native macOS are
   unverified.

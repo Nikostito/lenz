@@ -394,7 +394,7 @@ normal Save. The [CSV guide](README.md#csv-tables) describes quoted/multiline fi
 
 ## Running tests
 
-In a test file of Ruby (`_spec.rb`, `_test.rb`, `test_*.rb` or under `spec/` or `test/`), Go (`_test.go`), Python, Java, JavaScript, TypeScript, Rust or C++ the gutter gains one cell, right
+In a test file of Ruby (`_spec.rb`, `_test.rb`, `test_*.rb` or under `spec/` or `test/`), Go (`_test.go`), Python, Java, Kotlin, JavaScript, TypeScript, Rust or C++ the gutter gains one cell, right
 of the line numbers and left of the fold mark, on every line that starts a test: `▶` not run, `●` running, `✓` passed,
 `✗` failed or raised, `○` skipped, faded when the file changed on disk after the result. Other files keep their gutter
 exactly as before. A click on the glyph runs that test or group in the run's terminal tab; while a run is in progress or
@@ -407,7 +407,7 @@ until it quits. See [Running tests](testing.md) for runners, results and limits.
 
 ## Breakpoints and debugging
 
-A file in a language Lenz debugs (Ruby, Go, Python, Java, JavaScript, TypeScript, Rust, C and C++), and any file with a breakpoint, has one more gutter cell, right of the two change-marker cells and left
+A file in a language Lenz debugs (Ruby, Go, Python, Java, Kotlin, JavaScript, TypeScript, Rust, C and C++), and any file with a breakpoint, has one more gutter cell, right of the two change-marker cells and left
 of the line number: `●` a breakpoint (faded until its file is loaded), `◆` one with a condition, `○` a disabled one,
 and `➤` where a debugged program is stopped. A click on the cell adds or removes the breakpoint on that line; with the
 caret on a marked line and nothing more specific to report, the status bar says what the mark is (the desktop draws
@@ -550,7 +550,7 @@ the Last saved pane remains read-only.
 | Delete line | Ctrl-Y; Cmd-Backspace (sent as Ctrl-U by macOS terminals, which macOS builds take) |
 | Go to super method / supertypes | Ctrl-U (IntelliJ keymap; on macOS terminals Ctrl-U deletes the line, so F10 → Navigate or right-click); one target opens, several list as Supers |
 | Go to test or subject | Ctrl-Shift-T where the terminal reports it (kitty protocol); the F10 menu |
-| Create test (Ruby, Go, Python, Java, JavaScript, TypeScript, Rust, C++) | the F10 menu (Navigate) |
+| Create test (Ruby, Go, Python, Java, Kotlin, JavaScript, TypeScript, Rust, C++) | the F10 menu (Navigate) |
 | Run / rerun / stop tests (Ruby, Go) | click a test's gutter glyph; Ctrl-Shift-F10 / Shift-F10 / Ctrl-F2 (IntelliJ keymap) where the terminal reports modified function keys; the F10 menu (Run) |
 | Copy reference (`Foo::Bar::Baz#foo_method`) | Ctrl-Alt-Shift-C where the terminal reports it (kitty protocol); the F10 menu or the right-click menu |
 | Next / previous tab | Ctrl-Tab / Ctrl-Shift-Tab |

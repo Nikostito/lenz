@@ -114,7 +114,8 @@ pub fn tests(tool: Tool, sets: &[(String, Vec<String>)]) -> Vec<OsString> {
             let mut words: Vec<OsString> = ["-B", "test", "-Dsurefire.failIfNoSpecifiedTests=false", "-DfailIfNoTests=false", "-DtrimStackTrace=false"].map(Into::into).into();
             // One entry for each class: Surefire runs only the last one's methods.
             let mut classes: Vec<(&str, Vec<&str>)> = Vec::new();
-            for name in sets.iter().flat_map(|(_, names)| names) {
+            let names: Vec<String> = sets.iter().flat_map(|(_, names)| names).map(|n| surefire(n)).collect();
+            for name in &names {
                 let (class, method) = name.split_once('#').map_or((&**name, None), |(c, m)| (c, Some(m)));
                 match classes.iter_mut().find(|(c, methods)| *c == class && methods.is_empty() == method.is_none()) {
                     Some((_, methods)) => methods.extend(method.filter(|m| !methods.contains(m))),
@@ -135,10 +136,19 @@ pub fn tests(tool: Tool, sets: &[(String, Vec<String>)]) -> Vec<OsString> {
             std::iter::once(set.into()).chain(names.iter().flat_map(|name| {
                 // A class's name does not stand for JUnit 4's classes inside it.
                 let inside = (!name.contains('#') && !name.ends_with(".*")).then(|| format!("{name}$*"));
-                [Some(name.replace('#', ".")), inside].into_iter().flatten().flat_map(|name| ["--tests".into(), name.into()])
+                [Some(name.replacen('#', ".", 1)), inside].into_iter().flatten().flat_map(|name| ["--tests".into(), name.into()])
             }))
         }).collect(),
     }
+}
+
+/// `name` as Surefire reads it, where one of Kotlin's holds what stands for something else there: `?` is any character.
+fn surefire(name: &str) -> String {
+    let (class, method) = name.split_once('#').map_or((name, None), |(c, m)| (c, Some(m)));
+    let plain = |part: &str| if !part.contains([' ', ',', '(', ')', '{', '}', '%', '!', '#']) { part.to_owned() } else {
+        part.chars().map(|c| if c.is_alphanumeric() || " _$.*?".contains(c) { c } else { '?' }).collect()
+    };
+    method.map_or_else(|| plain(class), |m| format!("{}#{}", plain(class), plain(m)))
 }
 
 /// The file that describes the build in `dir`.
@@ -146,15 +156,15 @@ pub fn file(dir: &Path) -> PathBuf {
     MANIFESTS.iter().map(|f| dir.join(f)).find(|f| f.is_file()).unwrap_or_else(|| dir.to_path_buf())
 }
 
-/// The folders of Java sources in `module`: the one for tests that its `pom.xml` names, and each `src/…/java`, `src/test/java`
-/// first.
+/// The folders of Java and Kotlin sources in `module`: the one for tests that its `pom.xml` names, and each `src/…/java` and
+/// `src/…/kotlin`, those of `src/test` first.
 pub fn sources(module: &Path) -> Vec<PathBuf> {
     let named = head(&module.join("pom.xml"), MAX_FILE).and_then(|text| {
         let pom = roxmltree::Document::parse(&text).ok()?;
         pom.descendants().find(|n| n.has_tag_name("testSourceDirectory") || n.tag_name().name() == "testSourceDirectory").and_then(|n| Some(module.join(n.text()?.trim())))
     });
-    let mut sets: Vec<PathBuf> = std::fs::read_dir(module.join("src")).into_iter().flatten().flatten().map(|e| e.path().join("java")).filter(|d| d.is_dir()).collect();
-    sets.sort_by_key(|d| (!d.ends_with("test/java"), d.clone()));
+    let mut sets: Vec<PathBuf> = std::fs::read_dir(module.join("src")).into_iter().flatten().flatten().flat_map(|e| ["java", "kotlin"].map(|l| e.path().join(l))).filter(|d| d.is_dir()).collect();
+    sets.sort_by_key(|d| (!["test/java", "test/kotlin"].iter().any(|t| d.ends_with(t)), d.clone()));
     named.into_iter().chain(sets).collect()
 }
 

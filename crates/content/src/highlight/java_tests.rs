@@ -6,11 +6,11 @@ use tree_sitter::{Node, Tree};
 use super::ruby_tests::{CHECK_EVERY, MAX_ITEMS, MAX_NAME, TestItem, TestItems, TestKind, TestStyle};
 
 /// The annotations that make a method a test.
-const TESTS: &[&str] = &["Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate"];
+pub(super) const TESTS: &[&str] = &["Test", "ParameterizedTest", "RepeatedTest", "TestFactory", "TestTemplate"];
 
 /// How a class says which of its methods are tests.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Rule {
+pub(super) enum Rule {
     /// Each by its annotation.
     Annotated,
     /// TestNG's `@Test` on the class: every public method.
@@ -56,11 +56,15 @@ pub(super) fn find(text: &str, tree: &Tree, current: &dyn Fn() -> bool) -> Optio
     Some(out)
 }
 
-/// Lists the method or class at `node` and returns its place in the list; `None` when the list is full or its name too long.
 fn push(out: &mut TestItems, node: Node, text: &str, kind: TestKind, parent: Option<u32>) -> Option<u32> {
-    if out.items.len() >= MAX_ITEMS { out.limited = true; return None }
     let place = node.child_by_field_name("name")?;
-    let own = text.get(place.byte_range())?;
+    add(out, place, node, text.get(place.byte_range())?, kind, parent)
+}
+
+/// Lists the method or class at `node`, whose name `own` stands at `place`, and returns its place in the list; `None` when the
+/// list is full or its name too long.
+pub(super) fn add(out: &mut TestItems, place: Node, node: Node, own: &str, kind: TestKind, parent: Option<u32>) -> Option<u32> {
+    if out.items.len() >= MAX_ITEMS { out.limited = true; return None }
     let name = match parent.and_then(|p| out.items.get(p as usize)) { Some(class) => format!("{}.{own}", class.name), None => own.to_owned() };
     // A name cut short is none that a build tool knows.
     if name.len() > MAX_NAME { return None }
@@ -70,7 +74,7 @@ fn push(out: &mut TestItems, node: Node, text: &str, kind: TestKind, parent: Opt
 }
 
 /// Leaves out the classes that hold no test, themselves or in a class inside.
-fn keep_those_with_tests(out: &mut TestItems) {
+pub(super) fn keep_those_with_tests(out: &mut TestItems) {
     let mut keep = vec![false; out.items.len()];
     for (i, item) in out.items.iter().enumerate().rev() {
         let holds = item.kind == TestKind::Example || keep.get(i).copied().unwrap_or_default();

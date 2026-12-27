@@ -337,9 +337,9 @@ fn why_java_cannot_be_debugged_is_said() {
         program
     };
     assert_eq!(refused(&mut s, Status::Starting), "Eclipse JDT LS is still starting: debug again when it is ready");
-    assert_eq!(refused(&mut s, Status::Restricted("x")), "Java is debugged through Eclipse JDT LS, which runs only in a folder you trust");
+    assert_eq!(refused(&mut s, Status::Restricted("x")), "Java and Kotlin are debugged through Eclipse JDT LS, which runs only in a folder you trust");
     java_debug_set(&mut s, &root, Value::Null);
-    assert_eq!(refused(&mut s, Status::Ready), "Debugging Java needs Microsoft's java-debug: Install Language Server… gets it");
+    assert_eq!(refused(&mut s, Status::Ready), "Debugging Java or Kotlin needs Microsoft's java-debug: Install Language Server… gets it, in a Java file");
     java_debug_set(&mut s, &root, json!("/java-debug.jar"));
     // Known only from the answer: still no tab.
     let api = Jdtls::serve(&mut s, &root.join("api"), Status::Ready);
@@ -357,7 +357,7 @@ fn why_java_cannot_be_debugged_is_said() {
     let mut s = project_with(d.path(), &[("x.rb", "x = 1\n"), ("api/pom.xml", "<project/>"), ("api/app/pom.xml", "<project/>"), (crate::run_config::FILE, RUN)], "x.rb");
     java_debug_set(&mut s, d.path(), json!("/java-debug.jar"));
     s.dispatch(Command::Launch { name: "Web".into(), debug: true });
-    assert_eq!((said(&s), run_tabs(&s).len()), ("Java is debugged through Eclipse JDT LS: open a Java file to start it", 0));
+    assert_eq!((said(&s), run_tabs(&s).len()), ("Java and Kotlin are debugged through Eclipse JDT LS, which starts now: debug again when it is ready", 0));
 }
 
 #[test]
@@ -424,6 +424,13 @@ fn debugged_java_tests_report_their_results() {
 
 /// A session on `files`, whose Java file `open` has started JDT LS, with java-debug.
 fn debugging(root: &Path, files: &[(&str, &str)], open: &str) -> Session {
+    let mut s = opened(root, files, open);
+    wait_for(&mut s, 90, "JDT LS", |s| s.state().provider().is_some_and(|v| v.status == semantics::Status::Ready));
+    s
+}
+
+/// The same before any server is ready.
+fn opened(root: &Path, files: &[(&str, &str)], open: &str) -> Session {
     for (name, text) in files {
         std::fs::create_dir_all(root.join("project").join(name).parent().unwrap()).unwrap();
         std::fs::write(root.join("project").join(name), text).unwrap();
@@ -439,7 +446,6 @@ fn debugging(root: &Path, files: &[(&str, &str)], open: &str) -> Session {
     s.dispatch(Command::OpenRoot(project.clone()));
     wait_for(&mut s, 10, "the project", |s| s.state().project().is_some());
     java_tests::open(&mut s, &project.join(open));
-    wait_for(&mut s, 90, "JDT LS", |s| s.state().provider().is_some_and(|v| v.status == semantics::Status::Ready));
     s
 }
 
@@ -929,4 +935,63 @@ fn the_installed_java_debug_shows_values_and_library_sources() {
     go(&mut s, DebugCommand::Resume);
     slow(&mut s, "its end", over);
     all_gone(&mut s, &root);
+}
+
+/// With the installed tools and JDT LS, as [`no_port_of_java_debug_is_open`] needs them: a build with no Java file open.
+#[test]
+fn the_installed_java_debug_debugs_kotlin() {
+    if std::env::var_os("LENZ_JAVA_TESTS").is_none() { return }
+    for tool in ["m", "g"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let project = root.join("project");
+        crate::run_config::kotlin::tests::shop(&root);
+        std::fs::rename(root.join(tool), &project).unwrap();
+        let (main, test) = (project.join("src/main/kotlin/shop/Main.kt"), project.join("src/test/kotlin/CartTests.kt"));
+        let mut s = opened(&root, &[], "src/main/kotlin/shop/Main.kt");
+        mark(&mut s, &main, 7, |b| b.condition = Some("price == 2 && sum == 40".into()));
+        mark(&mut s, &main, 5, |b| b.log_message = Some("of {prices.size()}".into()));
+        mark(&mut s, &main, 26, |_| {});
+        // No Java file is open: the first Debug starts JDT LS.
+        s.dispatch(Command::LaunchFile { debug: true });
+        assert!(said(&s).ends_with("which starts now: debug again when it is ready"), "{}", said(&s));
+        wait_for(&mut s, 90, "JDT LS", |s| s.state.semantics.debugs_java());
+        s.dispatch(Command::LaunchFile { debug: true });
+        stopped(&mut s, &main, 7);
+        let names: Vec<String> = s.state().debug().unwrap().debugger.variable_rows().iter().filter(|r| r.depth > 0).map(|r| r.name.clone()).collect();
+        assert!(["price", "sum", "this"].iter().all(|n| names.iter().any(|m| m == n)) && !names.iter().any(|n| n.starts_with("$i$")), "{names:?}");
+        assert_eq!((evaluate(&mut s, "price + sum").as_str(), evaluate(&mut s, "prices.size()").as_str(), evaluate(&mut s, "new Cart(prices).total()").as_str()), ("42", "2", "42"));
+        // The loop is in Kotlin's own library: its lines count as the call's.
+        let mut lines = Vec::new();
+        while !at(&s, &main, 9) {
+            go(&mut s, DebugCommand::Step(debug_core::Step::Over));
+            slow(&mut s, "a step", |s| over(s) || now(s) == Now::Stopped && !s.state().debug().unwrap().debugger.frames().is_empty());
+            assert!(lines.len() < 9 && !over(&s), "{lines:?}");
+            lines.push(s.state().debug().unwrap().debugger.frames()[0].line);
+        }
+        assert!(lines.iter().all(|l| (6..=9).contains(l)), "{lines:?}");
+        go(&mut s, DebugCommand::Resume);
+        stopped(&mut s, &main, 26);
+        assert_eq!((value(&s, "total").as_deref(), evaluate(&mut s, "total * 2").as_str()), (Some("42"), "84"));
+        go(&mut s, DebugCommand::Resume);
+        slow(&mut s, "its end", over);
+        assert!(tab_text(&s).contains("42 euro") && console(&s).iter().any(|l| l.trim() == "of 2"), "{:?} {}", console(&s), tab_text(&s));
+        s.clear_breakpoints();
+        // A test whose name has spaces and a comma, and the file's other class.
+        mark(&mut s, &test, 14, |_| {});
+        s.dispatch(Command::DebugTests(RunScope::Line(13)));
+        stopped(&mut s, &test, 14);
+        go(&mut s, DebugCommand::Resume);
+        slow(&mut s, "its end", |s| over(s) && !s.state().test_results().running());
+        assert_eq!(said(&s), "Debug JUnit: CartTest.Breaks (1) #x: 0 passed, 1 failed");
+        s.clear_breakpoints();
+        mark(&mut s, &test, 23, |_| {});
+        s.dispatch(Command::DebugTests(RunScope::Line(22)));
+        stopped(&mut s, &test, 23);
+        go(&mut s, DebugCommand::Resume);
+        slow(&mut s, "its end", |s| over(s) && !s.state().test_results().running());
+        assert_eq!(said(&s), "Debug JUnit: SecondTest.runs: 1 passed, 0 failed");
+        s.clear_breakpoints();
+        all_gone(&mut s, &root);
+    }
 }
