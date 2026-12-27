@@ -8,7 +8,11 @@
 
 use super::*;
 use std::collections::HashMap;
-use crate::run_config::{self, CWD, Configuration, ENV, Field, Input, Kind, NAME, Origin, Part, Place, Value};
+use crate::run_config::{self, environment::Environment, CWD, Configuration, ENV, Field, Input, Kind, NAME, Origin, Part, Place, Value};
+
+mod tools;
+pub use tools::{ENVIRONMENT, Seen};
+use tools::{Pick, Tool};
 
 /// A field of a configuration in the dialog, by its key in the project's file.
 pub type FieldId = &'static str;
@@ -26,6 +30,8 @@ pub enum FieldInput {
     Folder,
     /// The configurations a compound starts, ticked in a list: [`RunDialog::members`].
     Members,
+    /// Chosen from its list, never typed.
+    Listed,
 }
 
 /// A row of a compound's list: a program it can start, or something it lists and does not start.
@@ -42,11 +48,14 @@ pub struct MemberRow {
 }
 
 /// One value a field's list offers: what it sets, what the list says, and how far in (a folder under its parent).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FieldOption {
     pub value: String,
     pub label: String,
     pub depth: u16,
+    /// Beside it: where a version comes from.
+    pub note: String,
+    pick: Pick,
 }
 
 /// The list open under a field: its values, the one highlighted, and what is typed to narrow it.
@@ -56,13 +65,25 @@ pub struct Picker {
     options: Vec<FieldOption>,
     pub at: usize,
     pub filter: String,
+    /// More of its values are being looked for.
+    pub waiting: bool,
+    /// The language whose versions it lists.
+    versions: Option<&'static Environment>,
+    /// What the filter stands for when it is typed as the path of a program.
+    typed: Option<FieldOption>,
 }
 
 impl Picker {
+    fn of(field: FieldId, options: Vec<FieldOption>) -> Self {
+        Self { field, options, at: 0, filter: String::new(), waiting: false, versions: None, typed: None }
+    }
+
     /// The values shown: all, or those whose value holds what is typed (shown by their whole path then).
     pub fn shown(&self) -> Vec<FieldOption> {
+        if let Some(typed) = &self.typed { return vec![typed.clone()] }
         let filter = self.filter.trim().to_lowercase();
         if filter.is_empty() { return self.options.clone() }
+        if self.versions.is_some() { return self.options.iter().filter(|o| [&o.label, &o.note].iter().any(|t| t.to_lowercase().contains(&filter))).cloned().collect() }
         self.options.iter().filter(|o| o.value.to_lowercase().contains(&filter))
             .map(|o| FieldOption { label: if o.value.is_empty() { o.label.clone() } else { o.value.clone() }, depth: 0, ..o.clone() }).collect()
     }
@@ -82,9 +103,11 @@ pub struct FieldView {
     pub part: Part,
     /// Holds a few characters: a port.
     pub narrow: bool,
+    /// What to know about its value.
+    pub note: Option<String>,
 }
 
-/// A row of the dialog's tree: a kind's heading, or a configuration under it.
+/// A row of the dialog's tree: a kind's heading, or a configuration under it; last what the projects run on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeRow {
     pub depth: u16,
@@ -99,6 +122,12 @@ pub struct TreeRow {
     pub found: bool,
     /// An entry of the file Lenz cannot use (or their heading); [`RunDialog::broken`] says why.
     pub broken: bool,
+    /// Of the *Tools*: its index (see [`RunDialog::tool`]).
+    pub tool: Option<usize>,
+    /// Whether the projects inside it show; `None`: it has none.
+    pub open: Option<bool>,
+    /// What a file of a tool's language may be called, for its icon.
+    pub file: Option<&'static str>,
 }
 
 /// A row of the + menu: a framework to add a configuration of.
@@ -178,6 +207,14 @@ pub enum DialogCommand {
     /// Set the field to row `n` of the open list (the highlighted one when `None`), and close it.
     PickerChoose(Option<usize>),
     ClosePicker,
+    /// Open it at the *Tools* row of the open file's project and language, else at the first one.
+    OpenTools,
+    /// Take *Tools* row `n` in use, instead of a configuration.
+    SelectTool(usize),
+    /// Show the projects inside *Tools* row `n`, or fold them.
+    Fold(usize, bool),
+    /// Go to the next row of the tree, or the previous one.
+    Step(bool),
 }
 
 /// What a compound lists: a configuration of the dialog, whatever its name becomes, or the name of none of them.
@@ -217,6 +254,10 @@ pub struct RunDialog {
     /// Names to remove from the file on Apply.
     removed: Vec<String>,
     selected: Option<usize>,
+    /// What the projects run on, the one in use in place of a configuration, and what its field shows.
+    tools: Vec<Tool>,
+    tool: Option<usize>,
+    said: (String, Option<String>),
     /// Why the last Apply wrote nothing.
     pub error: Option<String>,
     /// What the last Apply or Import did.
@@ -319,8 +360,8 @@ impl Entry {
 }
 
 impl RunDialog {
-    fn new(list: run_config::Contents, found: Arc<run_config::Found>) -> Self {
-        let mut d = Self { entries: Vec::new(), keys: 0, found, removed: Vec::new(), selected: None, error: None, notice: None, picker: None };
+    fn new(list: run_config::Contents, found: Arc<run_config::Found>, tools: Vec<Tool>) -> Self {
+        let mut d = Self { entries: Vec::new(), keys: 0, found, removed: Vec::new(), selected: None, tools, tool: None, said: Default::default(), error: None, notice: None, picker: None };
         for e in list.configurations.iter().map(Entry::of).chain(list.broken.into_iter().map(Entry::broken)) { d.insert(d.entries.len(), e) }
         d.selected = (!d.entries.is_empty()).then_some(0);
         d.link_members();
@@ -407,21 +448,22 @@ impl RunDialog {
         self.selected.filter(|&i| i < self.entries.len())
     }
 
-    /// The configurations by kind, in RubyMine's order: each kind with any, as a heading, then its configurations; last
-    /// what Lenz does not understand.
+    /// The configurations by kind, in RubyMine's order: each kind with any, as a heading, then its configurations; then
+    /// what Lenz does not understand; last what the projects run on.
     pub fn tree(&self) -> Vec<TreeRow> {
         let mut rows = Vec::new();
         for kind in run_config::frameworks().map(Some).chain([None]) {
             let mine: Vec<(usize, &Entry)> = self.entries.iter().enumerate().filter(|(_, e)| e.kind.as_ref().ok().copied() == kind).collect();
             if mine.is_empty() { continue }
             let broken = kind.is_none();
-            rows.push(TreeRow { depth: 0, label: kind.map_or("Not understood", |k| k.heading).into(), kind, entry: None, changed: false, found: false, broken });
+            rows.push(TreeRow { depth: 0, label: kind.map_or("Not understood", |k| k.heading).into(), kind, entry: None, changed: false, found: false, broken, tool: None, open: None, file: None });
             for (i, e) in mine {
                 let name = e.text(NAME.key).trim();
                 let changed = self.unsaved(e);
-                rows.push(TreeRow { depth: 1, label: if name.is_empty() { "Unnamed".into() } else { name.to_owned() }, kind, entry: Some(i), changed, found: e.found && !changed, broken });
+                rows.push(TreeRow { depth: 1, label: if name.is_empty() { "Unnamed".into() } else { name.to_owned() }, kind, entry: Some(i), changed, found: e.found && !changed, broken, tool: None, open: None, file: None });
             }
         }
+        rows.extend(self.tool_rows());
         rows
     }
 
@@ -453,7 +495,7 @@ impl RunDialog {
 
     /// The selected configuration's fields, in RubyMine's order for its kind.
     pub fn fields(&self) -> Vec<FieldView> {
-        let Some(e) = self.selected().map(|i| &self.entries[i]) else { return Vec::new() };
+        let Some(e) = self.selected().map(|i| &self.entries[i]) else { return self.tool_fields() };
         e.fields().iter().map(|f| FieldView {
             id: f.key,
             label: f.label,
@@ -463,6 +505,7 @@ impl RunDialog {
             error: e.error(f),
             part: f.part,
             narrow: matches!(f.input, Input::Port),
+            note: None,
         }).collect()
     }
 
@@ -479,6 +522,10 @@ impl RunDialog {
 
     /// Whether anything was changed, added or removed since it opened or was last applied.
     pub fn changed(&self) -> bool {
+        self.configurations_changed() || self.tools_changed()
+    }
+
+    fn configurations_changed(&self) -> bool {
         !self.removed.is_empty() || self.entries.iter().any(|e| self.unsaved(e))
     }
 
@@ -528,22 +575,31 @@ impl Session {
     pub(super) fn run_dialog_command(&mut self, command: DialogCommand) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.launch_refused("Open a project folder first") };
-        if let DialogCommand::Open(name) = command {
+        let tools = matches!(command, DialogCommand::OpenTools);
+        if let DialogCommand::Open(_) | DialogCommand::OpenTools = command {
             let (list, error) = run_config::all(&root, &self.state.found);
-            let mut dialog = RunDialog::new(list, self.state.found.clone());
-            let wanted = name.or_else(|| self.launches_last_name());
+            let (rows, at) = self.tools_of(&root, tools);
+            let mut dialog = RunDialog::new(list, self.state.found.clone(), rows);
+            let wanted = if let DialogCommand::Open(Some(name)) = command { Some(name) } else { self.launches_last_name() };
             if let Some(i) = wanted.and_then(|n| dialog.entries.iter().position(|e| e.original.as_deref() == Some(n.as_str()))) { dialog.selected = Some(i) }
+            if tools && !dialog.tools.is_empty() { dialog.choose(None, Some(at.unwrap_or(0))) }
             dialog.error = error;
             self.state.run_dialog = Some(dialog);
+            self.say_tool(&root);
             return repaint;
         }
         let Some(d) = self.state.run_dialog.as_mut() else { return Effect::default() };
         // Anything else done in the dialog closes a field's open list.
         if !matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_) | DialogCommand::PickerChoose(_) | DialogCommand::ClosePicker) { d.picker = None }
         d.notice = None;
+        // What the row in use shows is read from the disk: not again while its list is only looked through.
+        let listing = matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_) | DialogCommand::ClosePicker);
         match command {
-            DialogCommand::Open(_) => {}
-            DialogCommand::Select(i) => if i < d.entries.len() { d.selected = Some(i) },
+            DialogCommand::Open(_) | DialogCommand::OpenTools => {}
+            DialogCommand::Select(i) => if i < d.entries.len() { d.choose(Some(i), None) },
+            DialogCommand::SelectTool(i) => if i < d.tools.len() { d.choose(None, Some(i)) },
+            DialogCommand::Fold(i, open) => d.fold(i, open),
+            DialogCommand::Step(forward) => d.step(forward),
             DialogCommand::Add { kind, folder } => {
                 let mut name = "Unnamed".to_owned();
                 let mut n = 2;
@@ -553,7 +609,7 @@ impl Session {
                 e.in_file = false;
                 e.changed = true;
                 d.insert(d.entries.len(), e);
-                d.selected = Some(d.entries.len() - 1);
+                d.choose(Some(d.entries.len() - 1), None);
             }
             DialogCommand::Remove => if let Some(i) = d.selected() {
                 let e = d.entries.remove(i);
@@ -586,6 +642,7 @@ impl Session {
                 if id == NAME.key { d.name_members() }
             },
             DialogCommand::ToggleMember(n) => d.toggle_member(n),
+            DialogCommand::OpenPicker(_) if d.tool.is_some() => self.open_versions(&root),
             DialogCommand::OpenPicker(id) => if let Some(i) = d.selected() {
                 let e = &d.entries[i];
                 let current = e.text(id).trim().to_owned();
@@ -595,7 +652,7 @@ impl Session {
                         let place = Place { root: root.clone(), cwd: root.join(e.text(CWD.key).trim()), env: run_config::Env::default(), cache: PathBuf::new() };
                         let mut names: Vec<String> = usual.iter().map(|s| (*s).to_owned()).collect();
                         names.extend(more(&place).into_iter().filter(|n| !usual.contains(&n.as_str())));
-                        names.into_iter().map(|n| FieldOption { label: n.clone(), value: n, depth: 0 }).collect()
+                        names.into_iter().map(|n| FieldOption { label: n.clone(), value: n, ..FieldOption::default() }).collect()
                     }
                     // The project folder, then its folders as a tree (those the project's index holds: ignored ones never).
                     Some(Input::Folder) => {
@@ -606,22 +663,34 @@ impl Session {
                             for n in 1..=parts.len() { dirs.insert(parts[..n].to_vec()); }
                             if dirs.len() >= PICKER_FOLDERS { break }
                         }
-                        std::iter::once(FieldOption { value: String::new(), label: "the project folder".into(), depth: 0 })
+                        std::iter::once(FieldOption { label: "the project folder".into(), ..FieldOption::default() })
                             .chain(dirs.into_iter().take(PICKER_FOLDERS).map(|parts| FieldOption {
                                 value: parts.join("/"),
                                 label: parts.last().cloned().unwrap_or_default(),
                                 depth: parts.len() as u16,
+                                ..FieldOption::default()
                             })).collect()
                     }
                     _ => Vec::new(),
                 };
                 if !options.is_empty() {
                     let at = options.iter().position(|o| o.value == current).unwrap_or(0);
-                    if let Some(d) = self.state.run_dialog.as_mut() { d.picker = Some(Picker { field: id, options, at, filter: String::new() }) }
+                    if let Some(d) = self.state.run_dialog.as_mut() { d.picker = Some(Picker { at, ..Picker::of(id, options) }) }
                 }
             },
             DialogCommand::PickerSelect(n) => if let Some(p) = d.picker.as_mut() { p.at = n.min(p.shown().len().saturating_sub(1)) },
-            DialogCommand::PickerFilter(text) => if let Some(p) = d.picker.as_mut() { p.filter = text; p.at = 0 },
+            DialogCommand::PickerFilter(text) => if let Some(p) = d.picker.as_mut() {
+                p.typed = p.versions.and_then(|environment| tools::typed(environment, &text, self.home.as_deref()));
+                (p.filter, p.at) = (text, 0);
+            },
+            DialogCommand::PickerChoose(n) if let Some(p) = d.picker.as_mut() && let Some(environment) = p.versions => {
+                match p.shown().into_iter().nth(n.unwrap_or(p.at)).map(|o| o.pick) {
+                    Some(Pick::Version(version)) => { d.picker = None; d.choose_version(version) }
+                    Some(Pick::Program) => (p.filter, p.typed, p.at) = ("/".into(), tools::typed(environment, "/", None), 0),
+                    // It stays open, for the versions to come or a corrected path.
+                    Some(Pick::Refused | Pick::Value) | None => {}
+                }
+            }
             DialogCommand::PickerChoose(n) => if let Some(p) = d.picker.take() {
                 let shown = p.shown();
                 if let (Some(o), Some(i)) = (shown.get(n.unwrap_or(p.at)), d.selected()) {
@@ -655,7 +724,7 @@ impl Session {
                     d.insert(d.entries.len(), e);
                     added += 1;
                 }
-                if added > 0 { d.selected = Some(d.entries.len() - 1) }
+                if added > 0 { d.choose(Some(d.entries.len() - 1), None) }
                 let mut said = match added {
                     0 if left.is_empty() => format!("No RubyMine run configurations in .run or .idea{}", if found.temporary > 0 { format!(" ({} temporary ones are left out)", found.temporary) } else { String::new() }),
                     0 => "Imported no RubyMine run configurations".into(),
@@ -670,6 +739,7 @@ impl Session {
             }
             DialogCommand::Press(button) => return self.press_run_dialog(button, &root),
         }
+        if !listing { self.say_tool(&root) }
         repaint
     }
 
@@ -718,11 +788,24 @@ impl Session {
         }
     }
 
-    /// Write every change: removals, then each changed or added configuration in place of its old table.
+    /// Write every change: what the projects run on, then the configurations. What was written stays so when the rest cannot be.
     fn apply_run_dialog(&mut self, root: &Path) -> Result<(), String> {
-        if let Some(why) = self.run_file_busy() { return Err(why) }
         let Some(d) = self.state.run_dialog.as_ref() else { return Ok(()) };
         if let Some(why) = d.unappliable() { return Err(why) }
+        let configurations = d.configurations_changed();
+        let tools = self.apply_tools()?;
+        let configurations = if configurations { Some(self.apply_configurations(root)?) } else { None };
+        if let Some(d) = self.state.run_dialog.as_mut() {
+            d.error = None;
+            d.notice = Some([tools, configurations].into_iter().flatten().collect::<Vec<_>>().join(". "));
+        }
+        Ok(())
+    }
+
+    /// Write the file: removals, then each changed or added configuration in place of its old table. What was done.
+    fn apply_configurations(&mut self, root: &Path) -> Result<String, String> {
+        if let Some(why) = self.run_file_busy() { return Err(why) }
+        let Some(d) = self.state.run_dialog.as_ref() else { return Err("The dialog is closed".into()) };
         let current = run_config::read(root)?;
         // Each one written: its key, its name in the file, and what it is now.
         let written: Vec<(u64, Option<String>, Configuration)> = d.entries.iter().filter(|e| d.unsaved(e))
@@ -747,11 +830,9 @@ impl Session {
                 }
             }
             d.link_members();
-            d.error = None;
-            d.notice = Some(format!("Saved {count} change{} in {}", if count == 1 { "" } else { "s" }, run_config::FILE));
         }
         self.state.messages.push(format!("Saved {count} run configuration change{} in {}", if count == 1 { "" } else { "s" }, run_config::FILE));
         self.reload_run_file(root);
-        Ok(())
+        Ok(format!("Saved {count} change{} in {}", if count == 1 { "" } else { "s" }, run_config::FILE))
     }
 }

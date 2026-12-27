@@ -513,7 +513,7 @@ mod unit {
         for tool in ["vitest", "jest"] { put(&root, &format!("node_modules/.bin/{tool}"), "") }
         put(&root, "node_modules/tsx/package.json", "{}");
         let bin = programs(&["node", "bun"]);
-        let env = Env { vars: vec![("PATH".into(), bin.path().to_str().unwrap().into())], own: None };
+        let env = Env { vars: vec![("PATH".into(), bin.path().to_str().unwrap().into())], own: None, ..Env::default() };
         let report = Report { cache: d.path().join("my cache"), file: d.path().join("my run.jsonl") };
         let target = |kind: Kind, file: &str, name: Option<(&str, bool)>| Target { selector: name.map(|(n, inside)| if inside { Selector::Class(n.into()) } else { Selector::Method(n.into()) }), ..Target::whole(root.join(file), kind) };
         let run = |kind: Kind, targets: &[(&str, Option<(&str, bool)>)]| {

@@ -525,8 +525,9 @@ impl Session {
         let tests = kind.tests.ok_or(NO_RUNNER)?;
         let home = (tests.home)(&first.file, stop.as_deref());
         // What its language server runs in (Ruby's `providers.ruby-lsp`): a Dock launch has no other.
-        let env = run_config::env(kind, &self.state.found, self.state.semantics.settings(), stop.as_deref().unwrap_or(&home), &home);
+        let env = run_config::env(kind, &self.state.found, self.state.semantics.settings(), stop.as_deref().unwrap_or(&home), &home, &[])?;
         let mut plan = (tests.plan)(&group.targets, &home, &env)?;
+        if env.said.is_some() { plan.from = env.said }
         if let Some(what) = &group.what { plan.label = format!("{}: {what}", kind.label); }
         let names = group.names.clone().unwrap_or_else(|| group.targets.iter().map(|t| self.target_name(t)).collect());
         let marks = group.targets.iter().map(|t| t.file.clone()).zip(names).collect();
@@ -538,8 +539,8 @@ impl Session {
     pub(super) fn run_test_configuration(&mut self, c: Configuration, debug: bool) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return self.run_refused("Open a project folder first") };
-        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
-        let plan = match run_config::plan(&c, &root, &env, &self.index_cache_dir) {
+        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root), &c.env);
+        let plan = match env.and_then(|env| run_config::plan(&c, &root, &env, &self.index_cache_dir)) {
             Ok(plan) => plan,
             Err(why) => return self.launch_refused(&why),
         };

@@ -142,7 +142,7 @@ impl Project {
     }
 
     fn plan(&self, targets: &[Target]) -> Plan {
-        let env = Env { vars: vec![("PATH".into(), self.path.to_str().unwrap().to_owned())], own: None };
+        let env = Env { vars: vec![("PATH".into(), self.path.to_str().unwrap().to_owned())], ..Default::default() };
         (self.kind.tests.unwrap().plan)(targets, &self.root, &env).unwrap()
     }
 

@@ -6,6 +6,8 @@ mod vim;
 mod setup_and_feedback;
 mod test_runs;
 mod hierarchy_marks;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod run_tools;
 #[cfg(all(feature = "ai", unix))]
 mod companion;
 

@@ -18,6 +18,7 @@ use std::{
 use crate::test_run::Plan;
 
 mod debuggers;
+pub mod environment;
 mod find;
 mod frameworks;
 pub mod go;
@@ -29,7 +30,7 @@ pub mod rubymine;
 pub mod rust;
 
 pub use debuggers::{Aid, Begin, Debugger, Way, always_stops, built, debugged, for_file, for_kind, undebuggable, unused};
-pub use find::{Found, SUBPROJECTS, find};
+pub use find::{Found, Project, SUBPROJECTS, find};
 pub(crate) use frameworks::same_group;
 pub use frameworks::{COMMAND, COMPOUND, CWD, ENV, Env, Field, FindRunner, Folders, Framework, GROUPS, Group, Icon, Input, Kind, Made, NAME, NewTests, OpenFile, Own, Part, Place, Source, Tests, framework, frameworks, runner, runners, runs_tests, same_language, swept_framework, test_framework, test_path};
 pub(crate) use frameworks::{Here, made, new_tests};
@@ -181,10 +182,16 @@ pub fn open_file(root: &Path, file: &Path, text: &str) -> Result<Configuration, 
 const NOT_RUN: &str = "Lenz cannot run this kind of file yet";
 
 /// The environment `kind` runs in, in the folder `dir` of the opened `root`: its language's. What belongs to no language takes
-/// that of the first one the project has.
-pub(crate) fn env(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings, root: &Path, dir: &Path) -> Env {
-    let own = frameworks::group_of(kind).filter(|g| !g.manifests.is_empty());
-    own.or_else(|| GROUPS.iter().copied().find(|g| found.has(g))).map(|g| g.env(settings, root, dir)).unwrap_or_default()
+/// that of the first one the project has. The user's choices for that folder are laid over it, except where the variables
+/// `given` by a configuration choose; `Err`: a chosen version is gone.
+pub(crate) fn env(kind: Kind, found: &Found, settings: &crate::semantics::provider::Settings, root: &Path, dir: &Path, given: &[(String, String)]) -> Result<Env, String> {
+    let own = frameworks::group_of(kind).filter(|g| !g.manifests.is_empty()).or_else(|| GROUPS.iter().copied().find(|g| found.has(g)));
+    let mut env = own.map(|g| g.env(settings, root, dir)).unwrap_or_default();
+    if !settings.tools.is_null() {
+        let home = lenz_content::dirs::home().map(PathBuf::from).unwrap_or_default();
+        environment::choose(&mut env, own, settings, given, &environment::Look::here(root, dir, &home))?;
+    }
+    Ok(env)
 }
 
 #[derive(serde::Deserialize)]
@@ -524,7 +531,7 @@ pub fn plan(c: &Configuration, root: &Path, env: &Env, cache: &Path) -> Result<P
     plan.env.extend(c.env.iter().map(|(k, v)| (k.into(), v.into())));
     // The provider's own program, unless the configuration's own `PATH` finds the programs.
     let own = frameworks::group_of(c.kind).filter(|g| g.tool.is_some());
-    plan.from = if plan.from.is_some() { plan.from } else if c.env.iter().any(|(k, _)| k == "PATH") { None } else { own.map_or_else(|| GROUPS.iter().find_map(|g| g.from(env)), |g| g.from(env)) };
+    plan.from = if env.said.is_some() { env.said.clone() } else if plan.from.is_some() { plan.from } else if c.env.iter().any(|(k, _)| k == "PATH") { None } else { own.map_or_else(|| GROUPS.iter().find_map(|g| g.from(env)), |g| g.from(env)) };
     Ok(plan)
 }
 
@@ -729,7 +736,7 @@ mod tests {
     fn plans_use_the_projects_executables_and_the_ruby_environment() {
         let app = rails_app();
         let root = app.path();
-        let ruby = Env { vars: vec![("PATH".to_owned(), "/rubies/3.3/bin".to_owned())], own: None };
+        let ruby = Env { vars: vec![("PATH".to_owned(), "/rubies/3.3/bin".to_owned())], ..Env::default() };
         let server = plan(&find(root, []).configurations[0], root, &ruby, Path::new("")).unwrap();
         assert_eq!((PathBuf::from(&server.program), strings(&server.args)), (root.join("bin/rails"), vec!["server".to_owned()]));
         assert!(server.env.contains(&("DISABLE_SPRING".into(), "1".into())));
@@ -753,7 +760,7 @@ mod tests {
     fn structured_fields_become_flags_and_variables() {
         let app = rails_app();
         let root = app.path();
-        let ruby = Env { vars: vec![("RUBYOPT".to_owned(), "-W0".to_owned())], own: None };
+        let ruby = Env { vars: vec![("RUBYOPT".to_owned(), "-W0".to_owned())], ..Env::default() };
         let server = Configuration { args: vec!["--pid".into(), "x.pid".into()], ..Configuration::new("Web", &ruby::RAILS_SERVER).with("host", text("127.0.0.1")).with("port", Value::Number(3443)).with("environment", text("staging")).with("ruby_args", Value::List(vec!["-rprofile".into()])) };
         let p = plan(&server, root, &ruby, Path::new("")).unwrap();
         assert_eq!(strings(&p.args), ["server", "-b", "127.0.0.1", "-p", "3443", "-e", "staging", "--pid", "x.pid"]);
@@ -847,7 +854,7 @@ mod tests {
         put(d.path(), "bin/ruby", true);
         let path = d.path().join("bin").to_string_lossy().into_owned();
         let command = Configuration::new("C", &COMMAND).with("program", text("true"));
-        assert_eq!(plan(&command, d.path(), &Env { vars: vec![("PATH".into(), path.clone())], own: None }, Path::new("")).unwrap().from, Some(format!("Ruby from providers.ruby-lsp: {path}/ruby")));
+        assert_eq!(plan(&command, d.path(), &Env { vars: vec![("PATH".into(), path.clone())], ..Env::default() }, Path::new("")).unwrap().from, Some(format!("Ruby from providers.ruby-lsp: {path}/ruby")));
         let own = Configuration { env: vec![("PATH".into(), path)], ..command };
         assert_eq!(plan(&own, d.path(), &Env::default(), Path::new("")).unwrap().from, None);
     }

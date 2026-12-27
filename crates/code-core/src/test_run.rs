@@ -8,7 +8,7 @@
 //! RSpec's and Minitest's entries in the table of frameworks ([`crate::run_config::Tests`]) point here; what a run is
 //! ([`Target`], [`Plan`], [`Report`]) is every framework's.
 //!
-//! The run's Ruby is the one `providers.ruby-lsp` selects ([`crate::semantics::provider::ruby_provider_env`]): that environment
+//! The run's Ruby is the one chosen for the project, else that `providers.ruby-lsp` selects ([`crate::run_config::environment`]): that environment
 //! is laid over Lenz's own, `bundle`, `ruby` and `rspec` are looked up on its `PATH`, and a runner's
 //! `#!/usr/bin/env ruby` finds the same Ruby. Without one, the run has Lenz's environment as it is.
 
@@ -136,7 +136,7 @@ pub struct Report {
 }
 
 /// The run of `targets`, RSpec's or Minitest's, in their project's folder `home`. `ruby` is the Ruby provider's
-/// environment ([`crate::semantics::provider::ruby_provider_env`]): it comes first, so the run's own variables apply on
+/// environment ([`crate::semantics::provider::provider_env`]): it comes first, so the run's own variables apply on
 /// top of it, and a program named without a folder is looked up on its `PATH`. `Err` says why there is nothing to run.
 pub fn plan(targets: &[Target], home: &Path, ruby: &[(String, String)]) -> Result<Plan, String> {
     plan_with(&Runners::at(home), targets, ruby)
@@ -201,7 +201,7 @@ fn plan_with(runners: &Runners, targets: &[Target], ruby: &[(String, String)]) -
         [one] => located(one),
         many => format!("{} tests", many.len()),
     };
-    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), own: None }), tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None })
+    Ok(Plan { cwd: runners.root.clone(), program, args, env, label: format!("{}: {what}", framework.label), from: crate::run_config::ruby::GROUP.from(&Env { vars: ruby.to_vec(), ..Env::default() }), tap: None, build: None, own: 0, jvm: None, debugged: Vec::new(), under: None })
 }
 
 /// Requires the reporter in every Ruby process of `plan` through `RUBYOPT`, after the options the run has there already

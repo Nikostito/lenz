@@ -14,12 +14,26 @@ pub struct Found {
     pub configurations: Vec<Configuration>,
     /// The languages it has, by their groups' names.
     groups: Vec<&'static str>,
+    projects: Vec<Project>,
+}
+
+/// A language of a project, which the user can choose the version of.
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub group: &'static Group,
+    /// Its folder in the opened one, which is empty itself.
+    pub dir: String,
 }
 
 impl Found {
     /// Whether the project has `group`'s language.
     pub fn has(&self, group: &Group) -> bool {
         self.groups.contains(&group.name)
+    }
+
+    /// The projects of each language with an environment, in the order of the languages, then of their folders.
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
     }
 }
 
@@ -40,6 +54,12 @@ pub fn find<'a>(root: &Path, files: impl IntoIterator<Item = &'a str>) -> Found 
     let mut list: Vec<(&str, Configuration)> = Vec::new();
     for (group, has, folders) in seen {
         if has { found.groups.push(group.name) }
+        if has && group.environment.is_some() {
+            let own = folders.is_empty() || group.manifests.iter().any(|m| root.join(m).is_file());
+            let mut dirs: Vec<&str> = own.then_some("").into_iter().chain(folders.iter().map(|&(_, dir)| dir).take(SUBPROJECTS)).collect();
+            dirs.sort_unstable_by_key(|dir| dir.split('/').collect::<Vec<_>>());
+            found.projects.extend(dirs.into_iter().map(|dir| Project { group, dir: dir.to_owned() }));
+        }
         list.extend((group.offers)(root, root).into_iter().map(|c| (group.name, c)));
         // Some offer nothing by themselves: the packages of a Cargo workspace.
         let offers = folders.into_iter().take(10 * SUBPROJECTS).map(|(_, dir)| (dir, (group.offers)(&root.join(dir), root))).filter(|(_, all)| !all.is_empty());
@@ -122,6 +142,23 @@ mod tests {
         let c = open_file(d.path(), &d.path().join("tools/b.rb"), "").unwrap();
         assert_eq!((c.name.as_str(), c.cwd.as_deref(), c.text("script")), ("Ruby: tools/b.rb", None, Some("tools/b.rb")));
         assert_eq!(open_file(d.path(), &d.path().join("main.zig"), ""), Err("Lenz cannot run this kind of file yet"));
+    }
+
+    #[test]
+    fn each_language_of_each_project_is_found_once() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["Gemfile", "package.json"] { std::fs::write(d.path().join(name), "").unwrap() }
+        let projects = |root: &Path, files: &[&str]| find(root, files.iter().copied()).projects().iter().map(|p| (p.group.name, p.dir.clone())).collect::<Vec<_>>();
+        const JS: &str = "JavaScript, TypeScript";
+        let files = ["Gemfile", "package.json", "web/packages/a/package.json", "web/package.json", "web/src/a.ts", "web/node_modules/x/package.json", "app/a.rb", "api/go.mod", "api/main.go", "api/testdata/m/go.mod"];
+        assert_eq!(projects(d.path(), &files), [("Ruby", "".into()), ("Go", "api".into()), (JS, "".into()), (JS, "web".into()), (JS, "web/packages/a".into())]);
+        // A language without a manifest anywhere runs in the opened folder; one that no version is chosen for has none.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(projects(empty.path(), &["tools/a.py", "undebugged.toml", "x/undebugged.toml"]), [("Python", String::new())]);
+        let many: Vec<String> = (0..30).map(|i| if i < 15 { format!("deep/p{i:02}/go.mod") } else { format!("p{i:02}/go.mod") }).collect();
+        let many = projects(empty.path(), &many.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!((many.len(), many.iter().filter(|(_, dir)| dir.starts_with("deep/")).count()), (SUBPROJECTS, 5), "the nearest ones, {many:?}");
+        assert!(many.is_sorted_by_key(|(_, dir)| dir.clone()), "by their paths");
     }
 
     #[test]

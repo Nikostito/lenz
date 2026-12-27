@@ -484,6 +484,7 @@ impl Session {
             CommandId::DebugSelectedConfiguration => Command::LaunchSelected { debug: true },
             CommandId::StopLaunch => Command::StopLaunch(crate::session::On::Focus),
             CommandId::EditRunConfigurations => Command::RunDialog(crate::session::DialogCommand::Open(None)),
+            CommandId::ChooseTools => Command::RunDialog(crate::session::DialogCommand::OpenTools),
             CommandId::OpenRunConfigurationFile => Command::OpenRunConfigurationFile,
             CommandId::ImportRunConfigurations => Command::ImportRunConfigurations,
             CommandId::ToggleBreakpoint => Command::ToggleBreakpoint { line: None },
@@ -861,7 +862,7 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch | Self::RunConfiguration | Self::DebugConfiguration | Self::RunCurrentFile | Self::DebugCurrentFile
-            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
+            | Self::DebugTestAtCaret | Self::Relaunch | Self::ChooseRunConfiguration | Self::RunSelectedConfiguration | Self::DebugSelectedConfiguration | Self::StopLaunch | Self::EditRunConfigurations | Self::ChooseTools | Self::OpenRunConfigurationFile | Self::ImportRunConfigurations => G::Run,
             Self::ToggleBreakpoint | Self::ClearBreakpoints | Self::Resume | Self::Pause | Self::StepOver | Self::StepInto | Self::StepOut
             | Self::EvaluateExpression | Self::AddWatch | Self::ShowDebugger | Self::StopOnExceptions | Self::InlineValues | Self::FocusOnBreakpoint | Self::EditBreakpointCondition | Self::SetLogpoint | Self::SetHitCount
             | Self::ToggleBreakpointEnabled | Self::RunToCursor | Self::AttachToDebugger | Self::RemoveWatch | Self::CopyDebugValue | Self::CopyDebugName | Self::WatchDebugValue | Self::EvaluateDebugValue | Self::MuteBreakpoints | Self::ViewBreakpoints | Self::ShowRunWindow | Self::ShowDebugWindow | Self::SelectThread | Self::ChooseDebugSession => G::Debug,

@@ -2,8 +2,8 @@
 
 use std::{ffi::OsString, path::{Path, PathBuf}};
 
-use super::{Configuration, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
-use crate::semantics::provider::{find_executable, path_in};
+use super::{Configuration, Origin, Value, environment::{Environment, Home, Look, Server, Takes, set_var, stand_in}, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
+use crate::semantics::provider::{Launch, find_executable, path_in};
 use manifest::{MANIFEST, Package, Program, ProgramKind, Workspace, workspace};
 
 pub mod debug;
@@ -24,8 +24,41 @@ pub static GROUP: Group = Group {
     runner: None,
     new_test: Some(Made::Here(&tests::MODULE)),
     tool: Some(Tool { program: "cargo", provider: "rust-analyzer", own: None }),
+    environment: Some(&ENVIRONMENT),
     debugger: Some(&debug::LLDB),
 };
+
+pub static ENVIRONMENT: Environment = Environment {
+    row: "Toolchain",
+    key: "rust",
+    file: "a.rs",
+    programs: &["cargo"],
+    version: &["--version"],
+    home: None,
+    home_first: false,
+    managed: &[],
+    of_project: None,
+    installed: |look| look.versions(look.folder("RUSTUP_HOME", ".rustup").join("toolchains")),
+    // For the programs that rustup starts instead of the chosen ones.
+    adds: |home, _, vars| {
+        let name = home.folder.file_name().filter(|_| home.folder.parent().is_some_and(|p| p.ends_with("toolchains")));
+        if let Some(name) = name { set_var(vars, "RUSTUP_TOOLCHAIN", name.to_string_lossy()) }
+        None
+    },
+    server: Some(Server { provider: "rust-analyzer", takes: Takes::Program(analyzer) }),
+};
+
+/// rust-analyzer for the toolchain `home`: the one that `launch` names or that its `PATH` has, the toolchain's own first. rustup's
+/// stand-in starts only the toolchain's own.
+fn analyzer(home: &Home, look: &Look, launch: &Launch) -> Result<PathBuf, String> {
+    const NAME: &str = "rust-analyzer";
+    if launch.executable != Path::new(NAME) { return Ok(launch.executable.clone()) }
+    let path = launch.path().map(ToOwned::to_owned).or_else(|| (look.var)("PATH")).unwrap_or_default();
+    let found = std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(NAME)).find(|p| p.is_file() && stand_in(p) != Some("rustup"));
+    let toolchain = home.folder.file_name().filter(|_| home.folder.parent().is_some_and(|p| p.ends_with("toolchains")));
+    found.ok_or_else(|| toolchain.map_or_else(|| "This toolchain has no rust-analyzer, and there is none on the PATH".into(),
+        |name| format!("This toolchain has no rust-analyzer: run rustup component add rust-analyzer --toolchain {}", name.to_string_lossy())))
+}
 
 const PACKAGE: Field = Field::new("package", "Package", "the whole workspace when empty", Input::Choice { usual: &[], more: |place| packages(place) }, Part::What);
 /// Arguments for the `cargo` command itself.
@@ -142,7 +175,7 @@ mod unit {
     }
 
     fn path(dir: &Path) -> Env {
-        Env { vars: vec![("PATH".into(), dir.to_string_lossy().into_owned())], own: None }
+        Env { vars: vec![("PATH".into(), dir.to_string_lossy().into_owned())], own: None, ..Env::default() }
     }
 
     /// Each found configuration: its name, folder, and command.

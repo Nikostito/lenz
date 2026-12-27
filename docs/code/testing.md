@@ -98,7 +98,8 @@ In Ruby (below are [Go's](#how-a-go-run-starts), [Python's](#how-a-python-run-st
 `gems.rb` (inside the open folder); without one, the folder holding `spec/` or `test/`. Lenz starts the program directly
 in a terminal tab named **Tests** (no shell, so nothing is quoted or expanded), and the keyboard stays in the editor.
 
-The run uses the Ruby that `providers.ruby-lsp` selects, as Ruby LSP, haml-lint and erb_lint do: its `env` (`PATH`,
+In every language a run uses the version [chosen for the project](debugging.md#choosing-the-tools). Without a choice, a
+Ruby run uses the Ruby that `providers.ruby-lsp` selects, as Ruby LSP, haml-lint and erb_lint do: its `env` (`PATH`,
 `GEM_HOME`, `GEM_PATH`, a version manager's variables) is laid over Lenz's own environment, so a Lenz opened from the
 Dock or a desktop launcher, without the shell's version manager, runs the project's Ruby rather than the system one.
 `bundle`, `ruby` and `rspec` are looked up on that `PATH`, and the status names the Ruby used (`Running RSpec: … (Ruby

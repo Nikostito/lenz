@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
+use super::{Configuration, Debugger, Origin, Value, Way, built, debuggers::plain_names, environment::{Environment, Server, Takes}, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, normal, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_report::{GoTap, Tap}, test_scaffold::NewTest, test_run::{Build, Plan, Report, Selector, Target, regex_escape}};
 use lenz_content::highlight::{Language, go_test_prefix};
 use serde_json::json;
@@ -22,7 +22,24 @@ pub static GROUP: Group = Group {
     runner: None,
     new_test: Some(Made::File(&NEW_TESTS)),
     tool: Some(Tool { program: "go", provider: "gopls", own: None }),
+    environment: Some(&ENVIRONMENT),
     debugger: Some(&DLV),
+};
+
+pub static ENVIRONMENT: Environment = Environment {
+    row: "Go",
+    key: "go",
+    file: "a.go",
+    programs: &["go"],
+    version: &["version"],
+    // The compiler of one Go does not work with the library of another.
+    home: Some(("GOROOT", &["src/runtime"])),
+    home_first: false,
+    managed: &["MISE_GO_VERSION", "ASDF_GOLANG_VERSION"],
+    of_project: None,
+    installed: |look| [look.mise("go"), look.asdf("golang"), look.versions(look.home.join("sdk")), vec![look.system.join("usr/local/go")]].concat(),
+    adds: |_, _, _| None,
+    server: Some(Server { provider: "gopls", takes: Takes::Variables }),
 };
 
 static NEW_TESTS: NewTests = NewTests { named: |path| path.ends_with(TEST_FILE), refusal: "A Go test's name ends with _test.go", propose: new_test, placed: None };
@@ -431,7 +448,7 @@ mod tests {
 
     /// The environment with this `PATH`.
     fn path(dir: PathBuf) -> Env {
-        Env { vars: vec![("PATH".into(), dir.to_string_lossy().into_owned())], own: None }
+        Env { vars: vec![("PATH".into(), dir.to_string_lossy().into_owned())], own: None, ..Env::default() }
     }
 
     fn found(root: &Path, files: &[&str]) -> Vec<(String, Option<String>, Option<String>)> {

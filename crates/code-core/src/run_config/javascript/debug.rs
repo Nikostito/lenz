@@ -189,7 +189,7 @@ mod unit {
         let bin = programs(&["node", "bun", "npm"]);
         let on = |name: &str| bin.path().join(name).display().to_string();
         let given = |c: Configuration, vars: &[(&str, &str)]| {
-            let env = Env { vars: vec![("PATH".into(), bin.path().display().to_string())], own: None };
+            let env = Env { vars: vec![("PATH".into(), bin.path().display().to_string())], own: None, ..Env::default() };
             let c = Configuration { env: vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..c };
             let plan = plan(&c, &root, &env, Path::new("/none")).unwrap();
             let begin = begun(&plan, cache.path()).unwrap();
@@ -221,7 +221,7 @@ mod unit {
         let root = d.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
         for file in ["package.json", "main.js"] { put(&root, file, "{}") }
         let bin = programs(&["node", "bun"]);
-        let env = Env { vars: vec![("PATH".into(), bin.path().display().to_string())], own: None };
+        let env = Env { vars: vec![("PATH".into(), bin.path().display().to_string())], own: None, ..Env::default() };
         for kind in [&NODE, &BUN] {
             let plan = plan(&Configuration::new("X", kind).with("file", Value::Text("main.js".into())), &root, &env, Path::new("/none")).unwrap();
             assert_eq!(begun(&plan, cache.path()).unwrap().launch["cwd"], json!(root.to_string_lossy()));
@@ -234,7 +234,7 @@ mod unit {
     fn what_a_debugger_needs_is_said() {
         let (d, bin) = (tempfile::tempdir().unwrap(), programs(&["npm"]));
         put(d.path(), "package.json", r#"{"scripts": {"dev": "vite"}}"#);
-        let env = Env { vars: vec![("PATH".into(), bin.path().display().to_string())], own: None };
+        let env = Env { vars: vec![("PATH".into(), bin.path().display().to_string())], own: None, ..Env::default() };
         let plan = plan(&Configuration::new("X", &SCRIPT).with("script", Value::Text("dev".into())), d.path(), &env, Path::new("/none")).unwrap();
         let Way::Adapter { begin, missing, .. } = &JS_DEBUG.way else { panic!("an adapter") };
         let none = Aid { folder: Path::new("/private"), cache: Path::new("/none"), settings: &Settings::default() };

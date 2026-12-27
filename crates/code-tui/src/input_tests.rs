@@ -44,6 +44,9 @@ mod trust;
 mod test_runs;
 #[path = "input_tests/run_debug.rs"]
 mod run_debug;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "input_tests/run_tools.rs"]
+pub(crate) mod run_tools;
 #[path = "input_tests/hierarchy_marks.rs"]
 mod hierarchy_marks;
 #[cfg(all(feature = "ai", unix))]

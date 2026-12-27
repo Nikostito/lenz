@@ -119,7 +119,7 @@ impl Semantics {
     pub(crate) fn stand_in(&mut self, root: &Path, status: Status) -> StandIn {
         let provider = PROVIDERS.iter().position(|p| p.id == "jdtls").unwrap();
         self.servers.retain(|s| s.key.root != root);
-        let launch = super::provider::Launch { executable: "/nonexistent".into(), args: Vec::new(), env: Vec::new(), trusted: None };
+        let launch = super::provider::Launch { executable: "/nonexistent".into(), args: Vec::new(), env: Vec::new(), trusted: None, lacks: None };
         let session = self.queue(super::Key { provider, root: root.to_owned(), launch }, root.join("A.java"));
         self.queued.clear();
         let server = self.servers.iter_mut().find(|s| s.session == session).unwrap();

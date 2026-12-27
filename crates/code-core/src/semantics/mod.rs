@@ -27,9 +27,9 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{decor::{Decor, Legend}, document::Document, session::Completion};
+use crate::{decor::{Decor, Legend}, document::Document, run_config::environment, session::Completion};
 use lsp::Encoding;
-use provider::{Launch, PROVIDERS, Provider, Settings};
+use provider::{Chosen, Launch, PROVIDERS, Provider, Settings};
 
 /// What the reader's clock says now; tests drive it.
 pub type Clock = Arc<dyn Fn() -> std::time::Instant + Send + Sync>;
@@ -963,7 +963,7 @@ impl Semantics {
             let session = match self.server(q, &root) {
                 Some(s) => s.session,
                 None => {
-                    let launch = self.settings.launch_in(&PROVIDERS[q], self.trusted(&root));
+                    let launch = self.settings.launch_in(&PROVIDERS[q], &root, self.trusted(&root));
                     self.queue(Key { provider: q, root, launch }, doc.source().to_owned())
                 }
             };
@@ -1543,21 +1543,38 @@ impl Semantics {
         self.settings.clone()
     }
 
-    /// Another window (or the user) changed the settings file: its folder trust is taken over, and the servers whose
-    /// trust it changes stop and are chosen again (Stop Trusting in one window stops them in every window). Only the
-    /// file's time and size are read unless it changed. Returns whether folder trust changed.
+    /// Another window (or the user) changed the settings file: its folder trust and the tools chosen for projects are
+    /// taken over, and the servers whose trust or tools it changes stop and are chosen again (Stop Trusting in one window
+    /// stops them in every window). Only the file's time and size are read unless it changed. Returns whether either
+    /// changed.
     pub fn settings_changed(&mut self) -> bool {
         let now = stamp(&self.settings_file);
         if now == self.stamp { return false; }
         self.stamp = now;
         let disk = Settings::read(&self.settings_file);
-        if disk.trusted == self.settings.trusted && disk.declined == self.settings.declined { return false; }
-        let before = Settings { trusted: std::mem::replace(&mut self.settings.trusted, disk.trusted), declined: std::mem::replace(&mut self.settings.declined, disk.declined), ..Settings::default() };
+        if disk.trusted == self.settings.trusted && disk.declined == self.settings.declined && disk.tools == self.settings.tools { return false; }
+        let before = Settings {
+            trusted: std::mem::replace(&mut self.settings.trusted, disk.trusted), declined: std::mem::replace(&mut self.settings.declined, disk.declined),
+            tools: std::mem::replace(&mut self.settings.tools, disk.tools), ..Settings::default()
+        };
         self.restart_where(|me, s| {
             let real = me.real.get(&s.key.root).map_or(s.key.root.as_path(), |r| r.0.as_path());
-            before.trusted_folder(real) != me.settings.trusted_folder(real)
+            before.trusted_folder(real) != me.settings.trusted_folder(real) || me.chosen_otherwise(&before, s)
         });
         true
+    }
+
+    /// The tools chosen for projects were saved: the servers that run on another one now start again.
+    pub fn tools_changed(&mut self) {
+        let before = Settings { tools: self.settings.tools.clone(), ..Settings::default() };
+        self.reload();
+        self.restart_where(|me, s| me.chosen_otherwise(&before, s));
+    }
+
+    /// Whether `server` runs on another environment than with the tools of `before`.
+    fn chosen_otherwise(&self, before: &Settings, server: &Server) -> bool {
+        let at = |settings: &Settings, language| match settings.environment(language, &server.key.root) { Some((_, Chosen::At(path))) => Some(path), _ => None };
+        environment::of_server(PROVIDERS[server.key.provider].id).is_some_and(|(e, _)| at(before, e.key) != at(&self.settings, e.key))
     }
 
     /// Stop the servers `affected` picks and choose every workspace's server again (typescript-go depends on trust).
@@ -1733,7 +1750,8 @@ impl Semantics {
                 match version {
                     Ok(v) => s.version = Some(v).filter(|v| !v.is_empty()),
                     Err(why) => {
-                        s.status = Status::Missing(format!("{why}. {}", PROVIDERS[s.key.provider].setup));
+                        // The chosen version's own words say what installs it there.
+                        s.status = Status::Missing(if s.key.launch.lacks.is_some() { why } else { format!("{why}. {}", PROVIDERS[s.key.provider].setup) });
                         s.initializing = None;
                     }
                 }
@@ -2661,6 +2679,10 @@ fn probe_dir(key: &Key) -> &Path {
 fn spawn_server(key: Key, provider: &'static Provider, data: Option<(&'static str, PathBuf)>, debugger: Option<PathBuf>, cache: PathBuf, options: Value, session: u64, inbox: async_channel::Receiver<Outgoing>, process: Arc<Mutex<Process>>, events: async_channel::Sender<Completion>) {
     let send = move |e: Event| events.send_blocking(Completion::Semantic(e)).is_ok();
     let _ = std::thread::Builder::new().name(format!("reader-{}", provider.id)).spawn(move || {
+        if let Some(why) = &key.launch.lacks {
+            send(Event::Detected { session, version: Err(why.clone()) });
+            return;
+        }
         // A project program it would run in a folder the user trusts (typescript-go's own `tsc`): the session asks.
         if key.launch.trusted.is_none() && let Some(runs) = provider::untrusted_program(provider, &key.root) {
             send(Event::Restricted { session, runs, held: false });
@@ -3112,6 +3134,47 @@ mod tests {
         assert!(!semantics.roots.contains_key(&key),"a lookup invalidated by a manifest change cannot restore its old workspace");
     }
 
+    #[test]
+    fn a_choice_restarts_the_servers_of_its_language_and_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("providers.json");
+        let mut semantics = Semantics::new(file.clone(), dir.path().join("cache"), IDLE, Arc::new(std::time::Instant::now));
+        let start = |semantics: &mut Semantics| {
+            semantics.stop_all();
+            for (id, root) in [("gopls", "/p"), ("gopls", "/p/api"), ("gopls", "/q"), ("rust-analyzer", "/p"), ("jdtls", "/p")] {
+                let provider = PROVIDERS.iter().position(|p| p.id == id).unwrap();
+                semantics.queue(Key { provider, root: root.into(), launch: semantics.settings().launch(&PROVIDERS[provider]) }, Path::new(root).join("file"));
+            }
+        };
+        let left = |semantics: &Semantics| semantics.servers.iter().map(|s| format!("{} {}", PROVIDERS[s.key.provider].id, s.key.root.display())).collect::<Vec<_>>();
+        start(&mut semantics);
+        provider::save_tools(&file, &[("/p".into(), "go", Some(Chosen::At("/g/1.26.0".into()))), ("/p/api".into(), "go", Some(Chosen::Automatic)), ("/p".into(), "java", Some(Chosen::At("/j/21".into())))]).unwrap();
+        semantics.tools_changed();
+        assert_eq!(left(&semantics), ["gopls /p/api", "gopls /q", "rust-analyzer /p", "jdtls /p"], "Automatic is what it had, and JDT LS runs on a Java of its own");
+        // The same from another window.
+        start(&mut semantics);
+        assert!(!semantics.settings_changed(), "this window's own save is known");
+        provider::save_tools(&file, &[("/p".into(), "rust", Some(Chosen::At("/r/stable".into())))]).unwrap();
+        assert!(semantics.settings_changed());
+        assert_eq!(left(&semantics), ["gopls /p", "gopls /p/api", "gopls /q", "jdtls /p"]);
+        assert_eq!(semantics.settings().environment("rust", Path::new("/p")).unwrap().1, Chosen::At("/r/stable".into()));
+    }
+
+    #[test]
+    fn a_server_that_the_chosen_version_lacks_is_missing_with_what_installs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut semantics = Semantics::new(dir.path().join("providers.json"), dir.path().join("cache"), IDLE, Arc::new(std::time::Instant::now));
+        let provider = PROVIDERS.iter().position(|p| p.id == "ruby-lsp").unwrap();
+        let why = "Ruby 3.3.1 has no ruby-lsp: run /r/bin/gem install ruby-lsp";
+        let launch = Launch { lacks: Some(why.into()), ..semantics.settings().launch(&PROVIDERS[provider]) };
+        semantics.queue(Key { provider, root: dir.path().to_owned(), launch }, dir.path().join("a.rb"));
+        let (tx, rx) = async_channel::bounded(8);
+        semantics.start_queued(&tx);
+        let Ok(Completion::Semantic(event)) = rx.recv_blocking() else { panic!("an event") };
+        semantics.event(event, &tx);
+        assert_eq!(semantics.servers[0].status, Status::Missing(why.into()), "without the setup of a server on the PATH");
+    }
+
     #[cfg(unix)]
     #[test]
     fn kill_group_kills_the_servers_own_group_and_nothing_else() {
@@ -3141,7 +3204,7 @@ mod tests {
         for stopped_first in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let mut semantics = Semantics::new(dir.path().join("providers.json"), dir.path().join("cache"), IDLE, Arc::new(std::time::Instant::now));
-            semantics.queue(Key { provider: 0, root: dir.path().to_owned(), launch: Launch { executable: "unused".into(), args: vec![], env: vec![], trusted: None } }, dir.path().join("file.rs"));
+            semantics.queue(Key { provider: 0, root: dir.path().to_owned(), launch: Launch { executable: "unused".into(), args: vec![], env: vec![], trusted: None, lacks: None } }, dir.path().join("file.rs"));
             let process = semantics.servers[0].process.clone();
             let mut command = Command::new("sleep"); command.arg("30").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -3162,7 +3225,7 @@ mod tests {
         let mut semantics = Semantics::new(dir.path().join("providers.json"), dir.path().join("cache"), IDLE, Arc::new(std::time::Instant::now));
         let root = dir.path().to_path_buf();
         let file = root.join("App space λ.java");
-        semantics.queue(Key { provider: 0, root, launch: Launch { executable: "/nonexistent".into(), args: vec![], env: vec![], trusted: None } }, file.clone());
+        semantics.queue(Key { provider: 0, root, launch: Launch { executable: "/nonexistent".into(), args: vec![], env: vec![], trusted: None, lacks: None } }, file.clone());
         semantics.servers[0].status = Status::Ready;
         semantics.queued.clear();
         let session = semantics.servers[0].session;
@@ -3191,7 +3254,7 @@ mod tests {
         let mut semantics=Semantics::new(dir.path().join("providers.json"),dir.path().join("cache"),IDLE,Arc::new(std::time::Instant::now));
         let original=Document::decode("/project/diagnostics.rb".into(),1,b"bad_name\n");
         for provider in 0..2 {
-            semantics.queue(Key{provider,root:"/project".into(),launch:Launch{executable:"/nonexistent".into(),args:vec![],env:vec![],trusted:None}},original.source().to_path_buf());
+            semantics.queue(Key{provider,root:"/project".into(),launch:Launch{executable:"/nonexistent".into(),args:vec![],env:vec![],trusted:None,lacks:None}},original.source().to_path_buf());
             semantics.servers[provider].status=Status::Ready;
         }
         for version in 1..=128 {
@@ -3212,7 +3275,7 @@ mod tests {
     fn closing_diagnostic_sources_releases_the_cached_merged_publication() {
         let dir=tempfile::tempdir().unwrap();let mut semantics=Semantics::new(dir.path().join("providers.json"),dir.path().join("cache"),IDLE,Arc::new(std::time::Instant::now));
         let doc=Arc::new(Document::decode("/project/diagnostics.rb".into(),1,b"bad_name\n"));
-        for provider in 0..2 { semantics.queue(Key{provider,root:"/project".into(),launch:Launch{executable:"/nonexistent".into(),args:vec![],env:vec![],trusted:None}},doc.source().to_path_buf());let server=&mut semantics.servers[provider];server.status=Status::Ready;server.open.insert(doc.source().to_owned(),doc.clone());server.diagnostics.insert(doc.source().to_owned(),Arc::new(diagnostics::FileDiagnostics::new(&doc,vec![]))); }
+        for provider in 0..2 { semantics.queue(Key{provider,root:"/project".into(),launch:Launch{executable:"/nonexistent".into(),args:vec![],env:vec![],trusted:None,lacks:None}},doc.source().to_path_buf());let server=&mut semantics.servers[provider];server.status=Status::Ready;server.open.insert(doc.source().to_owned(),doc.clone());server.diagnostics.insert(doc.source().to_owned(),Arc::new(diagnostics::FileDiagnostics::new(&doc,vec![]))); }
         semantics.queued.clear();
         let published=semantics.diagnostics(doc.source()).unwrap();let observed=Arc::downgrade(&published);drop(published);
         let (tx,_rx)=async_channel::bounded(32);semantics.sync(&[],&[],&[],None,&mut|_,_,_,_,_|panic!("no documents to resolve"),&tx);
@@ -3225,7 +3288,7 @@ mod tests {
         let mut semantics=Semantics::new(dir.path().join("providers.json"),dir.path().join("cache"),IDLE,Arc::new(std::time::Instant::now));
         let old=Arc::new(Document::decode("/project/diagnostics.rb".into(),1,b"bad_name\n"));
         let new=Arc::new(Document::from_snapshot_parts(old.source_meta().clone(),2,old.text().clone()));
-        let session=semantics.queue(Key{provider:0,root:"/project".into(),launch:Launch{executable:"/nonexistent".into(),args:vec![],env:vec![],trusted:None}},old.source().to_path_buf());
+        let session=semantics.queue(Key{provider:0,root:"/project".into(),launch:Launch{executable:"/nonexistent".into(),args:vec![],env:vec![],trusted:None,lacks:None}},old.source().to_path_buf());
         let server=&mut semantics.servers[0];server.status=Status::Ready;server.written.insert(old.source().to_owned(),old.clone());
         server.flights.insert(1,TextFlight{path:new.source().to_owned(),document:new.clone(),epoch:1});
         semantics.queued.clear();
@@ -3270,7 +3333,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut semantics = Semantics::new(dir.path().join("providers.json"), dir.path().join("cache"), IDLE, Arc::new(std::time::Instant::now));
         let doc = Arc::new(Document::decode(PathBuf::from("/project/b.rs"), 1, b"fn target() {}\n"));
-        let session = semantics.queue(Key { provider: 0, root: "/project".into(), launch: Launch { executable: "/nonexistent".into(), args: Vec::new(), env: Vec::new(), trusted: None } }, doc.source().to_path_buf());
+        let session = semantics.queue(Key { provider: 0, root: "/project".into(), launch: Launch { executable: "/nonexistent".into(), args: Vec::new(), env: Vec::new(), trusted: None, lacks: None } }, doc.source().to_path_buf());
         // the fixture is a running server: not launched by a later event, whose failed `/nonexistent` would close its
         // input mid-test (a race that load can lose)
         semantics.queued.clear();

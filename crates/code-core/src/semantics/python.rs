@@ -97,12 +97,12 @@ pub fn configured(root: &Path, settings: &Value, within: &Path) -> Result<Option
 }
 
 /// The Python that the project of the folder `dir`, inside the opened `root`, runs with: the environment configured for
-/// Pyright (`settings`: every provider's), else the nearest `.venv` or `venv` from `dir` up to `root`. `vars`, the run's,
+/// Pyright (`settings`: every provider's; what the user chose comes over it later), else the nearest `.venv` or `venv` from `dir` up to `root`. `vars`, the run's,
 /// get what activating that environment sets. `None`: the project names none. `Err`: it names one that cannot run.
 pub(crate) fn interpreter(dir: &Path, root: &Path, settings: &super::provider::Settings, vars: &mut Vec<(String, String)>) -> Result<Option<Own>, String> {
     // Asked for as a file in the folder is.
     let workspace = super::provider::python_root(&dir.join("run.py"), Some(root), None).unwrap_or_else(|| dir.to_owned());
-    let given = super::provider::PROVIDERS.iter().find(|p| p.id == "pyright").map(|p| settings.initialization(p, Some(&workspace))).unwrap_or_default();
+    let given = super::provider::PROVIDERS.iter().find(|p| p.id == "pyright").map(|p| settings.given(p, Some(&workspace))).unwrap_or_default();
     let (prefix, program) = match configured(&workspace, &given, root).map_err(|b| b.run)? {
         Some(Configured { interpreter: Some(program), prefix, .. }) => (prefix, program),
         _ => {
@@ -186,6 +186,11 @@ pub fn sent(mut settings: Value, root: &Path, trusted: Option<&Path>) -> Value {
         o.remove("pythonPath");
     }
     settings
+}
+
+/// The project's own file that names Pyright's environment for `root`, inside the opened folder `within`, if one does.
+pub(crate) fn names_environment(root: &Path, within: &Path) -> Option<PathBuf> {
+    config(root, within).ok()?.filter(|(_, _, venv)| venv.is_some()).map(|(file, ..)| file)
 }
 
 /// The configuration file Pyright reads for `root` and its `venvPath` and `venv`: `pyrightconfig.json` there, else

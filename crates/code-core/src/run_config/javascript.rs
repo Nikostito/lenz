@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Configuration, Origin, Value, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
+use super::{Configuration, Origin, Value, environment::Environment, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, OpenFile, Part, Place, Tool, args}, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_run::Plan};
 
 mod create;
@@ -29,7 +29,31 @@ pub static GROUP: Group = Group {
     runner: Some(tests::runner),
     new_test: Some(Made::File(&create::NEW_TESTS)),
     tool: Some(Tool { program: "node", provider: PROVIDER, own: None }),
+    environment: Some(&ENVIRONMENT),
     debugger: Some(&JS_DEBUG),
+};
+
+pub static ENVIRONMENT: Environment = Environment {
+    row: "Node",
+    key: "javascript",
+    file: "a.js",
+    programs: &["node"],
+    version: &["--version"],
+    home: None,
+    home_first: false,
+    managed: &["MISE_NODE_VERSION", "ASDF_NODEJS_VERSION"],
+    of_project: None,
+    installed: |look| {
+        let fnm = match (look.var)("FNM_DIR") {
+            Some(dir) => vec![PathBuf::from(dir)],
+            None => vec![look.data("fnm"), look.home.join("Library/Application Support/fnm")],
+        };
+        let fnm = fnm.into_iter().flat_map(|dir| look.versions(dir.join("node-versions")));
+        let own = [look.mise("node"), look.versions(look.folder("NVM_DIR", ".nvm").join("versions/node")), look.versions(look.folder("VOLTA_HOME", ".volta").join("tools/image/node")), look.asdf("nodejs")].concat();
+        own.into_iter().chain(fnm).collect()
+    },
+    adds: |_, _, _| None,
+    server: None,
 };
 
 const PROVIDER: &str = "typescript-language-server";
@@ -211,7 +235,7 @@ mod unit {
     /// `c`'s program (by its name), arguments and folder at `root`, with every program there is on its `PATH`.
     fn command(c: Configuration, root: &Path) -> Result<(String, Vec<String>, PathBuf), String> {
         let bin = programs(&["node", "bun", "npm", "pnpm", "yarn"]);
-        let env = Env { vars: vec![("PATH".into(), bin.path().to_string_lossy().into_owned())], own: None };
+        let env = Env { vars: vec![("PATH".into(), bin.path().to_string_lossy().into_owned())], own: None, ..Env::default() };
         let plan = plan(&c, root, &env, Path::new("/none"))?;
         let program = Path::new(&plan.program);
         let shown = if program.starts_with(bin.path()) { program.file_name().unwrap().into() } else { program.strip_prefix(root).unwrap().to_path_buf() };

@@ -10,8 +10,8 @@ use std::{
 use lenz_content::highlight::Language;
 use serde_json::json;
 
-use super::{Configuration, Debugger, Origin, Value, Way, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
-use crate::{session::{PaneRow, VarSource}, test_items::ruby_test_file, test_scaffold::{self, NewTest}, test_run::{self, Plan, Selector}};
+use super::{Configuration, Debugger, Origin, Value, Way, environment::{Environment, Home, Look, Server, Takes, Vars, set_var, title}, frameworks::{CWD, ENV, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use crate::{semantics::provider::Launch, session::{PaneRow, VarSource}, test_items::ruby_test_file, test_scaffold::{self, NewTest}, test_run::{self, Plan, Selector}};
 
 pub static GROUP: Group = Group {
     name: "Ruby",
@@ -28,8 +28,64 @@ pub static GROUP: Group = Group {
     open_file: |file| file.path.ends_with(".rb").then(|| Ok(Configuration::new("", &RUBY).with("script", Value::Text(file.path.to_owned())))),
     runner: None,
     tool: Some(Tool { program: "ruby", provider: "ruby-lsp", own: None }),
+    environment: Some(&ENVIRONMENT),
     debugger: Some(&RDBG),
 };
+
+pub static ENVIRONMENT: Environment = Environment {
+    row: "Ruby",
+    key: "ruby",
+    file: "a.rb",
+    programs: &["ruby"],
+    version: &["--version"],
+    home: None,
+    home_first: false,
+    managed: &["MISE_RUBY_VERSION", "ASDF_RUBY_VERSION"],
+    of_project: None,
+    installed: |look| [look.mise("ruby"), look.asdf("ruby"), look.versions(rbenv(look)), look.versions(look.home.join(".rubies")), look.versions(look.system.join("opt/rubies"))].concat(),
+    adds: gems,
+    server: Some(Server { provider: "ruby-lsp", takes: Takes::Program(ruby_lsp) }),
+};
+
+/// The `ruby-lsp` that the Ruby `home` installed, among its gems, beside it or for the user alone: another Ruby's does not run in it.
+fn ruby_lsp(home: &Home, look: &Look, launch: &Launch) -> Result<PathBuf, String> {
+    let gems = launch.env.iter().find(|(k, _)| k == "GEM_HOME").map(|(_, folder)| Path::new(folder).join("bin"));
+    let user = own_gems(home, look).and_then(|own| user_gems(&own, look)).map(|d| d.join("bin"));
+    gems.into_iter().chain([home.bin.clone()]).chain(user).map(|d| d.join("ruby-lsp")).find(|p| p.is_file())
+        .ok_or_else(|| format!("Ruby {} has no ruby-lsp: run {} install ruby-lsp", title(&home.folder).0, home.bin.join("gem").display()))
+}
+
+/// Where the Ruby `home` keeps the gems installed with it.
+fn own_gems(home: &Home, look: &Look) -> Option<PathBuf> { look.versions(home.folder.join("lib/ruby/gems")).pop() }
+
+/// Where a Ruby with the gems `own` keeps those that the user installs for themselves alone.
+fn user_gems(own: &Path, look: &Look) -> Option<PathBuf> {
+    let usual = look.home.join(".gem");
+    let kept = if usual.exists() { usual } else { look.data("gem") };
+    Some(kept.join("ruby").join(own.file_name()?))
+}
+
+/// The gems of the chosen Ruby instead of those that `vars` or Lenz's own variables name for another one. A Ruby in a folder of
+/// chruby's keeps its gems in the home folder: these are its own, and their programs go first.
+fn gems(home: &Home, look: &Look, vars: &mut Vars) -> Option<PathBuf> {
+    vars.retain(|(k, _)| k != "GEM_HOME" && k != "GEM_PATH");
+    let (parent, name) = (home.folder.parent()?, home.folder.file_name()?.to_string_lossy());
+    if parent == rbenv(look) { set_var(vars, "RBENV_VERSION", &*name) }
+    let own = own_gems(home, look);
+    let chruby = name.strip_prefix("ruby-").filter(|_| parent.ends_with(".rubies") || parent.ends_with("rubies")).map(|v| look.home.join(".gem/ruby").join(v)).filter(|d| d.is_dir());
+    let other = (look.var)("GEM_HOME").is_some() || (look.var)("GEM_PATH").is_some();
+    let first = if chruby.is_some() { chruby.clone() } else if other { own.as_deref().and_then(|own| user_gems(own, look)) } else { None };
+    if let (Some(first), Some(own)) = (&first, &own) {
+        set_var(vars, "GEM_HOME", chruby.as_ref().unwrap_or(own).to_string_lossy());
+        set_var(vars, "GEM_PATH", format!("{}:{}", first.display(), own.display()));
+    }
+    chruby.map(|d| d.join("bin"))
+}
+
+/// Where rbenv keeps its Rubies.
+fn rbenv(look: &Look) -> PathBuf {
+    look.folder("RBENV_ROOT", ".rbenv").join("versions")
+}
 
 /// The test Rails' or RSpec's generators would write, where they would put it in the source's project: the nearest folder
 /// above it holding a `Gemfile`, else the opened one.
@@ -80,7 +136,7 @@ pub static RDBG: Debugger = Debugger {
 pub const WAIT: Duration = Duration::from_secs(120);
 
 /// The Rails environment: `-e` for the server and console, `RAILS_ENV` for the rest.
-const ENVIRONMENT: Field = Field::new("environment", "Environment", "development", Input::Choice { usual: &["development", "test", "production"], more: environments }, Part::How);
+const RAILS_ENV: Field = Field::new("environment", "Environment", "development", Input::Choice { usual: &["development", "test", "production"], more: environments }, Part::How);
 /// Options for Ruby itself.
 const RUBY_ARGS: Field = Field::new("ruby_args", "Ruby arguments", "-W0 -rprofile (through RUBYOPT)", Input::Args, Part::How);
 
@@ -89,7 +145,7 @@ pub static RAILS_SERVER: Framework = Framework {
     label: "Rails server",
     heading: "Rails",
     icon: Icon::Server,
-    fields: &[NAME, Field::new("host", "IP address", "localhost", Input::Text, Part::What), Field::new("port", "Port", "3000", Input::Port, Part::What), args("Server arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    fields: &[NAME, Field::new("host", "IP address", "localhost", Input::Text, Part::What), Field::new("port", "Port", "3000", Input::Port, Part::What), args("Server arguments"), RAILS_ENV, ENV, RUBY_ARGS, CWD],
     line: |c| {
         let mut line = "bin/rails server".to_owned();
         if let Some(h) = c.text("host") { line.push_str(&format!(" -b {h}")) }
@@ -106,7 +162,7 @@ pub static RAILS_CONSOLE: Framework = Framework {
     label: "Rails console",
     heading: "IRB / Rails console",
     icon: Icon::Terminal,
-    fields: &[NAME, args("Console arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    fields: &[NAME, args("Console arguments"), RAILS_ENV, ENV, RUBY_ARGS, CWD],
     line: |c| format!("bin/rails console{}", c.text("environment").map(|e| format!(" -e {e}")).unwrap_or_default()),
     plan: |c, place| rails(c, place, "console"),
     tests: None,
@@ -117,7 +173,7 @@ pub static RAKE: Framework = Framework {
     label: "Rake task",
     heading: "Rake",
     icon: Icon::Task,
-    fields: &[NAME, Field::new("task", "Task", "db:seed, or task[arg1,arg2]", Input::Text, Part::What).needed("A Rake task needs its task"), args("Task arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    fields: &[NAME, Field::new("task", "Task", "db:seed, or task[arg1,arg2]", Input::Text, Part::What).needed("A Rake task needs its task"), args("Task arguments"), RAILS_ENV, ENV, RUBY_ARGS, CWD],
     line: |c| format!("rake{}", spaced(c.text("task"))),
     plan: |c, place| Ok(tool(c, place, "rake", vec![c.text("task").unwrap_or_default().into()])),
     tests: None,
@@ -174,7 +230,7 @@ pub static RSPEC: Framework = Framework {
     label: "RSpec",
     heading: "RSpec",
     icon: Icon::Tests,
-    fields: &[NAME, Field::new("path", "Spec file or folder", "spec (all specs when empty)", Input::Path, Part::What), test_name("Example name"), args("RSpec arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    fields: &[NAME, Field::new("path", "Spec file or folder", "spec (all specs when empty)", Input::Path, Part::What), test_name("Example name"), args("RSpec arguments"), RAILS_ENV, ENV, RUBY_ARGS, CWD],
     line: |c| format!("rspec{}{}", spaced(c.text("path")), named(c, "-e")),
     plan: |c, place| {
         let mut args: Vec<OsString> = c.text("path").map(Into::into).into_iter().collect();
@@ -189,7 +245,7 @@ pub static MINITEST: Framework = Framework {
     label: "Minitest",
     heading: "Test::Unit / Minitest",
     icon: Icon::Tests,
-    fields: &[NAME, Field::new("path", "Test file or folder", "test (all tests when empty)", Input::Path, Part::What), test_name("Test name"), args("Arguments"), ENVIRONMENT, ENV, RUBY_ARGS, CWD],
+    fields: &[NAME, Field::new("path", "Test file or folder", "test (all tests when empty)", Input::Path, Part::What), test_name("Test name"), args("Arguments"), RAILS_ENV, ENV, RUBY_ARGS, CWD],
     line: |c| format!("rails test{}{}", spaced(c.text("path")), named(c, "-n")),
     plan: |c, place| {
         let path = c.text("path");

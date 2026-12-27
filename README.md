@@ -84,7 +84,9 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   Ruby, Go, Python, Java (Maven and Gradle), JavaScript and TypeScript (Node and Bun), and Rust, for each project in the opened folder (a Rails app's server and console, a Go module's programs,
   a Django project's server, a Spring Boot application, a package's `dev` script and a Cargo workspace's binaries are found by themselves). All of them debug with breakpoints with conditions, logpoints and hit counts, stepping, threads, the call stack, variables,
   watches, evaluation, and values on hover and beside the lines, for Ruby also when attaching to a server started
-  elsewhere (`bin/dev`), in both the desktop and the terminal editor.
+  elsewhere (`bin/dev`), in both the desktop and the terminal editor. For each project you can
+  [choose the installed version](docs/code/debugging.md#choosing-the-tools) of its language (mise, asdf, rbenv, nvm, fnm, Volta, SDKMAN, rustup, conda,
+  Poetry and more); runs, tests, Debug and the language server then use it.
 - **Replace across a project** with a preview of each affected file, inclusion controls and undoable draft edits.
   **Rename Symbol…** uses the language server and the same preview before applying changes. See the
   [replacement and rename guide](docs/code/README.md#project-replacement-and-symbol-rename) and

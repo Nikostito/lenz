@@ -187,6 +187,11 @@ What a **Run Configuration** runs with: a Rails server, RSpec, a command. It dec
 it becomes.
 _Avoid_: kind (that is the file's key), type, runner
 
+**Tools**:
+What a project's programs, tests and language server run with: for each language the version the user chose, or
+**Automatic**, what Lenz finds by itself. A choice is the user's and is not kept in the project.
+_Avoid_: SDK, interpreter, environment (that is a process's variables)
+
 **Debugger**:
 The tool that stops a program for Lenz, one for each language that has one: Ruby's is the `debug` gem, Go's is Delve,
 Python's is debugpy, Java's is java-debug, JavaScript's is js-debug, or Bun's own where Bun runs the program, and Rust's

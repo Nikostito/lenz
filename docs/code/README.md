@@ -197,7 +197,8 @@ the IntelliJ preset. Runners, results and limits are described in [Running tests
 
 **Run → Run…** and **Debug…** start a Run Configuration: a command, a program or tests with their framework, in the
 opened folder or a project inside it. A Rails app's server and console, a Go module's programs and a Django project's server are found by themselves; more are edited in Edit
-Run Configurations…, or written in the project's `.lenz/run.toml`. Debug, for Ruby, Go and Python now, stops at breakpoints on a file's
+Run Configurations…, or written in the project's `.lenz/run.toml`. **Run → Choose Tools for This Project…** [chooses the
+version](debugging.md#choosing-the-tools) of Ruby, Go, Python, Java, Node or Rust that a project uses. Debug, for each of these languages, stops at breakpoints on a file's
 line numbers (Ctrl+F8 on the caret's line), the stopped line opened, and the frames, variables, watches and console in the results
 panel, with Resume (F9), Step Over (F6), Step Into (F7), Step Out (Shift+F7) and Evaluate Expression (Alt+F8). Both
 editors offer all of it; see [Running and debugging](debugging.md).

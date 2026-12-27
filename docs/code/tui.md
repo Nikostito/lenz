@@ -425,7 +425,9 @@ Inline (F10 Debug menu) hides the line values. Edit Run Configurations… (F10 R
 Configurations dialog as the desktop's: the tree by kind beside the labelled fields; Tab moves between them, Alt+Down
 chooses an environment, Insert adds, Delete removes, Ctrl+D copies, Enter is OK, Esc Cancel, and Alt+R, Alt+D, Alt+A,
 Alt+I and Alt+O are Run, Debug, Apply, Import from RubyMine and the file; it stacks the tree above the fields in a
-narrow terminal. Ctrl-F8, Shift-F7 and the Alt-Shift F-keys arrive only from terminals that report modifiers on
+narrow terminal. Under **Tools** in its tree (F10 Run menu, Choose Tools for This Project…) the version of a language is
+[chosen for a project](debugging.md#choosing-the-tools): Right and Left show and hide the projects inside another one,
+Enter, Space, Alt+Down or F4 on the field opens the list, and Alt+A applies. Ctrl-F8, Shift-F7 and the Alt-Shift F-keys arrive only from terminals that report modifiers on
 function keys; the F10 menu always works. See [Running and debugging](debugging.md). The Debug window has a
 row of tabs under its heading: Threads & Variables (the frames beside the variables), Console, Breakpoints and Output,
 the program's terminal (Alt+1…Alt+4; one column below 64 columns, the frames a tab of their own; the Terminal, Run

@@ -6,7 +6,7 @@ use std::{collections::{HashSet, VecDeque}, ffi::{OsStr, OsString}, path::{Path,
 use lenz_content::{highlight::Language, open::shell_word};
 use serde_json::json;
 
-use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, quote_arg};
+use super::{Configuration, Debugger, OpenFile, Origin, Value, Way, debuggers::plain_names, environment::Environment, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, Part, Place, Source, Tests, args}, head, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_scaffold::NewTest, test_report::{JavaResults, JavaTap, Tap}, test_run::{Jvm, Plan, Selector, Target}};
 use builds::{Build, Tool};
 
@@ -29,7 +29,30 @@ pub static GROUP: Group = Group {
     runner: None,
     // Its programs run with the user's own Java, which may be older than the one its language server needs.
     tool: None,
+    environment: Some(&ENVIRONMENT),
     debugger: Some(&JAVA_DEBUG),
+};
+
+pub static ENVIRONMENT: Environment = Environment {
+    row: "JDK",
+    key: "java",
+    file: "a.java",
+    programs: &["java"],
+    version: &["-version"],
+    home: Some(("JAVA_HOME", &["lib/modules", "jre/lib"])),
+    home_first: true,
+    managed: &["MISE_JAVA_VERSION", "ASDF_JAVA_VERSION"],
+    of_project: None,
+    installed: |look| {
+        let machines = "Library/Java/JavaVirtualMachines";
+        let mut found = [look.versions(look.folder("SDKMAN_DIR", ".sdkman").join("candidates/java")), look.mise("java"), look.asdf("java"), look.versions(look.system.join("usr/lib/jvm")), look.versions(look.home.join(".jdks")),
+            look.versions(look.system.join(machines)), look.versions(look.home.join(machines))].concat();
+        // One without a compiler runs programs and builds none.
+        found.retain(|dir| ["bin/javac", "Contents/Home/bin/javac"].iter().any(|javac| dir.join(javac).is_file()));
+        found
+    },
+    adds: |_, _, _| None,
+    server: None,
 };
 
 /// Microsoft's java-debug, in Eclipse JDT LS (`semantics::java_debug`). The program connects to it.
@@ -138,7 +161,7 @@ pub static JUNIT: Framework = Framework {
             let own: Vec<Target> = test_files(&build.module).into_iter().map(|f| Target::whole(f, &JUNIT)).collect();
             names = self::names(&own.iter().collect::<Vec<_>>(), false);
         }
-        let mut words = build.start(&place.cwd, path(c), std::slice::from_ref(&build.module), true)?;
+        let mut words = build.start(&place.cwd, path(c, place), std::slice::from_ref(&build.module), true)?;
         words.extend(builds::tests(build.tool, &[("test".into(), names)]));
         let program = words.remove(0);
         Ok(Plan { jvm: Some(build.tool.into()), tap: Some(results(&build)), ..place.starts(c, program, words) })
@@ -311,13 +334,13 @@ fn words(list: &[String]) -> String {
     list.iter().map(|a| format!(" {}", quote_arg(a))).collect()
 }
 
-/// What `c` runs its programs with: its own `PATH`, else Lenz's.
-fn path(c: &Configuration) -> Option<&OsStr> { path_in(&c.env) }
+/// What `c` runs its programs with: its own `PATH`, else the one it is given, else Lenz's.
+fn path<'a>(c: &'a Configuration, place: &'a Place) -> Option<&'a OsStr> { path_in(&c.env).or_else(|| path_in(&place.env.vars)) }
 
 /// The `java` a run of `c` starts, as Maven and Gradle choose theirs: `JAVA_HOME`'s, else the one on `PATH`.
-fn java(c: &Configuration) -> Result<PathBuf, String> {
-    let home = c.env.iter().rev().find(|(k, _)| k == "JAVA_HOME").map(|(_, v)| v.into()).or_else(|| std::env::var_os("JAVA_HOME")).filter(|h| !h.is_empty());
-    home.map(|h| Path::new(&h).join("bin/java")).filter(|j| j.is_file()).or_else(|| find_executable(Path::new("java"), path(c)))
+fn java(c: &Configuration, place: &Place) -> Result<PathBuf, String> {
+    let home = c.env.iter().rev().chain(place.env.vars.iter().rev()).find(|(k, _)| k == "JAVA_HOME").map(|(_, v)| v.into()).or_else(|| std::env::var_os("JAVA_HOME")).filter(|h| !h.is_empty());
+    home.map(|h| Path::new(&h).join("bin/java")).filter(|j| j.is_file()).or_else(|| find_executable(Path::new("java"), path(c, place)))
         .ok_or_else(|| "java is not on PATH. Install a JDK, or set JAVA_HOME or PATH in the configuration".to_owned())
 }
 
@@ -327,7 +350,7 @@ fn build(c: &Configuration, place: &Place, tool: Tool, needed: bool, goals: &[St
         Tool::Maven => format!("“{}” needs a pom.xml in its folder", c.name),
         Tool::Gradle => format!("“{}” needs a build.gradle in its folder", c.name),
     })?;
-    let mut words = build.start(&place.cwd, path(c), std::slice::from_ref(&build.module), needed)?;
+    let mut words = build.start(&place.cwd, path(c, place), std::slice::from_ref(&build.module), needed)?;
     if tool == Tool::Gradle { words.extend(["-I".into(), init_script(&place.cache)?]) }
     words.extend(goals.iter().map(OsString::from));
     let program = words.remove(0);
@@ -394,15 +417,15 @@ fn application(c: &Configuration, place: &Place) -> Result<Plan, String> {
     let own = |java: &Path| Some(format!("Java: {}", java.display()));
     if main.ends_with(".java") {
         if !place.file(main).is_file() { return Err(format!("“{}”: {main} does not exist", c.name)) }
-        let java = java(c)?;
+        let java = java(c, place)?;
         let args = jvm.iter().map(OsString::from).chain([main.into()]).collect();
         return Ok(Plan { from: own(&java), jvm: Some(Jvm::Own), ..place.starts(c, java.into(), args) });
     }
     let build = builds::of(&place.cwd, &place.root).ok_or("There is no pom.xml or build.gradle here: name a .java file instead")?;
-    let mut words = build.start(&place.cwd, path(c), std::slice::from_ref(&build.module), true)?;
+    let mut words = build.start(&place.cwd, path(c, place), std::slice::from_ref(&build.module), true)?;
     match build.tool {
         Tool::Maven => {
-            let java = java(c)?;
+            let java = java(c, place)?;
             let args = ["-c".into(), script(&words, &build.module), java.clone().into()].into_iter().chain(jvm.iter().map(OsString::from)).chain([main.into()]).collect();
             Ok(Plan { from: own(&java), own: 3, jvm: Some(Jvm::Own), ..place.starts(c, "sh".into(), args) })
         }
@@ -684,7 +707,7 @@ pub(crate) mod tests {
         let settings = Settings { providers: [("jdtls".to_owned(), ProviderSettings { env: [("PATH".to_owned(), at("server"))].into(), ..Default::default() })].into(), ..Default::default() };
         let run = |vars: &[(&str, &str)]| {
             let c = Configuration { env: vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..Configuration::new("x", &JAVA).with("main_class", Value::Text("Hello.java".into())) };
-            let env = super::super::env(c.kind, &find(d.path(), ["Hello.java"]), &settings, d.path(), d.path());
+            let env = super::super::env(c.kind, &find(d.path(), ["Hello.java"]), &settings, d.path(), d.path(), &c.env).unwrap();
             assert_eq!(env, Env::default(), "the language server's settings are not the program's");
             let p = plan(&c, d.path(), &env, d.path()).unwrap();
             assert_eq!(p.from, Some(format!("Java: {}", p.program.to_string_lossy())));
@@ -693,6 +716,22 @@ pub(crate) mod tests {
         assert_eq!(run(&[("JAVA_HOME", &at("jdk")), ("PATH", &at("path"))]), at("jdk/bin/java"));
         assert_eq!(run(&[("JAVA_HOME", ""), ("PATH", &at("path"))]), at("path/java"));
         assert_eq!(run(&[("JAVA_HOME", &at("gone")), ("PATH", &at("path"))]), at("path/java"));
+    }
+
+    #[test]
+    fn java_maven_and_gradle_run_on_the_chosen_jdk() {
+        let d = tempfile::tempdir().unwrap();
+        for program in ["jdk/bin/java", "tools/mvn"] { stand_in(&d.path().join(program), "") }
+        put(d.path(), "Hello.java", "");
+        put(d.path(), "pom.xml", "<project/>");
+        let at = |p: &str| d.path().join(p).to_string_lossy().into_owned();
+        let env = Env { vars: vec![("JAVA_HOME".into(), at("jdk")), ("PATH".into(), at("tools"))], said: Some("JDK: 21 (mise)".into()), ..Env::default() };
+        let java = Configuration::new("x", &JAVA).with("main_class", Value::Text("Hello.java".into()));
+        let p = plan(&java, d.path(), &env, d.path()).unwrap();
+        assert_eq!((p.program.to_string_lossy().into_owned(), p.from), (at("jdk/bin/java"), Some("JDK: 21 (mise)".into())));
+        let p = plan(&Configuration::new("x", &MAVEN).with("goals", Value::Text("verify".into())), d.path(), &env, d.path()).unwrap();
+        assert_eq!(p.program.to_string_lossy(), at("tools/mvn"));
+        assert!(p.env.contains(&("JAVA_HOME".into(), at("jdk").into())), "{:?}", p.env);
     }
 
     #[test]

@@ -56,6 +56,8 @@ finds show as *detected* until changed, which writes them to the file. **Open ru
 file itself. In a terminal the dialog is the same, its buttons also on Alt+R (Run), Alt+D (Debug), Alt+A (Apply) and
 Alt+O (the file).
 
+The tree ends with the project's [**Tools**](#choosing-the-tools): which Ruby, Node or other version it uses.
+
 ### Several projects in one folder
 
 Lenz looks for projects in the opened folder and in its subfolders, by the files a language's projects have (a
@@ -134,10 +136,65 @@ Lenz keeps its text as written; the rest work. A mistake that makes the whole fi
 Run… or Debug…, and the detected configurations stay available. Lenz writes the file only to create it and when you
 save, delete or import in the dialog.
 
+### Choosing the tools
+
+Which Ruby, Go, Python, JDK, Node or Rust toolchain a project uses is shown, and chosen, at the end of the dialog's
+tree: under **Tools** each project has a row for each of its languages (`shop · Ruby`). **Run → Choose Tools for This
+Project…** opens the dialog on the open file's row. The row's one field lists the versions installed on your computer
+with who installed them. Choose one, then Apply or OK. Runs, tests, Debug, the language server, formatters and linters
+of that project use it from then on. The dialog can be used for this in a project without any configuration.
+
+- **Automatic** is what Lenz does when nothing is chosen: the version that the language's part below describes. The
+  field names what that is.
+- **Choose a program…** takes any other: type the path of the program (`/opt/node/bin/node`) or of its folder.
+- Projects inside another one are folded under it (▸, or Right and Left in the tree). They follow its choice (**As in
+  shop**) until they have one of their own.
+- Lenz looks for versions only when you open the list, and installs none.
+
+| Language | Where Lenz looks |
+| --- | --- |
+| Ruby | mise, asdf, rbenv, `~/.rubies` and `/opt/rubies` (ruby-install, chruby) |
+| Go | mise, asdf, `~/sdk` (`go install golang.org/dl/…`), `/usr/local/go` |
+| Python | The project's `.venv` or `venv`, its environments of Poetry and Pipenv, all of conda's |
+| Java | SDKMAN, mise, asdf, `/usr/lib/jvm`, `~/.jdks`, macOS's `Library/Java/JavaVirtualMachines`; only JDKs that have a compiler |
+| JavaScript, TypeScript | mise, nvm, fnm, Volta, asdf |
+| Rust | rustup's toolchains |
+
+The variables that move those folders (`NVM_DIR`, `ASDF_DATA_DIR`, `RUSTUP_HOME` and the like) are followed when Lenz
+was started with them. What a choice does:
+
+- Its programs come first on the `PATH`, and it sets what else the language needs (`GOROOT`, `JAVA_HOME`,
+  `VIRTUAL_ENV`, `RUSTUP_TOOLCHAIN`, or Ruby's gem folders in place of another Ruby's). Programs that mise or asdf start,
+  such as `pnpm` or `mvn`, get it too.
+- It holds for every language of a run: `rails server` with a `package.json` beside it finds the Node chosen there.
+- A chosen version that is gone stops the run and says so, and its language server does not start. No other version runs
+  in its place. Only formatters still work: ruff and black from the `PATH`, erb_lint and haml-lint as without a choice.
+- A configuration whose own variables set `PATH` finds its programs there, and the choice is not used, except
+  a chosen Python, which still runs. One that sets `JAVA_HOME` or `GOROOT` chooses that language itself.
+- A chosen Ruby needs `ruby-lsp` among its own gems. Without it the row gives the command that installs it.
+- One language server can serve several projects. When it goes by another project's choice, the row says so.
+- The server uses a version inside the project, such as a `.venv`, or a Python environment in a folder around it (your
+  home folder aside), only in [a folder you trust](providers.md#project-tools-and-folder-trust). Until then the row says
+  so.
+
+A choice is yours alone. It is saved [in `providers.json`](providers.md#the-tools-chosen-for-a-project), never in the
+project, and for the project's folder: another worktree or clone has its own. An open window of Lenz Code takes over
+what another one saves.
+
+**What it does not change:**
+
+- `pnpm` and `yarn` installed by Volta keep the Node that `package.json` pins.
+- A `go.mod` that asks for a newer Go than the chosen one gets it from Go itself (`GOTOOLCHAIN`), and a Gradle build with
+  a Java toolchain of its own compiles with that.
+- The terminal keeps your shell's versions, and Eclipse JDT LS and the TypeScript servers keep the ones they run on.
+
+Tried on Linux with mise, asdf, fnm, Volta, SDKMAN, rustup, Poetry, Pipenv and micromamba; nvm, rbenv, chruby and macOS
+are not tried yet.
+
 ### Where a program runs
 
-The program runs in a tab of the **Run** window, in its working folder, with the environment its language server's
-settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; JavaScript's and
+The program runs in a tab of the **Run** window, in its working folder, with the tools [chosen](#choosing-the-tools) for
+its project. When none are, it runs with the environment its language server's settings give (Ruby's: `providers.ruby-lsp`; Go's: `providers.gopls`; Python's: `providers.pyright`; JavaScript's and
 TypeScript's: `providers.typescript-language-server`; Rust's: `providers.rust-analyzer`; [Java's](#java) is your own). Each configuration has its own tab, which its next run takes again.
 
 A configuration of a test framework is a [test run](testing.md): it runs in the tests' own terminal tab, its results
@@ -319,7 +376,8 @@ Environment lists development, test, production and the app's own `config/enviro
 through `RUBYOPT`. A Rails server's IP address, port or environment is not passed a second time when its Server
 arguments set it (`-b 'ssl://…'`).
 
-Programs run with the Ruby the project's Ruby LSP uses (`providers.ruby-lsp`, as for [test runs](testing.md)),
+Programs run with the [chosen](#choosing-the-tools) Ruby, else the one the project's Ruby LSP uses
+(`providers.ruby-lsp`, as for [test runs](testing.md)),
 Bundler's executables through the bundle, and Spring disabled.
 
 Attach to Debugger… and the RubyMine import are offered only in a project with Ruby: one Ruby file or a `Gemfile` is
@@ -392,8 +450,9 @@ test = "TestTotal"
 `//go:build ignore`, or in no module, runs alone. Only a file of `package main` can be run; a test file's tests have
 [their own buttons](testing.md#go).
 
-Programs run with the `go` that gopls uses (`PATH` in the environment of `providers.gopls`), so an editor opened from
-the Dock or a desktop launcher finds it too; the message at the start names it.
+Programs run with the [chosen](#choosing-the-tools) Go, else the `go` that gopls uses (`PATH` in the environment of
+`providers.gopls`), so an editor opened from the Dock or a desktop launcher finds it too; the message at the start
+names it.
 
 ### Delve
 
@@ -463,7 +522,7 @@ test = "TestCart::test_total"
 **Run Current File** runs the open file as a script, and a package's `__main__.py` as its package (`python -m shop`). A
 test file's tests have [their own buttons](testing.md#python).
 
-Programs run with the project's own Python: the environment set for Pyright (`venv` in `pyrightconfig.json` or
+Programs run with the [chosen](#choosing-the-tools) Python, else the project's own: the environment set for Pyright (`venv` in `pyrightconfig.json` or
 `[tool.pyright]`, or `pythonPath` in Lenz's provider settings), else the nearest `.venv` or `venv` folder from the
 working directory up to the opened folder, else `python3` on the `PATH` in the environment of `providers.pyright`. The
 message at the start names it (`Python: backend/.venv/bin/python`). An environment that the project names and that is
@@ -546,7 +605,7 @@ test = "shop.CartTest"
 has [its own buttons](testing.md#java).
 
 The project's own Maven or Gradle does all the building, before every run: Lenz uses the wrapper (`mvnw`, `gradlew`)
-where there is one, else `mvn` or `gradle` on the `PATH`. Programs run with your own Java, as in a terminal:
+where there is one, else `mvn` or `gradle` on the `PATH`. Programs run with the [chosen](#choosing-the-tools) JDK, else your own Java, as in a terminal:
 `JAVA_HOME`, else `java` on the `PATH`, each from the configuration's variables first. The Java that Eclipse JDT LS runs
 on can be another one: its newest versions need a newer Java than many projects.
 
@@ -633,8 +692,9 @@ test = "Cart › adds prices"
   (`#!/usr/bin/env bun`), else with Node. A test file has [its own buttons](testing.md#javascript-and-typescript).
 - **TypeScript** in Node runs through the project's own `tsx` when it is installed, else Node reads it by itself, from
   version 22.18 on. Older versions say in the tab that they cannot.
-- `node`, `bun` and the package managers are the ones on the `PATH` of `providers.typescript-language-server`, or of the
-  configuration's own variables. Lenz does not choose a version from `.nvmrc`.
+- `node` is the [chosen](#choosing-the-tools) one. Without a choice it is, as `bun` and the package managers always are, the
+  one on the `PATH` of `providers.typescript-language-server`, or of the configuration's own variables. Lenz does not
+  choose a version from `.nvmrc`.
 
 ### js-debug
 
@@ -713,7 +773,7 @@ test = "cart::tests::adds"
 
 - A binary that needs features (`required-features`) is offered with them in Cargo arguments.
 - **Run Current File** runs the file of a binary or an example. A file with tests has [its own buttons](testing.md#rust).
-- `cargo` is the one on the `PATH` of `providers.rust-analyzer`, or of the configuration's own variables, else rustup's in
+- `cargo` is the [chosen](#choosing-the-tools) toolchain's, else the one on the `PATH` of `providers.rust-analyzer`, or of the configuration's own variables, else rustup's in
   `~/.cargo/bin`.
 
 ### LLDB

@@ -781,7 +781,7 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::RunDialog { .. }))));
     let layout = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.run_dialog_layout().expect("drawn"));
     let l = layout(&mut v);
-    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed"]);
+    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed", "Tools", "proj · Ruby"]);
     assert_eq!(l.fields.iter().map(|s| s.view.label).collect::<Vec<_>>(), ["Name", "Task", "Task arguments", "Environment", "Environment variables", "Ruby arguments", "Working directory"]);
     let value = |v: &mut VisualTestContext, id| f.view.read_with(v, |r, _| r.session().state().run_dialog().unwrap().fields().into_iter().find(|x| x.id == id).unwrap().value);
     // The Name field has the keys, its text selected: typing replaces it; Tab goes on to the task.
@@ -805,7 +805,7 @@ fn gui_the_run_configurations_dialog_edits_fields_adds_by_kind_and_applies_on_ok
     draw(&mut v);
     type_text(&mut v, "Models");
     let l = layout(&mut v);
-    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed all *", "RSpec", "Models *"].map(|s| s.trim_end_matches(" *")));
+    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Rake", "Seed all", "RSpec", "Models", "Tools", "proj · Ruby"]);
     let target = l.fields.iter().find(|s| s.view.id == "path").unwrap().field.center();
     v.simulate_click(target, Modifiers::default());
     type_text(&mut v, "spec/models");
@@ -846,7 +846,7 @@ fn gui_the_dialog_says_why_lenz_cannot_use_an_entry_and_leaves_it_as_written(cx:
     f.view.update(&mut v, |r, cx| r.dispatch(Command::RunDialog(code_core::session::DialogCommand::Open(None)), cx));
     draw(&mut v);
     let l = f.view.read_with(&v, |r, _| r.run_dialog_layout().unwrap());
-    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Not understood", "API"]);
+    assert_eq!(l.tree.iter().map(|(_, row, _)| row.label.as_str()).collect::<Vec<_>>(), ["Not understood", "API", "Tools", "proj · Ruby"]);
     let (_, name, why) = l.broken.as_ref().expect("the reason is drawn");
     assert_eq!((name.as_str(), why.concat().as_str()), ("API", "Lenz does not know the kind “zig”"));
     assert!(l.fields.is_empty() && l.links.iter().filter(|(_, link)| *link == crate::run_dialog::Link::OpenFile).count() == 2, "the file opens from beside the reason");

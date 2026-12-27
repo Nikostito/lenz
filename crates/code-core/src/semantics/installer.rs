@@ -70,8 +70,8 @@ impl Install {
 }
 
 /// Build argv from this allowlist alone. No global install, project manifests or shell evaluation.
-pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path) -> Preview {
-    if let Some(preview) = toolchains::preview(provider, settings, home) { return preview; }
+pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path, root: Option<&Path>) -> Preview {
+    if let Some(preview) = toolchains::preview(provider, settings, home, root) { return preview; }
     let Some(package) = node_package(provider.id) else { return Preview { name: provider.id, command: provider.setup.into(), disabled: Some("No managed installer is available for this server. Follow the setup instructions above, then Restart Language Server.".into()), plan: None }; };
     let directory = home.join(provider.id);
     let mut args = vec!["install".into(), "--prefix".into(), directory.display().to_string(), "--no-audit".into(), "--no-fund".into(), "--package-lock=false".into(), "--ignore-scripts".into(), package.into()];
@@ -110,8 +110,8 @@ pub fn preview(provider: &'static Provider, settings: &Settings, home: &Path) ->
 pub fn has_debugger(provider: &str) -> bool { toolchains::has_debugger(provider) }
 
 /// The same for that debugger. Java's runs in its server, so without one this says how to install the server.
-pub fn debugger_preview(provider: &'static Provider, settings: &Settings, home: &Path) -> Preview {
-    toolchains::debugger(provider, settings, home).unwrap_or_else(|| preview(provider, settings, home))
+pub fn debugger_preview(provider: &'static Provider, settings: &Settings, home: &Path, root: Option<&Path>) -> Preview {
+    toolchains::debugger(provider, settings, home).unwrap_or_else(|| preview(provider, settings, home, root))
 }
 
 /// js-debug's `dapDebugServer.js`, as the settings name it: the installed one, or the user's own.

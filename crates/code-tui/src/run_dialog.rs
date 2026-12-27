@@ -1,11 +1,12 @@
 //! The Run/Debug Configurations dialog in a terminal: the core's [`code_core::session::RunDialog`] as the desktop
 //! draws it, a tree of configurations by kind beside the selected one's labelled fields, and the buttons below. Keys:
-//! Tab moves between the tree and the fields, the arrows move within them, Alt+Down chooses a value, Insert (or
+//! Tab moves between the tree and the fields, the arrows move within them (Right and Left show and fold the projects inside
+//! another one), Alt+Down or F4 chooses a value (Enter and Space too, where nothing can be typed), Insert (or
 //! Ctrl+N) adds, Space ticks a compound's configurations, Delete removes, Ctrl+D copies, Enter is OK and Esc Cancel; Alt+R runs, Alt+D debugs, Alt+A applies,
 //! Alt+I imports from RubyMine and Alt+O opens the file.
 use crate::app::{App, Modal, Prompt};
 use code_core::run_config::NAME;
-use code_core::session::{Choice, Command, DialogButton, DialogCommand, FieldId, FieldInput, FieldView};
+use code_core::session::{Choice, Command, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldView};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lenz_content::field_edit::{Command as FieldCommand, Cursor};
 use ratatui::layout::Rect;
@@ -28,7 +29,10 @@ impl RunFocus {
 /// Where the dialog's parts were drawn, for clicks.
 #[derive(Default)]
 pub(crate) struct RunGeometry {
-    pub tree: Vec<(Rect, Option<usize>)>,
+    /// The tree's rows, and what a click on each does.
+    pub tree: Vec<(Rect, Option<DialogCommand>)>,
+    /// The chevrons of rows with others inside them: the tool's index, and whether those show.
+    pub chevrons: Vec<(Rect, usize, bool)>,
     pub fields: Vec<(Rect, FieldId, Option<Rect>)>,
     pub buttons: Vec<(Rect, DialogButton)>,
     pub tools: Vec<(Rect, Tool)>,
@@ -63,7 +67,11 @@ impl App {
         let open = self.session.state().run_dialog().is_some();
         let shown = matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { .. }));
         if open && !shown && self.modal.is_none() {
-            let focus = if self.session.state().run_dialog().is_some_and(|d| d.kind().is_some()) { RunFocus::Field(NAME.key) } else { RunFocus::Tree };
+            let focus = match self.session.state().run_dialog() {
+                Some(d) if d.kind().is_some() => RunFocus::Field(NAME.key),
+                Some(d) if d.tool().is_some() => RunFocus::Field(ENVIRONMENT),
+                _ => RunFocus::Tree,
+            };
             self.opening_run_dialog = true;
             self.prompt(Prompt::RunDialog { focus, adding: None, member: 0, top: None });
             self.opening_run_dialog = false;
@@ -88,7 +96,7 @@ impl App {
 
     fn dialog_command(&mut self, command: DialogCommand) {
         // Another configuration's list starts at its top.
-        if matches!(command, DialogCommand::Select(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
+        if matches!(command, DialogCommand::Select(_) | DialogCommand::Step(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
         // An open list shows its highlighted row again.
         if let Some(Modal { kind: Prompt::RunDialog { top, .. }, .. }) = self.modal.as_mut() && matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_)) { *top = None }
         self.dispatch(Command::RunDialog(command));
@@ -130,6 +138,11 @@ impl App {
         self.run_focus(RunFocus::Field(NAME.key));
     }
 
+    /// Whether `focus` is on a field whose value comes from its list alone.
+    fn run_listed(&self, focus: RunFocus) -> bool {
+        self.session.state().run_dialog().is_some_and(|d| d.fields().iter().any(|f| f.input == FieldInput::Listed && RunFocus::of(f) == focus))
+    }
+
     fn run_order(&self) -> Vec<RunFocus> {
         let mut order = vec![RunFocus::Tree];
         if let Some(d) = self.session.state().run_dialog() { order.extend(d.fields().iter().map(RunFocus::of)) }
@@ -145,6 +158,7 @@ impl App {
             if cursor.execute(&mut filter, command.first_line()).changed { self.dialog_command(DialogCommand::PickerFilter(filter)) }
             return true;
         }
+        if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::RunDialog { focus, .. }) if self.run_listed(*focus)) { return true }
         let Some(Modal { kind: Prompt::RunDialog { focus: RunFocus::Field(id), adding: None, .. }, editors, .. }) = self.modal.as_mut() else { return false };
         let id = *id;
         let mut text = self.session.state().run_dialog().map(|d| d.value(id).to_owned()).unwrap_or_default();
@@ -189,6 +203,7 @@ impl App {
         }
         match key.code {
             KeyCode::Esc => { self.dialog_command(DialogCommand::Press(DialogButton::Cancel)); return true }
+            KeyCode::Enter | KeyCode::Char(' ') if self.run_listed(focus) => { self.dialog_command(DialogCommand::OpenPicker(ENVIRONMENT)); return true }
             KeyCode::Enter => { self.dialog_command(DialogCommand::Press(DialogButton::Ok)); return true }
             KeyCode::Tab | KeyCode::BackTab => {
                 let order = self.run_order();
@@ -215,18 +230,10 @@ impl App {
         }
         match focus {
             RunFocus::Tree => {
-                let Some(d) = self.session.state().run_dialog() else { return true };
-                let entries: Vec<usize> = d.tree().into_iter().filter_map(|r| r.entry).collect();
-                let at = entries.iter().position(|e| Some(*e) == d.selected());
+                let tool = self.session.state().run_dialog().and_then(|d| d.tool());
                 match key.code {
-                    KeyCode::Up | KeyCode::Down => {
-                        let next = match (at, key.code) {
-                            (Some(a), KeyCode::Up) => a.saturating_sub(1),
-                            (Some(a), _) => (a + 1).min(entries.len().saturating_sub(1)),
-                            (None, _) => 0,
-                        };
-                        if let Some(&e) = entries.get(next) { self.dialog_command(DialogCommand::Select(e)) }
-                    }
+                    KeyCode::Up | KeyCode::Down => self.dialog_command(DialogCommand::Step(key.code == KeyCode::Down)),
+                    KeyCode::Left | KeyCode::Right => if let Some(i) = tool { self.dialog_command(DialogCommand::Fold(i, key.code == KeyCode::Right)) },
                     KeyCode::Delete | KeyCode::Backspace => self.dialog_command(DialogCommand::Remove),
                     _ => {}
                 }
@@ -284,10 +291,13 @@ impl App {
             if let Some(choice) = hit { self.run_add(choice) }
             return true;
         }
-        if self.session.state().run_dialog().is_some_and(|d| d.picker.is_some()) {
+        if let Some(open) = self.session.state().run_dialog().and_then(|d| d.picker.as_ref()).map(|p| p.field) {
             if let Some((_, i)) = g.picker_rows.iter().find(|(r, _)| r.contains(at)) { let i = *i; self.dialog_command(DialogCommand::PickerChoose(Some(i))); return true }
             if g.picker.is_some_and(|r| r.contains(at)) { return true }
             self.dialog_command(DialogCommand::ClosePicker);
+            // The field that opened it closes it.
+            let listed = self.run_listed(RunFocus::Field(open));
+            if self.layout.run_dialog.fields.iter().any(|(r, id, c)| *id == open && (c.is_some_and(|c| c.contains(at)) || listed && r.contains(at))) { return true }
         }
         let g = &self.layout.run_dialog;
         if let Some((_, b)) = g.buttons.iter().find(|(r, _)| r.contains(at)) { let b = *b; self.dialog_command(DialogCommand::Press(b)); return true }
@@ -301,8 +311,13 @@ impl App {
             }
             return true;
         }
-        if let Some((_, entry)) = g.tree.iter().find(|(r, _)| r.contains(at)) {
-            if let Some(e) = *entry { self.dialog_command(DialogCommand::Select(e)) }
+        if let Some(&(_, tool, open)) = g.chevrons.iter().find(|(r, ..)| r.contains(at)) {
+            self.dialog_command(DialogCommand::Fold(tool, !open));
+            self.run_focus(RunFocus::Tree);
+            return true;
+        }
+        if let Some((_, command)) = g.tree.iter().find(|(r, _)| r.contains(at)).cloned() {
+            if let Some(command) = command { self.dialog_command(command) }
             self.run_focus(RunFocus::Tree);
             return true;
         }
@@ -315,7 +330,7 @@ impl App {
         }
         if let Some((field, id, choice)) = g.fields.iter().find(|(r, _, c)| r.contains(at) || c.is_some_and(|c| c.contains(at))).cloned() {
             self.run_focus(RunFocus::Field(id));
-            if choice.is_some_and(|c| c.contains(at)) { self.dialog_command(DialogCommand::OpenPicker(id)); return true }
+            if choice.is_some_and(|c| c.contains(at)) || self.run_listed(RunFocus::Field(id)) { self.dialog_command(DialogCommand::OpenPicker(id)); return true }
             let text = self.run_value(id);
             let column = (x.saturating_sub(field.x)) as usize;
             let caret = lenz_content::line_edit::boundaries(&text).take_while(|b| unicode_width::UnicodeWidthStr::width(text.get(..*b).unwrap_or_default()) <= column).last().unwrap_or(0);

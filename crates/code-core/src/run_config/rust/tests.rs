@@ -277,7 +277,7 @@ mod unit {
     fn args(root: &Path, targets: &[Target]) -> Result<(String, String), String> {
         let tools = programs(&["cargo"]);
         let home = (TESTS.home)(&targets[0].file, Some(root));
-        let env = Env { vars: vec![("PATH".into(), tools.path().to_string_lossy().into_owned())], own: None };
+        let env = Env { vars: vec![("PATH".into(), tools.path().to_string_lossy().into_owned())], own: None, ..Env::default() };
         let plan = test_plan(targets, &home, &env)?;
         assert_eq!((plan.args[0].to_str(), &plan.cwd), (Some("test"), &home));
         Ok((plan.args[1..].iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" "), plan.label))

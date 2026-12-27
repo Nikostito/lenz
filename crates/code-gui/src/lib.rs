@@ -7650,7 +7650,9 @@ impl Render for ReaderView {
         let starts = self.terminal_layout(code_core::terminal::Panel::Agents).map_or_else(Vec::new, |l| l.start.into_iter().map(|(_, id)| id).collect());
         let menu: &[MenuEntry] = match &self.modal { Some(Modal::Context { entries, .. }) => entries, _ => &[] };
         let agents = menu.iter().filter_map(|e| match e { MenuEntry::Command(id) => Some(*id), _ => None }).chain(starts).filter_map(|id| id.agent()).map(|(icon, _)| icons::adapt(icon));
-        let shown = tree.iter().map(|l| l.icon).chain(bars.iter().flatten().map(|t| icons::file(&t.title))).chain(list.iter().filter_map(|r| r.node.map(|n| n.0))).chain(scratch_icons.iter().flatten().copied()).chain(agents);
+        // The languages of the Run/Debug Configurations dialog's tools.
+        let tools = self.session.state().run_dialog().into_iter().flat_map(|d| d.tree()).filter_map(|r| r.file).map(icons::file);
+        let shown = tree.iter().map(|l| l.icon).chain(bars.iter().flatten().map(|t| icons::file(&t.title))).chain(list.iter().filter_map(|r| r.node.map(|n| n.0))).chain(scratch_icons.iter().flatten().copied()).chain(agents).chain(tools);
         for logo in shown.filter_map(|i| i.logo) {
             if !self.logos.contains_key(logo.name)
                 && let Some(pixels) = logo.rasterize(logo_px)
@@ -8158,7 +8160,7 @@ impl Render for ReaderView {
                         if form.is_some() || run_dialog.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, full); }
                         if let Some(e) = &evaluate { e.paint(window, cx, ui, m, &palette, x0, y0); }
                         if let Some(form) = &form { form.paint(window, cx, ui, &palette, x0, y0); }
-                        if let Some(d) = &run_dialog { d.paint(window, cx, ui, m, &palette, x0, y0); }
+                        if let Some(d) = &run_dialog { d.paint(window, cx, ui, m, &palette, x0, y0, icon_font.as_ref(), &logos); }
                         if let Some(l) = &modal {
                             let (mx, my) = (x0 + f32::from(l.bounds.origin.x), y0 + f32::from(l.bounds.origin.y));
                             let (mw, mh) = (f32::from(l.bounds.size.width), f32::from(l.bounds.size.height));

@@ -4,7 +4,7 @@
 use super::*;
 use code_core::run_config::{Icon, Kind, NAME};
 use lenz_gpui::popup::Scrolled;
-use code_core::session::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldView, MemberRow, TreeRow, first_row, menu_rows};
+use code_core::session::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldView, MemberRow, TreeRow, first_row, menu_rows};
 use lenz_content::field_edit::Cursor;
 
 /// The icon of a framework, wherever its configurations are listed.
@@ -48,17 +48,40 @@ pub(super) enum Link {
     OpenFile,
 }
 
+/// What stands over the fields: the icon, and what they are of.
+enum Heading {
+    Kind(Kind),
+    Tool(String, crate::icons::Icon),
+}
+
 pub(super) struct FieldSlot {
     pub view: FieldView,
     pub field: Bounds<Pixels>,
     /// The ▾ of a choice field.
     pub choice: Option<Bounds<Pixels>>,
+    /// What to know about its value, under it, in lines.
+    pub note: Option<(Bounds<Pixels>, Vec<String>)>,
 }
+
+impl FieldSlot {
+    /// Whether a click at `point` opens its list: on its ▾, or anywhere on one that takes no text.
+    fn opens(&self, point: gpui::Point<Pixels>) -> bool {
+        self.choice.is_some_and(|b| b.contains(&point)) || self.view.input == FieldInput::Listed && self.field.contains(&point)
+    }
+}
+
+/// The width of a tree row's chevron, and how much further in each project inside another one stands.
+const CHEVRON: f32 = 20.0;
+const INDENT: f32 = 14.0;
 
 pub(super) struct RunDialogLayout {
     pub bounds: Bounds<Pixels>,
     tree_pane: Bounds<Pixels>,
     pub tree: Vec<(Bounds<Pixels>, TreeRow, bool)>,
+    /// Where the tree says how to add a configuration, while there is none.
+    pub none: Option<Bounds<Pixels>>,
+    /// The chevrons of rows with others inside them: the tool's index, and whether those show.
+    pub chevrons: Vec<(Bounds<Pixels>, usize, bool)>,
     pub tools: Vec<(Bounds<Pixels>, Tool, bool)>,
     pub fields: Vec<FieldSlot>,
     pub buttons: Vec<(Bounds<Pixels>, DialogButton, Option<String>)>,
@@ -68,7 +91,7 @@ pub(super) struct RunDialogLayout {
     pub picker: Option<PickerLayout>,
     /// A compound's list, in its field's box.
     pub members: Option<MembersLayout>,
-    heading: Option<(f32, f32, Kind)>,
+    heading: Option<(f32, f32, Heading)>,
     /// In place of the fields of an entry Lenz cannot use: where, its name, and why, in lines.
     pub broken: Option<(Bounds<Pixels>, String, Vec<String>)>,
     /// What it runs, in its strip under the fields.
@@ -113,8 +136,12 @@ pub(super) struct PickerLayout {
     pub rows: Vec<(Bounds<Pixels>, usize, code_core::session::FieldOption)>,
     pub(super) at: usize,
     scroll: Scrolled,
+    /// Below them: more of them are being looked for.
+    pub waiting: Option<Bounds<Pixels>>,
     filter_text: String,
     folders: bool,
+    /// Its rows are versions, not values of the field.
+    versions: bool,
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -131,7 +158,11 @@ impl ReaderView {
         let open = self.session.state().run_dialog().is_some();
         match (open, &self.modal) {
             (true, None) => {
-                let focus = if self.session.state().run_dialog().is_some_and(|d| d.kind().is_some()) { RunFocus::Field(NAME.key) } else { RunFocus::Tree };
+                let focus = match self.session.state().run_dialog() {
+                    Some(d) if d.kind().is_some() => RunFocus::Field(NAME.key),
+                    Some(d) if d.tool().is_some() => RunFocus::Field(ENVIRONMENT),
+                    _ => RunFocus::Tree,
+                };
                 let cursor = self.run_field_cursor(focus, true);
                 self.modal = Some(Modal::RunDialog { focus, cursor, adding: None, member: 0, top: None });
             }
@@ -216,21 +247,28 @@ impl ReaderView {
         let rows = d.tree();
         // A kind's heading has air above it, but for the first shown.
         let high = |r: &TreeRow| if r.depth == 0 { row_h + 8.0 * k } else { row_h };
-        let at = rows.iter().position(|r| r.entry.is_some() && r.entry == d.selected()).unwrap_or(0);
+        let selected = |r: &TreeRow| r.entry.is_some() && r.entry == d.selected() || r.tool.is_some() && r.tool == d.tool();
+        let at = rows.iter().position(selected).unwrap_or(0);
+        let without = rows.iter().all(|r| r.entry.is_none());
         let mut first = 0;
         while first < at && rows[first..=at].iter().map(high).sum::<f32>() > th { first += 1 }
-        let (mut tree, mut row_y) = (Vec::new(), ty);
+        let (mut tree, mut chevrons, mut row_y) = (Vec::new(), Vec::new(), ty);
         for (i, r) in rows.into_iter().enumerate().skip(first) {
             let rh = if i == first { row_h } else { high(&r) };
             if row_y + rh > ty + th + 0.5 && i > first { break }
-            let selected = r.entry.is_some() && r.entry == d.selected();
-            tree.push((rect(x + pad / 2.0, row_y + rh - row_h, tree_w - pad, row_h), r, selected));
+            let b = rect(x + pad / 2.0, row_y + rh - row_h, tree_w - pad, row_h);
+            if let (Some(tool), Some(open)) = (r.tool, r.open) { chevrons.push((rect(bx(&b).0, bx(&b).1, CHEVRON * k, row_h), tool, open)) }
+            let on = selected(&r);
+            tree.push((b, r, on));
             row_y += rh;
         }
+        // Below the tools, which every project has.
+        let below = if tree.is_empty() { row_y } else { row_y + 8.0 * k };
+        let none = (without && below + row_h <= ty + th + 0.5).then(|| rect(x + pad / 2.0, below, tree_w - pad, row_h));
         // The fields, right of the tree, scrolled to keep the focused one in view.
         let fx = x + tree_w + pad;
         let fw = (x + w - pad - fx).max(0.0);
-        let heading = d.kind().map(|k| (fx, body_y + (tool - lh) / 2.0, k));
+        let heading = d.kind().map(Heading::Kind).or_else(|| d.tool_heading().map(|(title, file)| Heading::Tool(title, icons::file(file)))).map(|h| (fx, body_y + (tool - lh) / 2.0, h));
         let broken = d.broken().map(|why| {
             let lines = self.wrap_prose(why, fw);
             let link = "Open run.toml";
@@ -249,7 +287,11 @@ impl ReaderView {
         let fields_h = (body_bottom - reserve - fields_top).max(0.0);
         // A compound's list takes what the other fields leave.
         let edge = 4.0 * k;
-        let around = |v: &FieldView| 8.0 * k + if v.error.is_some() { lh } else { 0.0 };
+        // A note has the form's whole width where its field is short.
+        let short = fw - label_w < 260.0 * k;
+        let (note_x, note_w) = if short { (fx, fw) } else { (fx + label_w, fw - label_w) };
+        let notes = |v: &FieldView| v.note.as_deref().filter(|_| v.error.is_none()).map_or_else(Vec::new, |n| self.wrap_prose(n, note_w));
+        let around = |v: &FieldView| 8.0 * k + if v.error.is_some() { lh } else { notes(v).len() as f32 * lh };
         let left = fields_h - views.iter().map(|v| around(v) + if v.input == FieldInput::Members { 0.0 } else { field_h }).sum::<f32>();
         let list_h = left.min(fields_h - 8.0 * k).max(row_h + 2.0 * edge);
         let high = |v: &FieldView| if v.input == FieldInput::Members { list_h } else { field_h };
@@ -271,9 +313,11 @@ impl ReaderView {
             // A port is five digits.
             let field_w = if v.narrow { (fw - label_w).min(120.0 * k) } else { fw - label_w };
             let field = fit(rect(fx + label_w, fy, field_w, high(&v)));
-            let choice = matches!(v.input, FieldInput::Choice(_) | FieldInput::Folder).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
+            let choice = matches!(v.input, FieldInput::Choice(_) | FieldInput::Folder | FieldInput::Listed).then(|| fit(rect(fx + fw - field_h, fy, field_h, field_h)));
+            let lines = notes(&v);
+            let note = (!lines.is_empty()).then(|| (fit(rect(note_x, fy + high(&v) + 2.0, note_w, lines.len() as f32 * lh)), lines));
             fy += row(&v);
-            fields.push(FieldSlot { field, choice, view: v });
+            fields.push(FieldSlot { field, choice, note, view: v });
             shown_to += 1;
         }
         let members = fields.iter().find(|s| s.view.input == FieldInput::Members).map(|s| {
@@ -311,18 +355,20 @@ impl ReaderView {
             let (sx, sy, sw, sh) = bx(&slot.field);
             let shown = p.shown();
             let filter_h = row_h + 6.0 * k;
+            let more = usize::from(p.waiting);
             let fits = ((h - filter_h - 8.0 * k) / row_h).max(1.0) as usize;
-            let visible = shown.len().clamp(1, 10).min(fits);
-            let high = filter_h + visible as f32 * row_h + 8.0 * k;
+            let visible = shown.len().clamp(1 - more, 10).min(fits.saturating_sub(more));
+            let high = filter_h + (visible + more) as f32 * row_h + 8.0 * k;
             let below = sy + sh + 4.0 * k;
             let list_y = if below + high <= y + h { below } else { (sy - 4.0 * k - high).max(y) };
             let first = first_row(p.at, top, shown.len(), visible);
             let scroll = Scrolled { total: shown.len(), first, visible };
             let rows = shown.into_iter().enumerate().skip(first).take(visible).map(|(i, o)| (rect(sx, list_y + 4.0 * k + filter_h + (i - first) as f32 * row_h, sw, row_h), i, o)).collect();
-            Some(PickerLayout { bounds: rect(sx, list_y, sw, high), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, list_y + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, scroll, filter_text: p.filter.clone(), folders: matches!(slot.view.input, FieldInput::Folder) })
+            let waiting = p.waiting.then(|| rect(sx, list_y + high - 4.0 * k - row_h, sw, row_h));
+            Some(PickerLayout { bounds: rect(sx, list_y, sw, high), filter: (filter_h > 0.0).then(|| rect(sx + 6.0 * k, list_y + 4.0 * k, sw - 12.0 * k, row_h)), rows, at: p.at, scroll, waiting, filter_text: p.filter.clone(), folders: matches!(slot.view.input, FieldInput::Folder), versions: slot.view.input == FieldInput::Listed })
         });
         Some(RunDialogLayout {
-            bounds, tree_pane, tree, tools, fields, buttons, links, menu, picker, members, heading, broken, command_line, status, focus, cursor,
+            bounds, tree_pane, tree, none, chevrons, tools, fields, buttons, links, menu, picker, members, heading, broken, command_line, status, focus, cursor,
             char_w: cw, code_w: self.char_w.max(1.0), pad, label_w, hidden: (first, total.saturating_sub(shown_to)),
         })
     }
@@ -331,7 +377,7 @@ impl ReaderView {
         // An open list shows its highlighted row again.
         if let Some(Modal::RunDialog { top, .. }) = &mut self.modal && matches!(command, DialogCommand::OpenPicker(_) | DialogCommand::PickerSelect(_) | DialogCommand::PickerFilter(_)) { *top = None }
         // Another configuration's list starts at its top.
-        if matches!(command, DialogCommand::Select(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
+        if matches!(command, DialogCommand::Select(_) | DialogCommand::Step(_) | DialogCommand::Add { .. } | DialogCommand::Copy | DialogCommand::Remove) { self.run_member(0, None) }
         self.dispatch(Command::RunDialog(command), cx);
     }
 
@@ -344,6 +390,11 @@ impl ReaderView {
     fn run_add(&mut self, choice: Choice, cx: &mut Context<Self>) {
         self.run_dialog(DialogCommand::Add { kind: choice.kind, folder: choice.folder }, cx);
         self.run_focus(RunFocus::Field(NAME.key));
+    }
+
+    /// Whether `focus` is on a field whose value comes from its list alone.
+    fn run_listed(&self, focus: RunFocus) -> bool {
+        self.session.state().run_dialog().is_some_and(|d| d.fields().iter().any(|f| f.input == FieldInput::Listed && RunFocus::of(f) == focus))
     }
 
     /// Move the keys to `focus`, its text selected.
@@ -413,6 +464,7 @@ impl ReaderView {
         }
         match key {
             "escape" => { self.run_dialog(DialogCommand::Press(DialogButton::Cancel), cx); return true }
+            "enter" | "space" if self.run_listed(focus) => { if !ev.is_held { self.run_dialog(DialogCommand::OpenPicker(ENVIRONMENT), cx) } return true }
             "enter" if !ev.is_held => { self.run_dialog(DialogCommand::Press(DialogButton::Ok), cx); return true }
             "tab" => {
                 let order = self.run_focus_order();
@@ -429,18 +481,10 @@ impl ReaderView {
         }
         match focus {
             RunFocus::Tree => {
-                let Some(d) = self.session.state().run_dialog() else { return true };
-                let entries: Vec<usize> = d.tree().into_iter().filter_map(|r| r.entry).collect();
-                let at = entries.iter().position(|e| Some(*e) == d.selected());
+                let tool = self.session.state().run_dialog().and_then(|d| d.tool());
                 match key {
-                    "up" | "down" => {
-                        let next = match (at, key) {
-                            (Some(a), "up") => a.saturating_sub(1),
-                            (Some(a), _) => (a + 1).min(entries.len().saturating_sub(1)),
-                            (None, _) => 0,
-                        };
-                        if let Some(&e) = entries.get(next) { self.run_dialog(DialogCommand::Select(e), cx) }
-                    }
+                    "up" | "down" => self.run_dialog(DialogCommand::Step(key == "down"), cx),
+                    "left" | "right" => if let Some(i) = tool { self.run_dialog(DialogCommand::Fold(i, key == "right"), cx) },
                     "delete" | "backspace" => self.run_dialog(DialogCommand::Remove, cx),
                     _ => {}
                 }
@@ -496,7 +540,10 @@ impl ReaderView {
         if let Some(p) = &l.picker {
             if let Some((_, i, _)) = p.rows.iter().find(|(b, ..)| b.contains(&point)) { self.run_dialog(DialogCommand::PickerChoose(Some(*i)), cx); return true }
             if p.bounds.contains(&point) { return true }
+            let field = self.session.state().run_dialog().and_then(|d| d.picker.as_ref()).map(|p| p.field);
             self.run_dialog(DialogCommand::ClosePicker, cx);
+            // The field that opened it closes it.
+            if l.fields.iter().any(|s| Some(s.view.id) == field && s.opens(point)) { return true }
         }
         if let Some((_, b, disabled)) = l.buttons.iter().find(|(b, _, _)| b.contains(&point)) {
             if disabled.is_none() || *b == DialogButton::Apply { self.run_dialog(DialogCommand::Press(*b), cx) }
@@ -516,8 +563,14 @@ impl ReaderView {
             cx.notify();
             return true;
         }
+        if let Some(&(_, tool, open)) = l.chevrons.iter().find(|(b, ..)| b.contains(&point)) {
+            self.run_dialog(DialogCommand::Fold(tool, !open), cx);
+            self.run_focus(RunFocus::Tree);
+            cx.notify();
+            return true;
+        }
         if let Some((_, row, _)) = l.tree.iter().find(|(b, _, _)| b.contains(&point)) {
-            if let Some(e) = row.entry { self.run_dialog(DialogCommand::Select(e), cx) }
+            if let Some(command) = row.entry.map(DialogCommand::Select).or(row.tool.map(DialogCommand::SelectTool)) { self.run_dialog(command, cx) }
             self.run_focus(RunFocus::Tree);
             cx.notify();
             return true;
@@ -532,7 +585,7 @@ impl ReaderView {
             return true;
         }
         for slot in &l.fields {
-            if slot.choice.is_some_and(|b| b.contains(&point)) {
+            if slot.opens(point) {
                 self.run_dialog(DialogCommand::OpenPicker(slot.view.id), cx);
                 self.run_focus(RunFocus::Field(slot.view.id));
                 cx.notify();
@@ -559,9 +612,14 @@ impl ReaderView {
 }
 
 impl RunDialogLayout {
+    /// Where the icon of `row` starts, from its left edge.
+    pub fn icon_x(row: &TreeRow) -> f32 {
+        ui_scale(if row.tool.is_some() { CHEVRON + f32::from(row.depth.saturating_sub(1)) * INDENT } else { 8.0 })
+    }
+
     /// Drawn as the app's other dialogs: the interface's font, its fields and buttons; the command it runs in the code's.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, code: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32) {
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, code: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32, nerd: Option<&gpui::Font>, logos: &Logos) {
         use lenz_gpui::icons as glyphs;
         let o = |b: &Bounds<Pixels>| { let (x, y, w, h) = bx(b); (x0 + x, y0 + y, w, h) };
         let (x, y, w, h) = o(&self.bounds);
@@ -602,30 +660,40 @@ impl RunDialogLayout {
                         ui.text(window, cx, rx + 8.0 * k, ry, rh, &ui.fit(&row.label, small, true, rw - 16.0 * k), small, true, tree_ink.secondary);
                         continue;
                     }
-                    let indent = 30.0 * k;
-                    let (glyph, tint) = match row.kind {
-                        Some(kind) => (run_icon(kind.icon), if *selected { tree_ink.normal } else { tree_ink.secondary }),
-                        None => (glyphs::WARNING, p.readable_on(p.error, column)),
-                    };
-                    ui.icon(window, cx, rx + 8.0 * k, ry, rh, glyph, 15.0 * k, tint);
-                    let mut name = row.label.clone();
-                    if row.changed { name.push_str(" •") }
-                    let name = ui.fit(&name, size, false, rw - indent - 8.0 * k);
+                    let icon = Self::icon_x(row);
+                    let indent = icon + 22.0 * k;
+                    match (row.kind, row.file) {
+                        (Some(kind), _) => ui.icon(window, cx, rx + icon, ry, rh, run_icon(kind.icon), 15.0 * k, if *selected { tree_ink.normal } else { tree_ink.secondary }),
+                        (_, Some(file)) => paint_icon(window, cx, nerd, logos, rect(px0, py0, pw, ph), p, icons::file(file), rx + icon, ry, rh),
+                        _ => ui.icon(window, cx, rx + icon, ry, rh, glyphs::WARNING, 15.0 * k, p.readable_on(p.error, column)),
+                    }
+                    // The mark of a change stays in view behind a long name.
+                    let mark = if row.changed { " •" } else { "" };
+                    let name = format!("{}{mark}", ui.fit(&row.label, size, false, rw - indent - 8.0 * k - ui.width(mark, size, false)));
                     ui.text(window, cx, rx + indent, ry, rh, &name, size, false, if row.found { tree_ink.secondary } else { tree_ink.strong });
                     if row.found {
                         let after = rx + indent + ui.width(&name, size, false) + 8.0 * k;
                         ui.text(window, cx, after, ry, rh, &ui.fit("detected", small, false, rx + rw - after - 4.0 * k), small, false, tree_ink.secondary);
                     }
                 }
-                if self.tree.is_empty() {
-                    ui.text(window, cx, px0 + 16.0 * k, py0, lh, &ui.fit("No configurations yet: + adds one", size, false, pw - 24.0 * k), size, false, tree_ink.secondary);
+                for (b, _, open) in &self.chevrons {
+                    let (cx0, cy, cw, ch) = o(b);
+                    let side = 12.0 * k;
+                    ui.icon(window, cx, cx0 + (cw - side) / 2.0, cy, ch, if *open { glyphs::CHEVRON_DOWN } else { glyphs::CHEVRON_RIGHT }, side, tree_ink.secondary);
+                }
+                if let Some(at) = &self.none {
+                    let (nx, ny, nw, nh) = o(at);
+                    ui.text(window, cx, nx + 8.0 * k, ny, nh, &ui.fit("No configurations yet: + adds one", size, false, nw - 16.0 * k), size, false, tree_ink.secondary);
                 }
             });
             // The fields.
             if let Some((hx, hy, heading)) = &self.heading {
-                ui.icon(window, cx, x0 + hx, y0 + hy, lh, run_icon(heading.icon), 16.0 * k, ink.normal);
+                let label = match heading {
+                    Heading::Kind(kind) => { ui.icon(window, cx, x0 + hx, y0 + hy, lh, run_icon(kind.icon), 16.0 * k, ink.normal); kind.label }
+                    Heading::Tool(title, icon) => { paint_icon(window, cx, nerd, logos, rect(x, y, w, h), p, *icon, x0 + hx, y0 + hy, lh); title }
+                };
                 let at = x0 + hx + 24.0 * k;
-                ui.text(window, cx, at, y0 + hy, lh, &ui.fit(heading.label, size, true, x + w - pad - at), size, true, ink.strong);
+                ui.text(window, cx, at, y0 + hy, lh, &ui.fit(label, size, true, x + w - pad - at), size, true, ink.strong);
             }
             if let Some((at, name, why)) = &self.broken {
                 let (bx0, by, bw, _) = o(at);
@@ -648,6 +716,8 @@ impl RunDialogLayout {
                 let text_y = fy + (fh - lh) / 2.0;
                 if slot.view.input == FieldInput::Members {
                     if let Some(m) = &self.members { m.paint(window, cx, ui, p, (x0, y0), focused) }
+                } else if slot.view.input == FieldInput::Listed {
+                    ui.text(window, cx, fx + 10.0 * k, fy, fh, &ui.fit(&slot.view.value, size, false, text_w), size, false, p.ink(p.bg).strong);
                 } else if slot.view.value.is_empty() && !focused {
                     ui.text(window, cx, fx + 10.0 * k, fy, fh, &ui.fit(slot.view.placeholder, size, false, text_w), size, false, p.ink(p.bg).secondary);
                 } else {
@@ -663,6 +733,10 @@ impl RunDialogLayout {
                 }
                 if let Some(e) = slot.view.error {
                     ui.text(window, cx, fx, fy + fh + 2.0, lh, &ui.fit(e, small, false, fw), small, false, p.readable_on(p.error, bg));
+                }
+                if let Some((b, lines)) = &slot.note {
+                    let (nx, ny, nw, _) = o(b);
+                    for (i, line) in lines.iter().enumerate() { ui.text(window, cx, nx, ny + i as f32 * lh, lh, &ui.fit(line.trim_end(), small, false, nw), small, false, ink.secondary); }
                 }
             }
             if (self.hidden.0 > 0 || self.hidden.1 > 0)
@@ -735,13 +809,23 @@ impl RunDialogLayout {
                         ui.icon(window, cx, tx, ry, rh, glyphs::FOLDER, 14.0 * k, ink.secondary);
                         tx += 20.0 * k;
                     }
-                    let tone = if opt.value.is_empty() { ink.secondary } else { ink.strong };
-                    ui.text(window, cx, tx, ry, rh, &ui.fit(&opt.label, size, false, rx + rw - tx - 8.0 * k), size, false, tone);
+                    let tone = if opt.value.is_empty() && !pk.versions { ink.secondary } else { ink.strong };
+                    let label = ui.fit(&opt.label, size, false, rx + rw - tx - 8.0 * k);
+                    ui.text(window, cx, tx, ry, rh, &label, size, false, tone);
+                    // Where a version comes from, at the right.
+                    if !opt.note.is_empty() {
+                        let from = tx + ui.width(&label, size, false) + 16.0 * k;
+                        let note = ui.fit(&opt.note, small, false, rx + rw - 12.0 * k - from);
+                        ui.text(window, cx, rx + rw - 12.0 * k - ui.width(&note, small, false), ry, rh, &note, small, false, ink.secondary);
+                    }
                 }
                 // Beside the rows, under the filter.
                 let below = pk.filter.map_or(0.0, |f| { let (_, fy, _, fh) = o(&f); fy + fh - ly });
                 lenz_gpui::popup::scrollbar(window, lx, ly + below, lw, lh2 - below, pk.scroll, p);
-                if pk.rows.is_empty() {
+                if let Some(b) = &pk.waiting {
+                    let (wx, wy, ww, wh) = o(b);
+                    ui.text(window, cx, wx + 12.0 * k, wy, wh, &ui.fit("Looking for installed versions…", small, false, ww - 20.0 * k), small, false, ink.secondary);
+                } else if pk.rows.is_empty() {
                     ui.text(window, cx, lx + 12.0 * k, ly + lh2 - pop_h() - 6.0 * k, pop_h(), if pk.folders { "No folder holds that" } else { "Nothing holds that" }, size, false, ink.secondary);
                 }
             }

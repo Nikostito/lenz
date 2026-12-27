@@ -37,7 +37,7 @@ impl Session {
         let Some(provider) = (if debugger { self.debugger_provider() } else { self.install_provider() }) else { return Effect::default() };
         let home = self.state.semantics.settings_file().parent().unwrap_or(Path::new("/dev/null")).join("servers");
         self.install_request += 1;
-        let preview = if debugger { installer::debugger_preview } else { installer::preview }(provider, self.state.semantics.settings(), &home);
+        let preview = if debugger { installer::debugger_preview } else { installer::preview }(provider, self.state.semantics.settings(), &home, self.state.project_provider().map(|(_, root)| root).as_deref());
         self.state.server_install = Some(installer::Install {
             request: self.install_request, provider: provider.id, debugger, source: doc.source().to_owned(), expected: self.state.semantics.settings().clone(),
             running: false, finished: false,

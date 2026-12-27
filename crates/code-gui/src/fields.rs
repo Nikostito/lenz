@@ -24,7 +24,10 @@ impl ReaderView {
                 let d = self.session.state().run_dialog()?;
                 // A field's open list takes what is typed, to narrow it.
                 if let Some(p) = &d.picker { return Some((p.filter.as_str(), Cursor::at(None, false, &p.filter), PICKER_FIELD)); }
-                let index = d.fields().iter().position(|f| f.id == *id).unwrap_or(0);
+                let fields = d.fields();
+                let index = fields.iter().position(|f| f.id == *id).unwrap_or(0);
+                // A value from a list alone takes no text.
+                if fields.get(index).is_some_and(|f| f.input == code_core::session::FieldInput::Listed) { return None; }
                 return Some((d.value(id), *cursor, index));
             }
             Modal::Navigation { caret, .. } => (

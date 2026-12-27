@@ -355,7 +355,7 @@ mod unit {
                 put(&root, &new.path, &new.text);
                 let file = root.join(&new.path);
                 let kind = tests::runner(&file, &root, None).unwrap();
-                let env = crate::run_config::Env { vars: vec![("PATH".into(), std::env::var("PATH").unwrap())], own: None };
+                let env = crate::run_config::Env { vars: vec![("PATH".into(), std::env::var("PATH").unwrap())], own: None, ..Default::default() };
                 let plan = (kind.tests.unwrap().plan)(&[crate::test_run::Target::whole(file, kind)], &root, &env).unwrap();
                 let out = std::process::Command::new(&plan.program).args(&plan.args).current_dir(&root).env("NO_COLOR", "1").stdin(std::process::Stdio::null()).output().unwrap();
                 assert!(out.status.success(), "{} {rel}\n{}\n{}{}", kind.id, new.text, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));

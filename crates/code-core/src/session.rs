@@ -79,7 +79,7 @@ pub use launches::{On, RunWidget, Running};
 pub mod debug_text;
 mod run_dialog;
 pub use run_debug::{DebugCommand, DebugListRow, DebugMark, DebugSession, SessionRow, DebugTool, ToolWindow, DebugTab, EvaluateWindow, PaneRow, VarSource};
-pub use run_dialog::{Choice, DialogButton, DialogCommand, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RunDialog, TreeRow, first_row, menu_rows};
+pub use run_dialog::{Choice, DialogButton, DialogCommand, ENVIRONMENT, FieldId, FieldInput, FieldOption, FieldView, MemberRow, Picker, RunDialog, TreeRow, first_row, menu_rows};
 pub(crate) use run_debug::DebugRow;
 #[path = "session/relocate.rs"]
 mod relocate_work;
@@ -1235,6 +1235,7 @@ pub enum CommandId {
     DebugSelectedConfiguration,
     StopLaunch,
     EditRunConfigurations,
+    ChooseTools,
     OpenRunConfigurationFile,
     ImportRunConfigurations,
     ToggleBreakpoint,
@@ -1424,7 +1425,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 381] = [
+    pub const ALL: [CommandId; 382] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1559,6 +1560,7 @@ impl CommandId {
         Self::DebugSelectedConfiguration,
         Self::StopLaunch,
         Self::EditRunConfigurations,
+        Self::ChooseTools,
         Self::OpenRunConfigurationFile,
         Self::ImportRunConfigurations,
         Self::ToggleBreakpoint,
@@ -2082,6 +2084,7 @@ impl CommandId {
             Self::DebugSelectedConfiguration => "Debug Selected Configuration",
             Self::StopLaunch => "Stop Run or Debug",
             Self::EditRunConfigurations => "Edit Run Configurations…",
+            Self::ChooseTools => "Choose Tools for This Project…",
             Self::OpenRunConfigurationFile => "Open Run Configuration File",
             Self::ImportRunConfigurations => "Import RubyMine Run Configurations",
             Self::ToggleBreakpoint => "Toggle Breakpoint",
@@ -2336,6 +2339,8 @@ pub enum Completion {
     ServerInstallOutput { request: u64, text: String },
     ServerInstalled { request: u64, result: Result<(), String> },
     ServerRuntimes { request: u64, paths: Vec<PathBuf> },
+    /// The versions installed, for a list of the Run/Debug Configurations dialog.
+    ToolsSeen { request: u64, seen: run_dialog::Seen },
     /// The project's formatter ran for format request `request` (Python files).
     ProjectFormatted { request: u64, result: format_work::ToolResult },
     Sql(Box<sql_work::Reply>),
@@ -2548,6 +2553,7 @@ impl Input {
                 Completion::ServerInstallOutput { .. } => "server installer output",
                 Completion::ServerInstalled { .. } => "server installed",
                 Completion::ServerRuntimes { .. } => "Server runtimes",
+                Completion::ToolsSeen { .. } => "tools seen",
                 Completion::ProjectFormatted { .. } => "project formatted",
                 Completion::Sql(_) | Completion::SqlMetadata { .. } => "SQL assistance",
                 Completion::ServerRuntimeSaved { .. } => "Server runtime saved",
@@ -4222,6 +4228,8 @@ pub struct Session {
     install_request: u64,
     install_running: Option<(u64, &'static str, Arc<std::sync::atomic::AtomicBool>)>,
     runtime_request: u64,
+    /// Numbers what a list of versions asked for; only the last one's answer is taken.
+    tools_request: u64,
     restore_workspace: bool,
     /// Ended as an interruption would end it (tests): no clean-exit checkpoint.
     interrupted: bool,
@@ -4606,6 +4614,7 @@ impl Session {
             install_request: 0,
             install_running: None,
             runtime_request: 0,
+            tools_request: 0,
             restore_workspace: false,
             interrupted: false,
             trash_home: crate::trash::home_trash(),
@@ -5060,7 +5069,7 @@ impl Session {
             CommandId::OpenDiffOnMismatch => None,
             CommandId::RunConfiguration | CommandId::DebugConfiguration | CommandId::RunCurrentFile | CommandId::DebugCurrentFile | CommandId::DebugTestAtCaret
             | CommandId::Relaunch | CommandId::ChooseRunConfiguration | CommandId::RunSelectedConfiguration | CommandId::DebugSelectedConfiguration
-            | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
+            | CommandId::StopLaunch | CommandId::EditRunConfigurations | CommandId::ChooseTools | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations | CommandId::ToggleBreakpoint | CommandId::ClearBreakpoints
             | CommandId::Resume | CommandId::Pause | CommandId::StepOver | CommandId::StepInto | CommandId::StepOut | CommandId::EvaluateExpression
             | CommandId::AddWatch | CommandId::ShowDebugger | CommandId::StopOnExceptions | CommandId::InlineValues | CommandId::FocusOnBreakpoint | CommandId::MuteBreakpoints | CommandId::ViewBreakpoints | CommandId::ShowRunWindow | CommandId::ShowDebugWindow | CommandId::EditBreakpointCondition | CommandId::SetLogpoint | CommandId::SetHitCount
             | CommandId::ToggleBreakpointEnabled | CommandId::RunToCursor | CommandId::AttachToDebugger | CommandId::RemoveWatch | CommandId::CopyDebugValue | CommandId::CopyDebugName | CommandId::WatchDebugValue | CommandId::EvaluateDebugValue | CommandId::SelectThread | CommandId::ChooseDebugSession => self.launch_disabled(id),
@@ -5583,12 +5592,15 @@ impl Session {
             if let Some(Ok(environment)) = v.environment.as_ref().filter(|e| e.as_ref().is_ok_and(|e| !e.is_empty())) {
                 rows.push(environment.clone());
             }
+            let workspace = self.state.project_provider();
+            rows.extend(workspace.as_ref().and_then(|(p, root)| crate::run_config::environment::of_server_said(self.state.semantics.settings(), semantics::provider::PROVIDERS[*p].id, root)));
             if let Some(p) = semantics::provider::PROVIDERS
                 .iter()
                 .find(|p| p.name == v.name)
             {
                 let launch = self.state.semantics.settings().launch(p);
-                rows.push(format!("Executable: {}", launch.executable.display()));
+                let here = workspace.map(|(_, root)| self.state.semantics.settings().launch_in(p, &root, None));
+                rows.push(format!("Executable: {}", here.as_ref().unwrap_or(&launch).executable.display()));
                 if !launch.args.is_empty() { rows.push(format!("Arguments: {}", launch.args.join(" "))); }
                 // Names only: values can hold tokens or paths a shared report must not carry.
                 if !launch.env.is_empty() {
@@ -5612,7 +5624,8 @@ impl Session {
                 } else if unmapped {
                     rows.push("Help: No language server is asked about this template until its embedded languages can be mapped (the template rows above say what is not).".into());
                 } else if matches!(v.status, semantics::Status::Missing(_) | semantics::Status::Failed(_)) {
-                    rows.push(format!("Setup: {}", p.setup));
+                    // The status says what installs it for the version chosen here.
+                    if here.is_none_or(|l| l.lacks.is_none()) { rows.push(format!("Setup: {}", p.setup)) }
                     if self.runtime_kind().is_some() {
                         rows.push("Help: Choose Language Server Runtime to select an existing installation, validate it and restart the server. The failure may be a runtime selection or version problem; an exit code alone does not prove incompatibility.".into());
                     }
@@ -9069,6 +9082,7 @@ impl Session {
             }
             Completion::ServerInstallOutput { request, text } => self.server_install_output(request, &text),
             Completion::ServerInstalled { request, result } => self.server_installed(request, result),
+            Completion::ToolsSeen { request, seen } => self.tools_seen(request, seen),
             Completion::ServerRuntimes { request, paths } => {
                 if request != self.runtime_request { return Effect::default(); }
                 if let Some(model) = &mut self.state.server_runtime { model.message = if paths.is_empty() { format!("No installed {} runtime was found. Type the path to its executable or install folder above.", model.kind.label()) } else { String::new() }; model.candidates = paths; }

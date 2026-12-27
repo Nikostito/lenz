@@ -3,7 +3,7 @@ use super::*;
 use crate::app::Modal;
 use crate::run_dialog::{RunFocus, RunGeometry, Tool};
 use code_core::run_config::NAME;
-use code_core::session::{DialogButton, FieldInput, first_row, menu_rows};
+use code_core::session::{DialogButton, DialogCommand, FieldInput, first_row, menu_rows};
 use lenz_content::field_edit::Cursor;
 use unicode_width::UnicodeWidthStr;
 
@@ -46,10 +46,12 @@ impl App {
             g.tools.push((Rect::new(lx, footer.y, w, 1), tool));
             lx += w + 2;
         }
-        // A rule over the footer; above it what the configuration runs, and the dialog's notice or error.
-        if content.height > 6 { kit::section(buf, Rect::new(content.x, footer.y - 1, content.width, 1), "", p); }
-        let body = Rect::new(content.x, content.y, content.width, content.height.saturating_sub(4));
-        let status_y = content.bottom().saturating_sub(3);
+        // A rule over the footer; above it what the configuration runs, and the dialog's notice or error. A low terminal has
+        // a line for the notice alone, so that a field shows.
+        let low = content.height < 9;
+        if !low { kit::section(buf, Rect::new(content.x, footer.y - 1, content.width, 1), "", p); }
+        let body = Rect::new(content.x, content.y, content.width, content.height.saturating_sub(if low { 2 } else { 5 }));
+        let status_y = content.bottom().saturating_sub(if low { 2 } else { 3 });
         let status = d.error.clone().map(|e| (e, true)).or_else(|| d.notice.clone().map(|n| (n, false)))
             // The reason of the field with the keys, else of the first that has one, by its name.
             .or_else(|| d.fields().into_iter().filter_map(|f| Some((focus != RunFocus::of(&f), f.label, f.error?))).min_by_key(|(other, ..)| *other)
@@ -57,7 +59,6 @@ impl App {
         if let Some((text, error)) = status {
             line(buf, Rect::new(content.x + 1, status_y, content.width.saturating_sub(2), 1), &text, style(if error { p.readable_on(p.error, ground) } else { p.dim }, ground));
         }
-        let body = Rect::new(body.x, body.y, body.width, body.height.saturating_sub(1));
         // The tree beside the fields; stacked above them when narrow.
         let narrow = content.width < 64;
         let (tree_area, fields_area) = if narrow {
@@ -82,7 +83,8 @@ impl App {
         }
         let list = Rect::new(tree_area.x, tree_area.y.saturating_add(2), tree_area.width, tree_area.height.saturating_sub(2));
         let rows = d.tree();
-        let at = rows.iter().position(|r| r.entry.is_some() && r.entry == d.selected()).unwrap_or(0);
+        let in_use = |r: &code_core::session::TreeRow| r.entry.is_some() && r.entry == d.selected() || r.tool.is_some() && r.tool == d.tool();
+        let at = rows.iter().position(in_use).unwrap_or(0);
         let first = at.saturating_sub((list.height as usize).saturating_sub(1));
         for (i, r) in rows.iter().enumerate().skip(first).take(list.height as usize) {
             let y = list.y + (i - first) as u16;
@@ -90,17 +92,29 @@ impl App {
             if r.depth == 0 {
                 kit::section(buf, rr, &r.label, p);
             } else {
-                let selected = r.entry.is_some() && r.entry == d.selected();
+                let selected = in_use(r);
                 let base = if selected { kit::on(p) } else { style(if r.found { p.dim } else { p.fg }, ground) };
                 if selected { buf.set_style(rr, base); }
-                let mut x = kit::text(buf, rr.x + 2, y, rr.right(), &r.label, if selected { base.add_modifier(Modifier::BOLD) } else { base });
+                let from = rr.x + if r.tool.is_some() { 2 + 2 * r.depth } else { 2 };
+                if let (Some(tool), Some(open)) = (r.tool, r.open) {
+                    kit::text(buf, rr.x + 2, y, rr.right(), if open { "▾" } else { "▸" }, base);
+                    g.chevrons.push((Rect::new(rr.x + 1, y, 3.min(rr.width.saturating_sub(1)), 1), tool, open));
+                }
+                // The mark of a change stays in view behind a long name.
+                let label = kit::fit(&r.label, rr.right().saturating_sub(from + 2 * u16::from(r.changed)));
+                let mut x = kit::text(buf, from, y, rr.right(), &label, if selected { base.add_modifier(Modifier::BOLD) } else { base });
                 if r.changed { x = kit::text(buf, x, y, rr.right(), " •", base); }
                 if r.found { kit::text(buf, x + 1, y, rr.right(), "detected", style(p.dim, if selected { p.selected_bg } else { ground })); }
                 if selected && focus == RunFocus::Tree { kit::mark(buf, rr.x, y, p); }
             }
-            g.tree.push((rr, r.entry));
+            g.tree.push((rr, r.entry.map(DialogCommand::Select).or(r.tool.map(DialogCommand::SelectTool))));
         }
-        if rows.is_empty() && list.height > 0 { line(buf, Rect::new(list.x + 1, list.y, list.width.saturating_sub(1), 1), "No configurations yet: Insert adds one", dim); }
+        // Below the tools, which every project has.
+        let below = list.y as usize + rows.len() + usize::from(!rows.is_empty());
+        if rows.iter().all(|r| r.entry.is_none()) && below < list.bottom() as usize { line(buf, Rect::new(list.x + 1, below as u16, list.width.saturating_sub(1), 1), "No configurations yet: Insert adds one", dim); }
+        if let Some((title, _)) = d.tool_heading() && fields_area.height > 0 {
+            line(frame.buffer_mut(), Rect::new(fields_area.x, fields_area.y, fields_area.width, 1), &title, style(p.fg, ground).add_modifier(Modifier::BOLD));
+        }
         // The fields: a heading, then one row each (the label dim, the value in a field), the focused one in view.
         if let Some(kind) = d.kind() && fields_area.height > 0 {
             line(frame.buffer_mut(), Rect::new(fields_area.x, fields_area.y, fields_area.width, 1), &format!("{} configuration", kind.label), style(p.fg, ground).add_modifier(Modifier::BOLD));
@@ -159,7 +173,9 @@ impl App {
             let input = style(p.fg, p.bg);
             frame.buffer_mut().set_style(Rect::new(field.x, y, fw, 1), input);
             let text_area = Rect::new(field.x + 1, y, field.width.saturating_sub(1), 1);
-            if f.value.is_empty() && !is_focused {
+            if f.input == FieldInput::Listed {
+                line(frame.buffer_mut(), text_area, &f.value, input);
+            } else if f.value.is_empty() && !is_focused {
                 line(frame.buffer_mut(), text_area, f.placeholder, style(p.dim, p.bg));
             } else {
                 let cursor = if is_focused { cursor.unwrap_or_else(|| Cursor::at(None, false, &f.value)) } else { Cursor::at(Some(0), false, &f.value) };
@@ -170,9 +186,15 @@ impl App {
             // ▾ opens a choice's list, … the project's folders.
             if let Some(c) = choice_rect { line(frame.buffer_mut(), c, if matches!(f.input, FieldInput::Folder) { " …" } else { " ▾" }, style(p.fg, p.bg)) }
             g.fields.push((field, f.id, choice_rect));
+            // What to know about it, on the rows below; it is the form's only field.
+            if let Some(note) = &f.note {
+                for ((_, text), y) in wrap_rows(note, text_area.width.max(1) as usize).zip(y + 1..rows_area.bottom()) {
+                    line(frame.buffer_mut(), Rect::new(text_area.x, y, text_area.width, 1), text, dim);
+                }
+            }
         }
         // What it runs, under the fields: a dim label, then the command.
-        if let Some(cmd) = d.command_line() && content.height > 6 {
+        if let Some(cmd) = d.command_line() && !low {
             let y = status_y.saturating_sub(1);
             let row = Rect::new(fields_area.x, y, fields_area.width, 1);
             let x = kit::text(frame.buffer_mut(), row.x, y, row.right(), "Command", dim);
@@ -182,7 +204,8 @@ impl App {
         if let Some(pk) = d.picker.as_ref() && let Some(&(field, _, choice)) = g.fields.iter().find(|(_, id, _)| *id == pk.field) {
             let buf = frame.buffer_mut();
             let shown = pk.shown();
-            let visible = shown.len().clamp(1, 10) as u16;
+            let versions = fields.iter().any(|f| f.id == pk.field && f.input == FieldInput::Listed);
+            let visible = shown.len().clamp(1, 10) as u16 + u16::from(pk.waiting && !shown.is_empty());
             let w = (field.width + choice.map_or(0, |c| c.width)).max(24).min(content.right().saturating_sub(field.x));
             let h = visible + 3;
             let below = field.y + 1;
@@ -195,17 +218,23 @@ impl App {
                 let hint = if fields.iter().any(|f| f.id == pk.field && matches!(f.input, FieldInput::Folder)) { "Type to filter the folders" } else { "Type to filter" };
                 let x = kit::text(buf, row.x, row.y, row.right(), "⌕ ", style(p.dim, ground));
                 if pk.filter.is_empty() { kit::text(buf, x, row.y, row.right(), hint, style(p.dim, ground)); } else { kit::text(buf, x, row.y, row.right(), &pk.filter, style(p.fg, ground).add_modifier(Modifier::BOLD)); }
-                let fits = (body.height - 1) as usize;
+                let fits = (body.height - 1).saturating_sub(u16::from(pk.waiting)) as usize;
                 let first = first_row(pk.at, top, shown.len(), fits);
                 (g.first, g.total, g.fits) = (first, shown.len(), fits);
                 for (i, o) in shown.iter().enumerate().skip(first).take(fits) {
                     let r = Rect::new(body.x, body.y + 1 + (i - first) as u16, body.width, 1);
-                    let st = if i == pk.at { kit::on(p) } else { style(if o.value.is_empty() { p.dim } else { p.fg }, ground) };
+                    let st = if i == pk.at { kit::on(p) } else { style(if o.value.is_empty() && !versions { p.dim } else { p.fg }, ground) };
                     buf.set_style(r, st);
-                    kit::text(buf, r.x + 1 + 2 * o.depth, r.y, r.right(), &o.label, st);
+                    let x = kit::text(buf, r.x + 1 + 2 * o.depth, r.y, r.right(), &o.label, st);
+                    // Where a version comes from, at the right.
+                    let room = r.right().saturating_sub(x + 3);
+                    if !o.note.is_empty() && room > 0 {
+                        let note = kit::fit(&o.note, room);
+                        kit::text(buf, r.right() - 1 - note.width() as u16, r.y, r.right(), &note, if i == pk.at { st } else { style(p.dim, ground) });
+                    }
                     g.picker_rows.push((r, i));
                 }
-                if shown.is_empty() { kit::text(buf, body.x + 1, body.y + 1, body.right(), "Nothing holds that", style(p.dim, ground)); }
+                if pk.waiting { kit::text(buf, body.x + 1, body.bottom() - 1, body.right(), "Looking for installed versions…", dim); } else if shown.is_empty() { kit::text(buf, body.x + 1, body.y + 1, body.right(), "Nothing holds that", style(p.dim, ground)); }
             }
             g.picker = Some(outer);
         }

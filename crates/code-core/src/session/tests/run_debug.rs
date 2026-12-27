@@ -939,15 +939,16 @@ fn ruby_names_are_the_names_a_line_reads() {
     assert_eq!(names("é = 0x1f; café"), ["é", "café"]);
 }
 
-fn dialog(s: &Session) -> &crate::session::RunDialog {
+pub(super) fn dialog(s: &Session) -> &crate::session::RunDialog {
     s.state().run_dialog().expect("the dialog is open")
 }
 
-fn tree(s: &Session) -> Vec<(u16, String)> {
-    dialog(s).tree().into_iter().map(|r| (r.depth, r.label)).collect()
+/// The configurations in the dialog's tree; what the projects run on is `run_tools`'.
+pub(super) fn tree(s: &Session) -> Vec<(u16, String)> {
+    dialog(s).tree().into_iter().take_while(|r| r.label != "Tools").map(|r| (r.depth, r.label)).collect()
 }
 
-fn field(s: &Session, id: &'static str) -> crate::session::FieldView {
+pub(super) fn field(s: &Session, id: &'static str) -> crate::session::FieldView {
     dialog(s).fields().into_iter().find(|f| f.id == id).unwrap_or_else(|| panic!("no {id:?} field"))
 }
 
@@ -1071,7 +1072,7 @@ fn the_dialog_lists_a_configuration_lenz_cannot_use_and_can_only_remove_it() {
     let mut s = project_with(d.path(), &[("app/x.rb", SCRIPT)], "app/x.rb");
     s.dispatch(Command::RunDialog(DialogCommand::Open(None)));
     assert_eq!(tree(&s), [(0, "Rake".into()), (1, "Seed".into()), (0, "Not understood".into()), (1, "API".into()), (1, "Typo".into())]);
-    assert!(dialog(&s).tree().iter().skip(2).all(|r| r.broken && r.kind.is_none()));
+    assert!(dialog(&s).tree().iter().skip(2).take(3).all(|r| r.broken && r.kind.is_none()));
     select(&mut s, "API");
     let why = "Lenz does not know the kind “zig”";
     assert_eq!((dialog(&s).fields().len(), dialog(&s).broken(), dialog(&s).kind()), (0, Some(why), None));
@@ -2284,4 +2285,63 @@ fn apply_goes_on_after_a_save_that_was_refused() {
     assert_eq!(dialog(&s).error, None);
     assert_eq!(names(), ["b2", "c3", "c2"]);
     assert!(!dialog(&s).changed());
+}
+
+/// Chooses `version` for the language `key` in `folder`, as the Tools rows of the dialog do.
+pub(super) fn choose_tool(s: &mut Session, folder: &Path, key: &str, version: &Path) {
+    let file = s.state.semantics.settings_file().to_owned();
+    crate::semantics::provider::save_tools(&file, &[(folder.to_owned(), key, Some(crate::semantics::provider::Chosen::At(version.to_owned())))]).unwrap();
+    s.state.semantics.tools_changed();
+}
+
+/// A Node that notes itself and its arguments in the file `ran`.
+pub(super) fn fake_node(home: &Path, version: &str) -> PathBuf {
+    let folder = home.join(".nvm/versions/node").join(version);
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    std::fs::write(folder.join("bin/node"), format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n", home.join("ran").display())).unwrap();
+    std::fs::set_permissions(folder.join("bin/node"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    folder
+}
+
+const WEB: &str = "[[configuration]]\nname = \"Web\"\nkind = \"node\"\nfile = \"web.js\"\n\n[[configuration]]\nname = \"Both\"\nkind = \"compound\"\nconfigurations = [\"Web\"]\n";
+
+#[test]
+fn a_run_uses_the_chosen_version_and_its_first_message_names_it() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().canonicalize().unwrap();
+    let (root, node) = (home.join("shop"), fake_node(&home, "v24.2.0"));
+    std::fs::create_dir(&root).unwrap();
+    let mut s = project_with(&root, &[(crate::run_config::FILE, WEB), ("package.json", "{}"), ("web.js", ""), ("cart.test.js", "import { test } from 'node:test';\ntest('adds', () => {});\n")], "cart.test.js");
+    choose_tool(&mut s, &root, "javascript", &node);
+    settle(&mut s, |s| s.state().run_selected() == Some("Web"));
+    s.dispatch(Command::Launch { name: "Web".into(), debug: false });
+    wait(&mut s, "the program", |s| s.state().terminal().active().is_some_and(|t| t.exit().is_some()));
+    let program = node.join("bin/node");
+    assert_eq!(std::fs::read_to_string(home.join("ran")).unwrap(), format!("{} web.js\n", program.display()));
+    assert!(s.state().messages.iter().any(|m| m.contains("Web (Node: 24.2.0 (nvm))")), "{:?}", s.state().messages);
+    // The buttons beside tests have no configuration.
+    s.dispatch(Command::RunTests(crate::session::RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(std::fs::read_to_string(home.join("ran")).unwrap().lines().last().unwrap().starts_with(&format!("{} ", program.display())));
+    assert!(s.state().messages.iter().any(|m| m.starts_with("Running ") && m.ends_with(": cart.test.js (Node: 24.2.0 (nvm))")), "{:?}", s.state().messages);
+}
+
+#[test]
+fn a_chosen_tool_that_is_gone_stops_run_test_and_debug() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().canonicalize().unwrap();
+    let (root, node) = (home.join("shop"), fake_node(&home, "v24.2.0"));
+    std::fs::create_dir(&root).unwrap();
+    let mut s = project_with(&root, &[(crate::run_config::FILE, WEB), ("package.json", "{}"), ("web.js", ""), ("cart.test.js", "import { test } from 'node:test';\ntest('adds', () => {});\n")], "cart.test.js");
+    choose_tool(&mut s, &root, "javascript", &node);
+    settle(&mut s, |s| s.state().run_selected() == Some("Web"));
+    std::fs::remove_dir_all(&node).unwrap();
+    let launch = |name: &str, debug| Command::Launch { name: name.into(), debug };
+    for command in [launch("Web", false), launch("Web", true), launch("Both", false), Command::RunTests(crate::session::RunScope::File), Command::DebugTests(crate::session::RunScope::Line(1))] {
+        let said = format!("{command:?}");
+        s.state.messages.clear();
+        s.dispatch(command);
+        assert!(s.state().messages.iter().any(|m| m.contains("Node 24.2.0 (nvm) is gone. Choose another with Run › Choose Tools for This Project…")), "{said}: {:?}", s.state().messages);
+        assert!(s.state().terminal().tabs().is_empty() && !home.join("ran").exists(), "{said}");
+    }
 }

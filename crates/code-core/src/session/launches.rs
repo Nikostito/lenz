@@ -571,7 +571,7 @@ impl Session {
             Err(why) if debug => return Err(why.to_owned()),
             with => with.ok().filter(|_| debug),
         };
-        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root));
+        let env = run_config::env(c.kind, &self.state.found, self.state.semantics.settings(), &root, &c.folder(&root), &c.env)?;
         let mut plan = run_config::plan(&c, &root, &env, &self.index_cache_dir)?;
         let with = with.map(|with| plan.under.unwrap_or(with));
         self.launches.next += 1;

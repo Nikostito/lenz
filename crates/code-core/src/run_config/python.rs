@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Aid, Begin, Configuration, Debugger, Origin, Value, Way, debuggers::plain_names, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, quote_arg};
+use super::{Aid, Begin, Configuration, Debugger, Origin, Value, Way, debuggers::plain_names, environment::{Environment, Look, Server, Takes, set_var}, frameworks::{CWD, ENV, Env, Field, Framework, Group, Icon, Input, Made, NAME, NewTests, OpenFile, Part, Place, Source, Tests, Tool, args}, quote_arg};
 use crate::{semantics::provider::{find_executable, path_in}, test_run::{Plan, Report, Selector, Target}, test_scaffold::NewTest};
 use lenz_content::highlight::Language;
 use serde_json::json;
@@ -21,8 +21,73 @@ pub static GROUP: Group = Group {
     runner: None,
     new_test: Some(Made::File(&NewTests { named: collected, refusal: "A Python test's name is test_….py or …_test.py", propose: new_test, placed: None })),
     tool: Some(Tool { program: "python3", provider: "pyright", own: Some(crate::semantics::python::interpreter) }),
+    environment: Some(&ENVIRONMENT),
     debugger: Some(&DEBUGPY),
 };
+
+pub static ENVIRONMENT: Environment = Environment {
+    row: "Python",
+    key: "python",
+    file: "a.py",
+    programs: &["python3", "python"],
+    version: &["--version"],
+    home: None,
+    home_first: false,
+    managed: &["MISE_PYTHON_VERSION", "ASDF_PYTHON_VERSION"],
+    of_project: Some(about),
+    installed,
+    adds: |home, _, vars| {
+        if home.folder.join("pyvenv.cfg").is_file() { set_var(vars, "VIRTUAL_ENV", home.folder.to_string_lossy()) }
+        None
+    },
+    // Pyright runs in Node: its own, not one that a conda environment holds.
+    server: Some(Server { provider: "pyright", takes: Takes::Setting("pythonPath") }),
+};
+
+/// The environments of the project: its own folders, those that Poetry and Pipenv made for it, and conda's.
+fn installed(look: &Look) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = look.folders().flat_map(|d| [d.join(".venv"), d.join("venv")]).collect();
+    let folders: Vec<PathBuf> = look.folders().filter_map(|d| std::fs::canonicalize(d).ok()).collect();
+    let poetry = match (look.var)("POETRY_CACHE_DIR") {
+        Some(dir) => vec![PathBuf::from(dir)],
+        None => vec![look.folder("XDG_CACHE_HOME", ".cache").join("pypoetry"), look.home.join("Library/Caches/pypoetry")],
+    };
+    let marks: Vec<String> = folders.iter().map(|d| format!("-{}-py", poetry_hash(d))).collect();
+    found.extend(poetry.into_iter().flat_map(|d| look.versions(d.join("virtualenvs"))).filter(|env| marks.iter().any(|m| env.file_name().is_some_and(|n| n.to_string_lossy().contains(m.as_str())))));
+    let pipenv = (look.var)("WORKON_HOME").map_or_else(|| look.data("virtualenvs"), PathBuf::from);
+    found.extend(look.versions(pipenv).into_iter().filter(|env| {
+        let project = lenz_content::theme::read_bounded(&env.join(".project")).unwrap_or_default();
+        folders.iter().any(|d| std::fs::canonicalize(String::from_utf8_lossy(&project).trim()).is_ok_and(|p| p == *d))
+    }));
+    let conda = lenz_content::theme::read_bounded(&look.home.join(".conda/environments.txt")).unwrap_or_default();
+    found.extend(String::from_utf8_lossy(&conda).lines().map(PathBuf::from).filter(|p| p.is_absolute()));
+    found
+}
+
+/// What Poetry puts in the name of a folder's environment: the start of its path's SHA-256, in base64 for URLs.
+pub(super) fn poetry_hash(folder: &Path) -> String {
+    use sha2::Digest;
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let digest = sha2::Sha256::digest(folder.as_os_str().as_encoded_bytes());
+    let bits = digest.iter().take(6).fold(0u64, |bits, byte| bits << 8 | u64::from(*byte));
+    (0..8).rev().filter_map(|i| LETTERS.get((bits >> (i * 6) & 63) as usize)).map(|b| *b as char).collect()
+}
+
+/// Who made an environment, where its name does not say it, and its Python's version.
+fn about(folder: &Path) -> String {
+    let numbered = |v: &str| v.split('.').take(3).collect::<Vec<_>>().join(".");
+    let (from, version) = match std::fs::read_to_string(folder.join("pyvenv.cfg")) {
+        Ok(cfg) => (super::environment::title(folder).1, cfg.lines().find_map(|l| l.split_once('=').filter(|(k, _)| matches!(k.trim(), "version" | "version_info")).map(|(_, v)| numbered(v.trim())))),
+        Err(_) => ("conda".into(), std::fs::read_dir(folder.join("conda-meta")).ok().and_then(|entries| {
+            entries.filter_map(Result::ok).find_map(|e| {
+                let name = e.file_name();
+                let version = name.to_str()?.strip_prefix("python-")?.split('-').next()?;
+                version.starts_with(|c: char| c.is_ascii_digit()).then(|| numbered(version))
+            })
+        })),
+    };
+    [from, version.unwrap_or_default()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
+}
 
 /// debugpy, from the project's own environment.
 pub static DEBUGPY: Debugger = Debugger {
@@ -97,9 +162,12 @@ fn missing(plan: &Plan, said: &str) -> Option<String> {
     if said.contains("has no attribute 'serve'") || said.contains("cannot import name 'clients'") { return Some(debug_core::OPEN_PORT.into()) }
     if !said.contains("No module named 'debugpy'") { return None }
     // The project's own, as the run names it.
-    let Some(python) = plan.from.as_deref().and_then(|f| f.strip_prefix("Python: ")).filter(|p| !p.ends_with(ON_PATH)) else {
+    let Some(python) = plan.from.as_deref().and_then(|f| f.strip_prefix("Python: ")).filter(|p| !p.contains(ON_PATH)) else {
         return Some("Debugging Python needs debugpy in an environment of the project: run python3 -m venv .venv, then .venv/bin/python -m pip install debugpy".into());
     };
+    // A chosen one is named by its version there.
+    let program = plan.program.to_string_lossy();
+    let python = if program.ends_with(python) { python } else { &program };
     let uv = Path::new(&plan.program).ancestors().nth(3).is_some_and(|project| project.join("uv.lock").is_file()) || plan.cwd.join("uv.lock").is_file();
     Some(format!("Debugging Python needs debugpy: run {}", if uv { "uv add --dev debugpy".to_owned() } else { format!("{} -m pip install debugpy", quote_arg(python)) }))
 }
@@ -389,7 +457,7 @@ mod tests {
     }
 
     fn own(program: &str) -> Env {
-        Env { vars: Vec::new(), own: Some(Ok(Own { program: program.into(), shown: ".venv/bin/python".into() })) }
+        Env { vars: Vec::new(), own: Some(Ok(Own { program: program.into(), shown: ".venv/bin/python".into() })), ..Env::default() }
     }
 
     #[test]
@@ -467,7 +535,7 @@ mod tests {
         let tools = root.join("tools").to_string_lossy().into_owned();
         let app = Configuration { cwd: Some("api".into()), ..Configuration::new("x", &PYTHON).with("script", Value::Text("app.py".into())) };
         let run = |c: &Configuration, settings: &Settings| {
-            let p = plan(c, root, &env(c.kind, &Default::default(), settings, root, &c.folder(root)), Path::new("")).unwrap();
+            let p = plan(c, root, &env(c.kind, &Default::default(), settings, root, &c.folder(root), &c.env).unwrap(), Path::new("")).unwrap();
             let last = |name: &str| p.env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.to_string_lossy().into_owned());
             (PathBuf::from(&p.program).strip_prefix(root).unwrap().to_string_lossy().into_owned(), p.from.clone().unwrap(), last("PATH"), last("VIRTUAL_ENV"))
         };
@@ -501,7 +569,7 @@ mod tests {
         put(root, "pyproject.toml", "[tool.pyright]\nvenvPath = \".\"\nvenv = \"gone\"\n");
         let tools = root.join("tools").to_string_lossy().into_owned();
         let app = Configuration::new("x", &PYTHON).with("script", Value::Text("app.py".into()));
-        let refused = |settings: &Settings| plan(&app, root, &env(app.kind, &Default::default(), settings, root, root), Path::new("")).unwrap_err();
+        let refused = |settings: &Settings| plan(&app, root, &env(app.kind, &Default::default(), settings, root, root, &[]).unwrap(), Path::new("")).unwrap_err();
         let plain = settings(&[("PATH", &tools)], serde_json::Value::Null);
         let gone = root.join("gone");
         assert_eq!(refused(&plain), format!("The configured Python environment {} does not exist (venv \"gone\" with venvPath \".\" in {}). Create it (for example `python3 -m venv {}`) or correct the setting", gone.display(), root.join("pyproject.toml").display(), gone.display()));
@@ -517,7 +585,7 @@ mod tests {
         put(root, "tools/go", "");
         put(root, "pyproject.toml", "[tool.pyright]\nvenvPath = \".\"\nvenv = \"gone\"\n");
         let command = Configuration::new("C", &super::super::COMMAND).with("program", Value::Text("true".into()));
-        let given = |settings: &Settings| env(command.kind, &find(root, ["app.py"]), settings, root, root);
+        let given = |settings: &Settings| env(command.kind, &find(root, ["app.py"]), settings, root, root, &[]).unwrap();
         assert!(plan(&command, root, &given(&plain), Path::new("")).is_ok());
         put(root, "pyproject.toml", "");
         venv(root, ".venv");
@@ -552,7 +620,7 @@ mod tests {
         let python = root.join(".venv/bin/python").to_string_lossy().into_owned();
         let under = |c: Configuration| {
             let c = Configuration { cwd: Some("api".into()), env: vec![("TOKEN".into(), "secret".into())], ..c };
-            asked(&plan(&c, root, &env(c.kind, &Default::default(), &Default::default(), root, &c.folder(root)), Path::new("")).unwrap())
+            asked(&plan(&c, root, &env(c.kind, &Default::default(), &Default::default(), root, &c.folder(root), &c.env).unwrap(), Path::new("")).unwrap())
         };
         let text = |t: &str| Value::Text(t.into());
         let dev = Value::List(vec!["-X".into(), "dev".into()]);
@@ -586,7 +654,7 @@ mod tests {
         let tools = root.join("tools").to_string_lossy().into_owned();
         let missing = |said: &str| {
             let app = Configuration::new("x", &PYTHON).with("script", Value::Text("app.py".into()));
-            let plan = plan(&app, root, &env(app.kind, &Default::default(), &settings(&[("PATH", &tools)], serde_json::Value::Null), root, root), Path::new("")).unwrap();
+            let plan = plan(&app, root, &env(app.kind, &Default::default(), &settings(&[("PATH", &tools)], serde_json::Value::Null), root, root, &[]).unwrap(), Path::new("")).unwrap();
             let super::super::Way::Adapter { missing, .. } = &DEBUGPY.way else { panic!("an adapter") };
             missing(&plan, said)
         };

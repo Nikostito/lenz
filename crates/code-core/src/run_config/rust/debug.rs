@@ -223,7 +223,7 @@ mod unit {
 
     fn configured(root: &Path, tools: &Path, kind: crate::run_config::Kind, more: &[(&'static str, Value)]) -> Plan {
         let c = more.iter().fold(Configuration::new("x", kind), |c, (k, v)| c.with(k, v.clone()));
-        plan(&c, root, &Env { vars: vec![("PATH".into(), tools.to_string_lossy().into_owned())], own: None }, Path::new("")).unwrap()
+        plan(&c, root, &Env { vars: vec![("PATH".into(), tools.to_string_lossy().into_owned())], own: None, ..Env::default() }, Path::new("")).unwrap()
     }
 
     fn start(plan: &Plan, settings: &Settings) -> Result<Begin, String> {

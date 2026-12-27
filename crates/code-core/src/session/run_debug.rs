@@ -837,6 +837,11 @@ impl Session {
         match id {
             CommandId::RunConfiguration | CommandId::DebugConfiguration => project.is_none().then_some("Open a project folder first"),
             CommandId::EditRunConfigurations | CommandId::OpenRunConfigurationFile | CommandId::ImportRunConfigurations => project.is_none().then_some("Open a project folder first"),
+            CommandId::ChooseTools => match () {
+                _ if project.is_none() => Some("Open a project folder first"),
+                _ if self.state.found.projects().is_empty() => Some("There is no project here of a language that Lenz runs"),
+                _ => None,
+            },
             CommandId::RunCurrentFile | CommandId::DebugCurrentFile => match self.state.active() {
                 _ if project.is_none() => Some("Open a project folder first"),
                 None => Some("No file is open"),

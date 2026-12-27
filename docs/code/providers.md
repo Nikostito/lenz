@@ -303,6 +303,34 @@ choose **Restart Language Server**. Executable, arguments and environment remain
 To disable the default tooling exclusions globally, set `providers.ruby-lsp.settings.indexing.excludedGems`
 to `[]`. A project can override this with its own array, as above. The F2 toggle saves only that workspace.
 
+### The tools chosen for a project
+
+**Run → Choose Tools for This Project…** ([guide](debugging.md#choosing-the-tools)) saves its choices in the same file,
+under `tools`: by the project's folder (its real path, links resolved), then by language.
+
+```json
+{
+  "tools": {
+    "/absolute/path/to/shop": {
+      "ruby": { "environment": "/home/you/.local/share/mise/installs/ruby/3.4.13" },
+      "javascript": { "environment": "/home/you/.nvm/versions/node/v24.2.0" }
+    },
+    "/absolute/path/to/shop/admin": { "javascript": { "environment": "automatic" } }
+  }
+}
+```
+
+The languages are `ruby`, `go`, `python`, `java`, `javascript` and `rust`. `environment` is a version's folder, a program
+(`/opt/node/bin/node`), or `automatic`, which undoes the choice of a folder above. The nearest folder that has the
+language decides. In that project the choice comes before `providers.*.env`, for runs and for the language server.
+A `pythonPath` in Pyright's settings gives way to it, but Pyright keeps an environment that `pyrightconfig.json` or
+`[tool.pyright]` names; runs and the Python formatters take the choice there too. A chosen Ruby starts its own
+`ruby-lsp`, whatever `executable` says.
+
+A change restarts the servers it concerns, also when another window or your own editor saves the file. Lenz reads `tools`
+from this file only, never from a project. An entry that it does not understand counts as no choice and stays in the
+file. A Lenz older than this feature drops the entry when it saves the file.
+
 ## Saved declarations and rebuilding
 
 F2 and the Language Servers command group expose the same two controls in GUI and TUI:

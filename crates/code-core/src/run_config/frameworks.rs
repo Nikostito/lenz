@@ -4,7 +4,7 @@
 
 use std::{path::{Path, PathBuf}, sync::Arc};
 
-use super::{Configuration, Debugger};
+use super::{Configuration, Debugger, environment::Environment};
 use crate::{semantics::provider::{Settings, find_executable, path_in, provider_env}, test_items::{TabTests, Test}, test_scaffold::NewTest, test_run::{Plan, Report, Selector, Target}};
 
 /// A configuration's framework: its entry in the table.
@@ -36,6 +36,8 @@ pub struct Env {
     pub vars: Vec<(String, String)>,
     /// The interpreter the project names for itself (Python's environment), or why it cannot be used; `None`: it names none.
     pub own: Option<Result<Own, String>>,
+    /// What the user chose for the project, said when a run starts: `Node: 26.10.0 (mise)`.
+    pub said: Option<String>,
 }
 
 /// A project's own interpreter.
@@ -217,6 +219,8 @@ pub struct Group {
     pub runner: Option<FindRunner>,
     /// The program its frameworks run on, and whose environment they take.
     pub tool: Option<Tool>,
+    /// How the user chooses the version of it.
+    pub environment: Option<&'static Environment>,
     /// The debugger its programs run under, once Lenz knows one.
     pub debugger: Option<&'static Debugger>,
 }
@@ -301,7 +305,7 @@ impl Group {
         let Some(tool) = &self.tool else { return Env::default() };
         let mut vars = provider_env(settings, tool.provider);
         let own = tool.own.and_then(|own| own(dir, root, settings, &mut vars).transpose());
-        Env { vars, own }
+        Env { vars, own, said: None }
     }
 
     /// Where its program comes from, when the project has its own or `env` ([`Group::env`]) sets a `PATH` that holds it: said
@@ -317,6 +321,10 @@ impl Group {
         let found = find_executable(Path::new(tool.program), Some(path_in(&env.vars)?))?;
         Some(format!("{} from providers.{}: {}", self.name, tool.provider, found.display()))
     }
+}
+
+impl std::fmt::Debug for Group {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.name) }
 }
 
 pub static GROUPS: &[&Group] = &[&super::ruby::GROUP, &super::go::GROUP, &super::python::GROUP, &super::java::GROUP, &super::javascript::GROUP, &super::rust::GROUP, &OTHER, #[cfg(test)] &UNDEBUGGED_GROUP];
@@ -407,6 +415,7 @@ static OTHER: Group = Group {
     open_file: |_| None,
     runner: None,
     tool: None,
+    environment: None,
     debugger: None,
 };
 
