@@ -28,7 +28,7 @@ static DEBUGPY: Adapter = Adapter {
 };
 /// Lenz's own lines.
 const ADAPTER: &str = include_str!("../../code-core/src/run_config/debugpy_adapter.py");
-const PLUGIN: &str = include_str!("../../code-core/src/test_report/lenz_pytest.py");
+const PLUGIN: &str = concat!(include_str!("../../code-core/src/test_report/lenz_python.py"), include_str!("../../code-core/src/test_report/lenz_pytest.py"));
 
 const APP: &str = "import json
 import sys

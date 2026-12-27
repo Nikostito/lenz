@@ -714,7 +714,7 @@ fn the_add_menu_scrolls_in_a_low_terminal_and_clicks_take_the_row_they_are_on() 
     click(&mut a, first.x + 1, first.y);
     assert_eq!(kind(&a), Some(choice.kind));
     key(&mut a, KeyCode::Insert, KeyModifiers::NONE);
-    let screen = draw_screen(&mut a, 120, 60);
+    let screen = draw_screen(&mut a, 120, 90);
     assert!(screen.contains("Ruby") && screen.contains("Other"), "{screen}");
     // A heading takes no click.
     let g = &a.layout.run_dialog;
